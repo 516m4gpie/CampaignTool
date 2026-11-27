@@ -242,3 +242,77 @@ export function preserveCenterOnResize(
     imageSize,
   );
 }
+
+export interface VisibleImageDrawRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
+  coversViewport: boolean;
+}
+
+/**
+ * Computes the exact visible sub-rectangle of the source image and its matching
+ * destination rectangle on the viewport canvas so large maps (e.g. 5800×6200 px)
+ * only rasterize pixels intersecting the viewport when zoomed in.
+ */
+export function computeVisibleImageRect(
+  viewport: ViewportState,
+  viewportSize: Size,
+  imageSize: Size,
+): VisibleImageDrawRect | null {
+  if (
+    viewportSize.width <= 0 ||
+    viewportSize.height <= 0 ||
+    imageSize.width <= 0 ||
+    imageSize.height <= 0 ||
+    viewport.scale <= 0
+  ) {
+    return null;
+  }
+
+  const rawSx0 = (0 - viewport.offsetX) / viewport.scale;
+  const rawSy0 = (0 - viewport.offsetY) / viewport.scale;
+  const rawSx1 = (viewportSize.width - viewport.offsetX) / viewport.scale;
+  const rawSy1 = (viewportSize.height - viewport.offsetY) / viewport.scale;
+
+  // Pad by 1 source pixel to avoid sub-pixel edge seams when scaled
+  const sx = Math.max(0, Math.floor(rawSx0) - 1);
+  const sy = Math.max(0, Math.floor(rawSy0) - 1);
+  const sxEnd = Math.min(imageSize.width, Math.ceil(rawSx1) + 1);
+  const syEnd = Math.min(imageSize.height, Math.ceil(rawSy1) + 1);
+
+  const sw = sxEnd - sx;
+  const sh = syEnd - sy;
+  if (sw <= 0 || sh <= 0) {
+    return null;
+  }
+
+  const fullX = viewport.offsetX;
+  const fullY = viewport.offsetY;
+  const fullW = imageSize.width * viewport.scale;
+  const fullH = imageSize.height * viewport.scale;
+
+  const coversViewport =
+    fullX <= 0 &&
+    fullY <= 0 &&
+    fullX + fullW >= viewportSize.width &&
+    fullY + fullH >= viewportSize.height;
+
+  return {
+    sx,
+    sy,
+    sw,
+    sh,
+    dx: viewport.offsetX + sx * viewport.scale,
+    dy: viewport.offsetY + sy * viewport.scale,
+    dw: sw * viewport.scale,
+    dh: sh * viewport.scale,
+    coversViewport,
+  };
+}
+

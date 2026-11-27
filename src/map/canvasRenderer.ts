@@ -1,4 +1,4 @@
-import type { Size, ViewportState } from './viewport';
+import { computeVisibleImageRect, type Size, type ViewportState } from './viewport';
 
 export type RenderableMapSource = HTMLImageElement | HTMLCanvasElement;
 
@@ -18,8 +18,9 @@ const PIXEL_CRISP_SCALE_THRESHOLD = 3;
 
 /**
  * Renders the geographical background image into the viewport canvas.
- * Future overlays (hex grids, political borders, settlements) will render as
- * subsequent layers in the same image coordinate space.
+ * Uses source-rectangle clipping for smooth pan/zoom on high-resolution maps
+ * (e.g. 5800×6200 px). Future overlays (hex grids, political borders,
+ * settlements) will render as subsequent layers in the same coordinate space.
  */
 export function renderMapViewport({
   ctx,
@@ -34,38 +35,61 @@ export function renderMapViewport({
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  // Dark cartographer desk backdrop so both light parchment and dark maps read cleanly.
-  ctx.fillStyle = BACKDROP_COLOR;
-  ctx.fillRect(0, 0, viewportSize.width, viewportSize.height);
+  const visible = computeVisibleImageRect(viewport, viewportSize, imageSize);
+
+  // Dark cartographer desk backdrop (only needed when map edges are inside the viewport)
+  if (!visible || !visible.coversViewport) {
+    ctx.fillStyle = BACKDROP_COLOR;
+    ctx.fillRect(0, 0, viewportSize.width, viewportSize.height);
+  }
+
+  if (!visible) {
+    ctx.restore();
+    return;
+  }
 
   const drawX = viewport.offsetX;
   const drawY = viewport.offsetY;
   const drawW = imageSize.width * viewport.scale;
   const drawH = imageSize.height * viewport.scale;
 
-  // Drop shadow under the map sheet
-  ctx.save();
-  ctx.shadowColor = SHADOW_COLOR;
-  ctx.shadowBlur = 28;
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 10;
-  ctx.fillStyle = '#0d0f12';
-  ctx.fillRect(drawX, drawY, drawW, drawH);
-  ctx.restore();
+  // Drop shadow under the map sheet (skip expensive blur when map fills the viewport)
+  if (!visible.coversViewport) {
+    ctx.save();
+    ctx.shadowColor = SHADOW_COLOR;
+    ctx.shadowBlur = 28;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 10;
+    ctx.fillStyle = '#0d0f12';
+    ctx.fillRect(drawX, drawY, drawW, drawH);
+    ctx.restore();
+  }
 
-  // Smooth interpolation when viewing at overview/medium zoom; crisp pixels at deep zoom
+  // Smooth interpolation at overview/medium zoom; crisp pixels at deep zoom
   const smooth = viewport.scale < PIXEL_CRISP_SCALE_THRESHOLD;
   ctx.imageSmoothingEnabled = smooth;
   if (smooth) {
     ctx.imageSmoothingQuality = 'high';
   }
 
-  ctx.drawImage(image, drawX, drawY, drawW, drawH);
+  ctx.drawImage(
+    image,
+    visible.sx,
+    visible.sy,
+    visible.sw,
+    visible.sh,
+    visible.dx,
+    visible.dy,
+    visible.dw,
+    visible.dh,
+  );
 
-  // Crisp subtle framing line around map edges
-  ctx.strokeStyle = FRAME_BORDER_COLOR;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(drawX - 0.5, drawY - 0.5, drawW + 1, drawH + 1);
+  // Crisp subtle framing line around map edges when visible
+  if (!visible.coversViewport) {
+    ctx.strokeStyle = FRAME_BORDER_COLOR;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(drawX - 0.5, drawY - 0.5, drawW + 1, drawH + 1);
+  }
 
   ctx.restore();
 }

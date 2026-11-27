@@ -26,7 +26,7 @@ Even though Stage 1 implements only the interactive map viewer, key boundaries a
   - Bidirectional `screenToImage` and `imageToScreen` transforms keep screen presentation separate from map coordinates.
   - Future scale calibration (Stage 2) will define a single mapping from image pixels to campaign miles, allowing non-nesting 6-mile, 3-mile, and 1-mile hex grids and precise settlement coordinates to share one authoritative spatial reference without modifying the original map image.
 - **Map rendering (`src/map/canvasRenderer.ts`):**
-  - Stateless `renderMapViewport(...)` function taking a 2D canvas context, viewport transform, and map source. Future overlays will render as ordered layers in this same coordinate frame.
+  - Stateless `renderMapViewport(...)` function taking a 2D canvas context, viewport transform, and map source. Uses visible source-rectangle clipping (`computeVisibleImageRect` + 9-argument `drawImage`) and skips off-screen shadow passes so large campaign maps (verified on `5800 × 6200 px` `hexless map.webp` and `hexmap.jpg`) pan and zoom smoothly. Future overlays will render as ordered layers in this same coordinate frame.
 - **Read-only image loading (`src/map/imageLoader.ts` & `vite.config.ts`):**
   - Original map images are never mutated or copied into version control.
   - A read-only Vite middleware (`/__local-maps/`) discovers image files placed in the gitignored local `references/` directory (with path-traversal validation) so the GM can drop their drawn map there once and auto-load it on startup.

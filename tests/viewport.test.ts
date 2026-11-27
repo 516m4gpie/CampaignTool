@@ -4,6 +4,7 @@ import {
   clampPan,
   clampScale,
   computeFitScale,
+  computeVisibleImageRect,
   computeZoomBounds,
   fitImageToViewport,
   imageToScreen,
@@ -118,5 +119,39 @@ describe('viewport coordinate transforms and camera math', () => {
     expect(isPointInsideImage({ x: 4000, y: 3000 }, imageSize)).toBe(true);
     expect(isPointInsideImage({ x: -0.1, y: 10 }, imageSize)).toBe(false);
     expect(isPointInsideImage({ x: 4001, y: 10 }, imageSize)).toBe(false);
+  });
+
+  it('clips source draw rect to the visible portion of large high-res maps', () => {
+    const largeMap = { width: 5800, height: 6200 };
+
+    // Overview fit: full image visible, does not cover whole viewport
+    const fitted = fitImageToViewport(viewportSize, largeMap);
+    const fullRect = computeVisibleImageRect(fitted, viewportSize, largeMap);
+    expect(fullRect).not.toBeNull();
+    expect(fullRect!.sx).toBe(0);
+    expect(fullRect!.sy).toBe(0);
+    expect(fullRect!.sw).toBe(5800);
+    expect(fullRect!.sh).toBe(6200);
+    expect(fullRect!.coversViewport).toBe(false);
+
+    // Zoomed in 200% at center: only ~602x402 source pixels drawn, covers entire viewport
+    const zoomed = centerImageAtScale(viewportSize, largeMap, 2);
+    const cropped = computeVisibleImageRect(zoomed, viewportSize, largeMap);
+    expect(cropped).not.toBeNull();
+    expect(cropped!.coversViewport).toBe(true);
+    expect(cropped!.sw).toBeLessThan(700);
+    expect(cropped!.sh).toBeLessThan(500);
+    // Destination rect still aligns exactly with imageToScreen(sx, sy)
+    const mapped = imageToScreen({ x: cropped!.sx, y: cropped!.sy }, zoomed);
+    expect(cropped!.dx).toBeCloseTo(mapped.x, 9);
+    expect(cropped!.dy).toBeCloseTo(mapped.y, 9);
+
+    // Completely off-screen returns null
+    const offscreen = computeVisibleImageRect(
+      { scale: 1, offsetX: 5000, offsetY: 5000 },
+      viewportSize,
+      largeMap,
+    );
+    expect(offscreen).toBeNull();
   });
 });
