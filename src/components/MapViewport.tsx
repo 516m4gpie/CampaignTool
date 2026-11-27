@@ -99,6 +99,7 @@ interface MapViewportProps {
   selectedHexKeys: ReadonlySet<string>;
   coarseHexesWithOverrides: ReadonlySet<string>;
   sampleOverlayDemographics?: (coord: AxialCoord) => HexOverlayDemographicResult | null;
+  sampleOverlayEconomy?: (coord: AxialCoord) => import('../simulation/economyTypes').HexOverlayEconomyResult | null;
   interactionMode: MapInteractionMode;
   calibrationPoints: { pointA: Point | null; pointB: Point | null };
   onScaleChange: (scale: number) => void;
@@ -219,6 +220,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       selectedHexKeys,
       coarseHexesWithOverrides,
       sampleOverlayDemographics,
+      sampleOverlayEconomy,
       interactionMode,
       calibrationPoints,
       onScaleChange,
@@ -266,6 +268,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const selectedHexKeysRef = useRef<ReadonlySet<string>>(selectedHexKeys);
     const coarseOverridesRef = useRef<ReadonlySet<string>>(coarseHexesWithOverrides);
     const sampleOverlayDemographicsRef = useRef(sampleOverlayDemographics);
+    const sampleOverlayEconomyRef = useRef(sampleOverlayEconomy);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
     const calibrationPointsRef = useRef(calibrationPoints);
 
@@ -314,6 +317,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     selectedHexKeysRef.current = selectedHexKeys;
     coarseOverridesRef.current = coarseHexesWithOverrides;
     sampleOverlayDemographicsRef.current = sampleOverlayDemographics;
+    sampleOverlayEconomyRef.current = sampleOverlayEconomy;
     interactionModeRef.current = interactionMode;
     calibrationPointsRef.current = calibrationPoints;
 
@@ -409,6 +413,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           selectedHexKeys: selectedHexKeysRef.current,
           coarseHexesWithOverrides: coarseOverridesRef.current,
           sampleOverlayDemographics: sampleOverlayDemographicsRef.current,
+          sampleOverlayEconomy: sampleOverlayEconomyRef.current,
         },
         domains: {
           geometries: domainGeometriesRef.current,
@@ -557,6 +562,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       selectedHexKeys,
       coarseHexesWithOverrides,
       sampleOverlayDemographics,
+      sampleOverlayEconomy,
       interactionMode,
       calibrationPoints,
       scheduleRender,

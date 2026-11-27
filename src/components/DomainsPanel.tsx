@@ -28,7 +28,9 @@ import {
   type DomainDemographicSummary,
 } from '../simulation/demographicTypes';
 import { formatRaceMixShort } from '../simulation/demographics';
+import type { DomainFiscalLedger } from '../simulation/economyTypes';
 import { DemographicRulesSection } from './DemographicControls';
+import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
 
 interface DomainsPanelProps {
@@ -39,6 +41,7 @@ interface DomainsPanelProps {
   territories: readonly DomainTerritoryPiece[];
   domainSummaries: ReadonlyMap<string, DomainSummary>;
   domainDemographics: ReadonlyMap<string, DomainDemographicSummary>;
+  domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
   demographicRules: DemographicRulesConfig;
   settlements: readonly SettlementRecord[];
   activeDomainId: string | null;
@@ -80,6 +83,7 @@ export function DomainsPanel({
   territories,
   domainSummaries,
   domainDemographics,
+  domainEconomies,
   demographicRules,
   settlements,
   activeDomainId,
@@ -132,6 +136,7 @@ export function DomainsPanel({
 
   const activeSummary = activeDomain ? domainSummaries.get(activeDomain.id) ?? null : null;
   const activeDemo = activeDomain ? domainDemographics.get(activeDomain.id) ?? null : null;
+  const activeEconomy = activeDomain ? domainEconomies.get(activeDomain.id) ?? null : null;
 
   const settlementById = useMemo(
     () => new Map(settlements.map((s) => [s.id, s])),
@@ -698,6 +703,15 @@ export function DomainsPanel({
                 </div>
               </section>
             )}
+
+            {/* Stage 10: Monthly Fiscal Ledger, Settings & Ecclesiastical Side-Readout */}
+            <DomainFiscalLedgerSection
+              domain={activeDomain}
+              ledger={activeEconomy}
+              onUpdateFiscal={(nextFiscal) =>
+                onUpdateDomain(activeDomain.id, { fiscal: nextFiscal })
+              }
+            />
 
             {/* Domain Details Editor */}
             <section className="control-section">

@@ -268,55 +268,34 @@ export function DemographicRulesSection({
             </div>
 
             <div className="field-block">
-              <label htmlFor="rules-div-bonus">Diversity bonus (gp)</label>
+              <label htmlFor="rules-racial-bonus">Racial trade bonus (gp)</label>
               <input
-                id="rules-div-bonus"
+                id="rules-racial-bonus"
                 type="number"
                 min={0}
                 step={0.1}
                 className="num-input"
-                value={rules.nonHumanDiversityBonusGp}
+                title="Non-stacking single bonus for elven/dwarven settlements OR non-human share >= cutoff (RULES.md §3.6)"
+                value={rules.racialTradeBonusGp}
                 onChange={(e) => {
                   const v = Number.parseFloat(e.target.value);
-                  patch({ nonHumanDiversityBonusGp: Number.isFinite(v) && v >= 0 ? v : 0.5 });
+                  patch({ racialTradeBonusGp: Number.isFinite(v) && v >= 0 ? v : 0.5 });
                 }}
               />
             </div>
           </div>
 
-          <div className="two-col-inputs">
-            <div className="field-block">
-              <label htmlFor="rules-mastery-bonus">Elf/Dwarf bonus (gp)</label>
-              <input
-                id="rules-mastery-bonus"
-                type="number"
-                min={0}
-                step={0.1}
-                className="num-input"
-                value={rules.elvenDwarvenMasteryBonusGp}
-                onChange={(e) => {
-                  const v = Number.parseFloat(e.target.value);
-                  patch({
-                    elvenDwarvenMasteryBonusGp: Number.isFinite(v) && v >= 0 ? v : 0.5,
-                  });
-                }}
-              />
-            </div>
-            <div className="field-block">
-              <span className="field-label">Diversity morale penalty</span>
-              <label className="toggle-row" htmlFor="rules-div-morale-toggle">
-                <span>JJ p. 404 (−1)</span>
-                <input
-                  id="rules-div-morale-toggle"
-                  type="checkbox"
-                  checked={rules.enableCulturalDiversityMoralePenalty}
-                  onChange={(e) =>
-                    patch({ enableCulturalDiversityMoralePenalty: e.target.checked })
-                  }
-                />
-              </label>
-            </div>
-          </div>
+          <label className="toggle-row" htmlFor="rules-div-morale-toggle">
+            <span>Cultural diversity morale penalty (−1, JJ p. 404)</span>
+            <input
+              id="rules-div-morale-toggle"
+              type="checkbox"
+              checked={rules.enableCulturalDiversityMoralePenalty}
+              onChange={(e) =>
+                patch({ enableCulturalDiversityMoralePenalty: e.target.checked })
+              }
+            />
+          </label>
         </div>
       )}
     </section>

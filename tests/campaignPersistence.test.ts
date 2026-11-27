@@ -508,7 +508,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
 
     const migrated = parseAndMigrateCampaignDocument(legacyV4Json);
-    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.demographicRules.growthLimitsPer6Mi).toEqual({
       outlands: 340,
       borderlands: 700,
@@ -517,8 +517,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(migrated.demographicRules.personsPerFamily).toBe(5);
     expect(migrated.demographicRules.majorRiverCapMultiplier).toBe(1.0);
     expect(migrated.hexes6mi['4,5'].demographics).toBeUndefined();
+    expect(migrated.domains[0].fiscal?.ruralTaxRateGp).toBe(2);
 
-    // Populate v5 demographics, half-hex overrides, settlement racial mix & custom rules
+    // Populate v6 demographics, half-hex overrides, settlement racial mix & custom rules
     migrated.demographicRules.majorRiverCapMultiplier = 1.25;
     migrated.demographicRules.enableLittoralWaterBonus = true;
     migrated.demographicRules.churchRoundingMode = 'floor';
@@ -563,11 +564,11 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       dwarves: 80,
       halflings: 0,
     };
-    migrated.settlements[0].racialMasteryOverride = true;
+    migrated.settlements[0].racialTradeBonusOverride = true;
 
-    const v5Json = serializeCampaignDocument(migrated);
-    const reparsed = parseAndMigrateCampaignDocument(v5Json);
-    expect(reparsed.schemaVersion).toBe(5);
+    const v6Json = serializeCampaignDocument(migrated);
+    const reparsed = parseAndMigrateCampaignDocument(v6Json);
+    expect(reparsed.schemaVersion).toBe(6);
     expect(reparsed.demographicRules.majorRiverCapMultiplier).toBe(1.25);
     expect(reparsed.demographicRules.enableLittoralWaterBonus).toBe(true);
     expect(reparsed.demographicRules.churchRoundingMode).toBe('floor');
@@ -576,7 +577,221 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.hexes6mi['4,5'].demographics?.halfOverrides?.negative.ruralFamilies).toBe(500);
     expect(reparsed.hexes6mi['4,5'].demographics?.halfOverrides?.positive.ruralFamilies).toBe(300);
     expect(reparsed.settlements[0].raceComposition?.dwarves).toBe(80);
-    expect(reparsed.settlements[0].racialMasteryOverride).toBe(true);
+    expect(reparsed.settlements[0].racialTradeBonusOverride).toBe(true);
+  });
+
+  it('migrates schemaVersion 5 losslessly to schemaVersion 6 (folding racial overrides & preserving Stage 10 landValue, fiscal settings, and settlement Customize fields)', () => {
+    const legacyV5Json = JSON.stringify({
+      schemaVersion: 5,
+      app: 'C1028',
+      campaignName: 'Arrat v5',
+      updatedAt: '2026-11-27T20:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {
+        '2,3': {
+          id: '2,3',
+          q: 2,
+          r: 3,
+          name: 'Sloven Vale',
+          civilized: true,
+          domainsEnabledOverride: null,
+          terrain: 'farmland',
+          hasRiver: true,
+          hasMaritimeAccess: false,
+          tags: [],
+          notes: '',
+        },
+      },
+      hexes3mi: {},
+      hexes1mi: {},
+      settlements: [
+        {
+          id: 'stl-a',
+          name: 'Dwarven Hold',
+          x: 1000,
+          y: 1200,
+          settlementType: 'large_village',
+          urbanFamilies: 300,
+          marketClassOverride: null,
+          isFortified: true,
+          source: 'manual',
+          racialMasteryOverride: true,
+          diversityBonusOverride: false,
+          tags: [],
+          notes: '',
+        },
+        {
+          id: 'stl-b',
+          name: 'Blocked Town',
+          x: 1500,
+          y: 1600,
+          settlementType: 'small_town',
+          urbanFamilies: 550,
+          marketClassOverride: null,
+          isFortified: false,
+          source: 'manual',
+          racialMasteryOverride: false,
+          tags: [],
+          notes: '',
+        },
+      ],
+      features: [],
+      customFeatureTemplates: [],
+      domains: [
+        {
+          id: 'dom-sp',
+          name: 'Personal Domain',
+          kind: 'duchy',
+          customKindLabel: '',
+          classification: 'civilized',
+          color: '#3e78b2',
+          seatSettlementId: 'stl-a',
+          tags: [],
+          notes: '',
+        },
+      ],
+      domainTerritories: [],
+      demographicRules: {
+        personsPerFamily: 5,
+        growthLimitsPer6Mi: { outlands: 340, borderlands: 700, civilized: 1400 },
+        enableLittoralWaterBonus: false,
+        majorRiverCapMultiplier: 1.0,
+        churchRoundingMode: 'round',
+        nonHumanDiversityCutoffPct: 5,
+        nonHumanDiversityBonusGp: 0.75,
+        elvenDwarvenMasteryBonusGp: 0.5,
+        enableCulturalDiversityMoralePenalty: false,
+      },
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV5Json);
+    expect(migrated.schemaVersion).toBe(6);
+    expect(migrated.demographicRules.racialTradeBonusGp).toBe(0.75);
+    expect(migrated.settlements[0].racialTradeBonusOverride).toBe(true);
+    expect(migrated.settlements[1].racialTradeBonusOverride).toBe(false);
+    expect(migrated.domains[0].fiscal).toEqual({
+      ruralTaxRateGp: 2,
+      defaultUrbanTaxRateGp: 2,
+      liturgyRateGp: 1,
+      titheRateGp: 1,
+      upkeepRateGp: 1,
+      garrisonRateGp: 2,
+      strongholdValueGp: 0,
+      manualTributeReceivedGp: 0,
+      manualTributePaidGp: 0,
+      manualMiningRevenueGp: 0,
+    });
+
+    // Populate Stage 10 fields and verify deterministic v6 round-trip
+    migrated.hexes6mi['2,3'].landValue = {
+      baseRoll: 7,
+      rolledFormula: '2d3+3',
+      oreMode: 'jj_lv_bonus',
+      jjOreGrade: 'precious',
+      improvementBonus: 2,
+      landValueOverride: 8,
+    };
+    migrated.settlements[0].isFreeCity = false;
+    migrated.settlements[0].customUrbanTaxRateGp = 1;
+    migrated.settlements[0].selfPaidLiturgies = true;
+    migrated.settlements[0].monopolyRatePerFamilyGp = 0.81;
+    migrated.settlements[0].monopolyNotes = 'Salt + brewing charter (0.64 + 0.17)';
+    migrated.settlements[1].isFreeCity = true;
+    migrated.domains[0].fiscal = {
+      ruralTaxRateGp: 1,
+      defaultUrbanTaxRateGp: 1,
+      liturgyRateGp: 1,
+      titheRateGp: 1,
+      upkeepRateGp: 1,
+      garrisonRateGp: 2,
+      strongholdValueGp: 120000,
+      manualTributeReceivedGp: 15025,
+      manualTributePaidGp: 15745,
+      manualMiningRevenueGp: 4300,
+    };
+
+    const roundTripped = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
+    expect(roundTripped.schemaVersion).toBe(6);
+    expect(roundTripped.hexes6mi['2,3'].landValue).toEqual({
+      baseRoll: 7,
+      rolledFormula: '2d3+3',
+      oreMode: 'jj_lv_bonus',
+      jjOreGrade: 'precious',
+      improvementBonus: 2,
+      landValueOverride: 8,
+    });
+    const stA = roundTripped.settlements.find((s) => s.id === 'stl-a');
+    const stB = roundTripped.settlements.find((s) => s.id === 'stl-b');
+    expect(stA?.customUrbanTaxRateGp).toBe(1);
+    expect(stA?.selfPaidLiturgies).toBe(true);
+    expect(stA?.monopolyRatePerFamilyGp).toBe(0.81);
+    expect(stA?.monopolyNotes).toBe('Salt + brewing charter (0.64 + 0.17)');
+    expect(stB?.isFreeCity).toBe(true);
+    expect(roundTripped.domains[0].fiscal?.strongholdValueGp).toBe(120000);
+    expect(roundTripped.domains[0].fiscal?.manualTributeReceivedGp).toBe(15025);
+    expect(roundTripped.domains[0].fiscal?.manualMiningRevenueGp).toBe(4300);
+
+    // Mixed legacy overrides (racialMasteryOverride: false + diversityBonusOverride: true -> true)
+    // plus negative/malformed Stage 10 numeric fields are clamped safely
+    const malformedV5 = parseAndMigrateCampaignDocument(
+      JSON.stringify({
+        schemaVersion: 5,
+        app: 'C1028',
+        campaignName: 'Edge Sanitize',
+        hexes6mi: {
+          '1,1': {
+            id: '1,1',
+            q: 1,
+            r: 1,
+            civilized: true,
+            terrain: 'farmland',
+            landValue: {
+              baseRoll: -3,
+              oreMode: 'invalid_mode',
+              improvementBonus: 9,
+              landValueOverride: -1,
+            },
+          },
+        },
+        settlements: [
+          {
+            id: 'stl-mix',
+            name: 'Mixed Legacy',
+            x: 100,
+            y: 100,
+            settlementType: 'village',
+            urbanFamilies: 150,
+            racialMasteryOverride: false,
+            diversityBonusOverride: true,
+            customUrbanTaxRateGp: -5,
+            monopolyRatePerFamilyGp: -2,
+          },
+        ],
+        domains: [
+          {
+            id: 'dom-bad',
+            name: 'Negative Rates',
+            fiscal: {
+              ruralTaxRateGp: -4,
+              strongholdValueGp: -1000,
+              manualMiningRevenueGp: Number.NaN,
+            },
+          },
+        ],
+      }),
+    );
+    expect(malformedV5.hexes6mi['1,1'].landValue?.baseRoll).toBe(0);
+    expect(malformedV5.hexes6mi['1,1'].landValue?.oreMode).toBe('bta_mines');
+    expect(malformedV5.hexes6mi['1,1'].landValue?.improvementBonus).toBe(3);
+    expect(malformedV5.hexes6mi['1,1'].landValue?.landValueOverride).toBe(0);
+    expect(malformedV5.settlements[0].racialTradeBonusOverride).toBe(true);
+    expect(malformedV5.settlements[0].customUrbanTaxRateGp).toBe(0);
+    expect(malformedV5.settlements[0].monopolyRatePerFamilyGp).toBeUndefined();
+    expect(malformedV5.domains[0].fiscal?.ruralTaxRateGp).toBe(0);
+    expect(malformedV5.domains[0].fiscal?.strongholdValueGp).toBe(0);
+    expect(malformedV5.domains[0].fiscal?.manualMiningRevenueGp).toBe(0);
   });
 
   it('rejects malformed JSON and unsupported future schema versions', () => {

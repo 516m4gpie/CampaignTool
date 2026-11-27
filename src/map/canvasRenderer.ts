@@ -38,6 +38,10 @@ import {
   type DomainRenderGeometry,
 } from '../politics/domains';
 import type { HexOverlayDemographicSample } from '../simulation/demographicTypes';
+import type {
+  HexOverlayEconomyResult,
+  HexOverlayEconomySample,
+} from '../simulation/economyTypes';
 import {
   computeVisibleImageRect,
   imageToScreen,
@@ -55,7 +59,9 @@ export type HexOverlayMode =
   | 'political'
   | 'pop_density'
   | 'freedom'
-  | 'church_share';
+  | 'church_share'
+  | 'land_value'
+  | 'rural_revenue';
 
 export interface HexOverlayDemographicResult {
   whole: HexOverlayDemographicSample;
@@ -114,6 +120,7 @@ export interface HexGridRenderState {
   selectedHexKeys?: ReadonlySet<string>;
   coarseHexesWithOverrides?: ReadonlySet<string>;
   sampleOverlayDemographics?: (coord: AxialCoord) => HexOverlayDemographicResult | null;
+  sampleOverlayEconomy?: (coord: AxialCoord) => HexOverlayEconomyResult | null;
 }
 
 export interface CalibrationMeasureOverlay {
@@ -222,6 +229,41 @@ function getDemographicOverlayFill(
   return { fill: `rgba(148, 102, 206, ${alpha.toFixed(2)})` };
 }
 
+function getEconomyOverlayFill(
+  mode: 'land_value' | 'rural_revenue',
+  sample: HexOverlayEconomySample,
+): { fill: string; label?: string } | null {
+  if (mode === 'land_value') {
+    if (sample.effectiveLV <= 0) return null;
+    const lv = sample.effectiveLV;
+    let fill: string;
+    if (lv <= 3) {
+      fill = 'rgba(176, 98, 72, 0.42)';
+    } else if (lv <= 5) {
+      fill = 'rgba(208, 152, 74, 0.44)';
+    } else if (lv <= 7) {
+      fill = 'rgba(218, 192, 74, 0.46)';
+    } else {
+      fill = 'rgba(78, 174, 114, 0.48)';
+    }
+    const label = `LV ${Math.abs(lv - Math.round(lv)) < 1e-6 ? Math.round(lv) : lv.toFixed(1)}${sample.isOverridden ? '*' : ''}`;
+    return { fill, label };
+  }
+
+  // rural_revenue (monthly gp from rural families on this hex/half)
+  if (sample.ruralRevenueGp <= 0) return null;
+  // Scale smoothly from 0..12,000+ gp/mo per 6-mi hex using sqrt curve for readability
+  const t = Math.min(1, Math.sqrt(sample.ruralRevenueGp / 12000));
+  const r = Math.round(112 + (226 - 112) * t);
+  const g = Math.round(152 + (182 - 152) * t);
+  const b = Math.round(118 + (64 - 118) * t);
+  const alpha = (0.24 + 0.34 * t).toFixed(2);
+  const roundedGp = Math.round(sample.ruralRevenueGp);
+  const label =
+    roundedGp >= 1000 ? `${(roundedGp / 1000).toFixed(1)}k` : `${roundedGp}g`;
+  return { fill: `rgba(${r}, ${g}, ${b}, ${alpha})`, label };
+}
+
 function drawHexGridLayer(
   ctx: CanvasRenderingContext2D,
   viewport: ViewportState,
@@ -241,6 +283,7 @@ function drawHexGridLayer(
     selectedHexKeys,
     coarseHexesWithOverrides,
     sampleOverlayDemographics,
+    sampleOverlayEconomy,
   } = hexGrid;
 
   const activeConfig = gridConfigForResolution(baseConfig, activeResolution);
@@ -249,10 +292,13 @@ function drawHexGridLayer(
     overlayMode === 'pop_density' ||
     overlayMode === 'freedom' ||
     overlayMode === 'church_share';
+  const isEconomyOverlay =
+    overlayMode === 'land_value' || overlayMode === 'rural_revenue';
   const hasOverlay =
     ((overlayMode === 'terrain' || overlayMode === 'civilization') &&
       layersHaveAnyData(hexLayers)) ||
-    (isDemographicOverlay && Boolean(sampleOverlayDemographics) && layersHaveAnyData(hexLayers));
+    (isDemographicOverlay && Boolean(sampleOverlayDemographics) && layersHaveAnyData(hexLayers)) ||
+    (isEconomyOverlay && Boolean(sampleOverlayEconomy) && layersHaveAnyData(hexLayers));
   const shouldDrawGridLines = activeConfig.visible && activeConfig.opacity > 0;
   const hasOverridePips = Boolean(
     coarseHexesWithOverrides && coarseHexesWithOverrides.size > 0,
@@ -293,10 +339,58 @@ function drawHexGridLayer(
   ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
   ctx.clip();
 
-  // 1. Optional thematic fill overlay (Terrain, Civilized, Population Density, Freedom, Church Share)
+  // 1. Optional thematic fill overlay (Terrain, Civilized, Demographics, Land Value, Rural Revenue)
   if (hasOverlay && hexLayers) {
     ctx.globalAlpha = 1;
     for (const coord of visibleHexes) {
+      if (isEconomyOverlay && sampleOverlayEconomy) {
+        const sampled = sampleOverlayEconomy(coord);
+        if (!sampled) continue;
+        if (overlayMode === 'rural_revenue' && sampled.halfSplit) {
+          const fullVerts = getHexVertices(coord, activeConfig, calibration);
+          const center = hexToImagePoint(coord, activeConfig, calibration);
+          for (const side of ['negative', 'positive'] as const) {
+            const halfSample = sampled.halfSplit[side];
+            const style = getEconomyOverlayFill(overlayMode, halfSample);
+            if (!style) continue;
+            const poly = getHexPartPolygon(fullVerts, center, {
+              kind: 'half',
+              axis: sampled.halfSplit.axis,
+              side,
+            });
+            if (poly.length < 3) continue;
+            ctx.beginPath();
+            traceImagePolygon(ctx, poly, viewport);
+            ctx.fillStyle = style.fill;
+            ctx.fill();
+          }
+        } else {
+          const style = getEconomyOverlayFill(overlayMode, sampled.whole);
+          if (style) {
+            ctx.beginPath();
+            traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+            ctx.fillStyle = style.fill;
+            ctx.fill();
+            if (style.label && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
+              const center = imageToScreen(
+                hexToImagePoint(coord, activeConfig, calibration),
+                viewport,
+              );
+              ctx.save();
+              ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillStyle = 'rgba(18, 20, 24, 0.78)';
+              ctx.fillText(style.label, center.x + 1, center.y + 1);
+              ctx.fillStyle = '#f8efd6';
+              ctx.fillText(style.label, center.x, center.y);
+              ctx.restore();
+            }
+          }
+        }
+        continue;
+      }
+
       if (isDemographicOverlay && sampleOverlayDemographics) {
         const sampled = sampleOverlayDemographics(coord);
         if (!sampled) continue;

@@ -30,6 +30,11 @@ import {
   type HexSplitAxis,
 } from '../geometry/polygonIntersection';
 import type { Point } from '../map/viewport';
+import {
+  DEFAULT_DOMAIN_FISCAL_SETTINGS,
+  createDefaultDomainFiscalSettings,
+  type DomainFiscalSettings,
+} from '../simulation/economyTypes';
 
 // ---------------------------------------------------------------------------
 // Domain Types, Classifications & Cartographic Palette (PROJECT.md §4)
@@ -161,6 +166,8 @@ export interface DomainRecord {
   classification: DomainClassification;
   color: string;
   seatSettlementId: string | null;
+  /** Stage 10 domain fiscal rates, stronghold value, and manual tribute/mining placeholders. */
+  fiscal?: DomainFiscalSettings;
   tags: string[];
   notes: string;
 }
@@ -1072,6 +1079,39 @@ export function buildDomainRenderGeometry(
   return result;
 }
 
+function sanitizeNonNegNumber(raw: unknown, fallback: number): number {
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : fallback;
+}
+
+export function sanitizeDomainFiscalSettings(raw: unknown): DomainFiscalSettings {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return createDefaultDomainFiscalSettings();
+  }
+  const obj = raw as Record<string, unknown>;
+  const d = DEFAULT_DOMAIN_FISCAL_SETTINGS;
+  return {
+    ruralTaxRateGp: sanitizeNonNegNumber(obj.ruralTaxRateGp, d.ruralTaxRateGp),
+    defaultUrbanTaxRateGp: sanitizeNonNegNumber(
+      obj.defaultUrbanTaxRateGp,
+      d.defaultUrbanTaxRateGp,
+    ),
+    liturgyRateGp: sanitizeNonNegNumber(obj.liturgyRateGp, d.liturgyRateGp),
+    titheRateGp: sanitizeNonNegNumber(obj.titheRateGp, d.titheRateGp),
+    upkeepRateGp: sanitizeNonNegNumber(obj.upkeepRateGp, d.upkeepRateGp),
+    garrisonRateGp: sanitizeNonNegNumber(obj.garrisonRateGp, d.garrisonRateGp),
+    strongholdValueGp: sanitizeNonNegNumber(obj.strongholdValueGp, d.strongholdValueGp),
+    manualTributeReceivedGp: sanitizeNonNegNumber(
+      obj.manualTributeReceivedGp,
+      d.manualTributeReceivedGp,
+    ),
+    manualTributePaidGp: sanitizeNonNegNumber(obj.manualTributePaidGp, d.manualTributePaidGp),
+    manualMiningRevenueGp: sanitizeNonNegNumber(
+      obj.manualMiningRevenueGp,
+      d.manualMiningRevenueGp,
+    ),
+  };
+}
+
 export function sanitizeDomainRecord(
   raw: Partial<DomainRecord> & { id: string },
   fallbackColor: string,
@@ -1096,6 +1136,7 @@ export function sanitizeDomainRecord(
       typeof raw.seatSettlementId === 'string' && raw.seatSettlementId.trim().length > 0
         ? raw.seatSettlementId.trim()
         : null,
+    fiscal: sanitizeDomainFiscalSettings(raw.fiscal),
     tags: Array.isArray(raw.tags)
       ? normalizeTags(raw.tags.filter((t): t is string => typeof t === 'string'))
       : [],

@@ -1,0 +1,886 @@
+import { useMemo, useState } from 'react';
+import type {
+  HexRecord,
+  HexResolutionMiles,
+  MultiscaleHexLayers,
+} from '../campaign/hexData';
+import type { GeoFeatureRecord } from '../campaign/worldEntities';
+import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
+import type { DomainRecord } from '../politics/domains';
+import {
+  DEFAULT_DOMAIN_FISCAL_SETTINGS,
+  STRONGHOLD_MAINTENANCE_RATE_MONTHLY,
+  createDefaultDomainFiscalSettings,
+  createDefaultHexLandValueData,
+  hasNonEmptyLandValue,
+  type DomainFiscalSettings,
+  type DomainFiscalLedger,
+  type HexLandValueData,
+  type HexOreMode,
+  type JjOreGrade,
+} from '../simulation/economyTypes';
+import {
+  evaluateHexLandValue,
+  rollHexLandValue,
+} from '../simulation/economy';
+
+function formatGp(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 100) / 100;
+  if (Math.abs(rounded - Math.round(rounded)) < 1e-6) {
+    return Math.round(rounded).toLocaleString();
+  }
+  return rounded.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function formatNum(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 10) / 10;
+  if (Math.abs(rounded - Math.round(rounded)) < 1e-6) {
+    return Math.round(rounded).toLocaleString();
+  }
+  return rounded.toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
+// ---------------------------------------------------------------------------
+// 1. Hex Land Value Section (HexInspectorPanel — Single + Bulk)
+// ---------------------------------------------------------------------------
+
+export interface HexLandValueSectionProps {
+  activeResolution: HexResolutionMiles;
+  selectedCoords: readonly AxialCoord[];
+  hexLayers: MultiscaleHexLayers;
+  features: readonly GeoFeatureRecord[];
+  hexGridConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
+}
+
+export function HexLandValueSection({
+  activeResolution,
+  selectedCoords,
+  hexLayers,
+  features,
+  hexGridConfig,
+  calibration,
+  onUpdateSelectedHexes,
+}: HexLandValueSectionProps) {
+  const [rollNonce, setRollNonce] = useState(1);
+
+  const isSingle = selectedCoords.length === 1;
+  const singleCoord = isSingle ? selectedCoords[0] : null;
+
+  const singleBreakdown = useMemo(() => {
+    if (!singleCoord) return null;
+    return evaluateHexLandValue({
+      coord: singleCoord,
+      resolution: activeResolution,
+      hexLayers,
+      features,
+      baseConfig: hexGridConfig,
+      calibration,
+    });
+  }, [singleCoord, activeResolution, hexLayers, features, hexGridConfig, calibration]);
+
+  const directSingleHex = singleCoord
+    ? (activeResolution === 6
+        ? hexLayers.hexes6mi
+        : activeResolution === 3
+          ? hexLayers.hexes3mi
+          : hexLayers.hexes1mi)[`${singleCoord.q},${singleCoord.r}`] ?? null
+    : null;
+
+  const currentLvData: HexLandValueData =
+    directSingleHex?.landValue ?? createDefaultHexLandValueData();
+
+  const patchLandValue = (
+    patchFn: (lv: HexLandValueData, rec: HexRecord) => HexLandValueData,
+  ) => {
+    onUpdateSelectedHexes((rec) => {
+      const existing: HexLandValueData =
+        rec.landValue ??
+        (isSingle && singleBreakdown?.isInherited
+          ? {
+              baseRoll: singleBreakdown.isRolled ? singleBreakdown.baseValue : null,
+              rolledFormula: singleBreakdown.isRolled ? singleBreakdown.diceFormula : null,
+              oreMode: singleBreakdown.oreMode,
+              jjOreGrade: singleBreakdown.oreGrade,
+              improvementBonus: singleBreakdown.improvementBonusRequested,
+              landValueOverride: singleBreakdown.isOverridden
+                ? singleBreakdown.effectiveLV
+                : null,
+            }
+          : createDefaultHexLandValueData());
+      const next = patchFn(existing, rec);
+      return {
+        ...rec,
+        landValue: hasNonEmptyLandValue(next) ? next : undefined,
+      };
+    });
+  };
+
+  const handleRollSelected = () => {
+    const seed = `c1028-lv-${rollNonce}-${Date.now()}`;
+    setRollNonce((n) => n + 1);
+    patchLandValue((lv, rec) => {
+      const rolled = rollHexLandValue({
+        terrain: rec.terrain,
+        hasRiver: rec.hasRiver,
+        civilized: rec.civilized,
+        coord: { q: rec.q, r: rec.r },
+        resolution: activeResolution,
+        seed,
+      });
+      if (!rolled) return lv;
+      return {
+        ...lv,
+        baseRoll: rolled.baseRoll,
+        rolledFormula: rolled.rolledFormula,
+      };
+    });
+  };
+
+  if (selectedCoords.length === 0) return null;
+
+  if (!isSingle) {
+    return (
+      <section id="hex-land-value-section" className="drawer-section">
+        <div className="field-label-row">
+          <h3 className="section-heading">Land Value (RULES.md §3.2)</h3>
+          <span className="mono-badge">{selectedCoords.length} hexes</span>
+        </div>
+
+        <p className="field-hint">
+          Terrain × River table: Major River <code>2d3+3</code>, Farmland/Plains/Forest/Scrub{' '}
+          <code>3d3</code>, Hills/Jungle/Marsh <code>2d4</code>, Barren/Desert/Mtn/Tundra{' '}
+          <code>2d3</code>, Water <code>0</code>.
+        </p>
+
+        <div className="button-row">
+          <button
+            id="bulk-roll-land-value-btn"
+            type="button"
+            className="btn btn-xs btn-primary"
+            onClick={handleRollSelected}
+          >
+            Roll Land Value ({selectedCoords.length})
+          </button>
+          <button
+            id="bulk-clear-lv-override-btn"
+            type="button"
+            className="btn btn-xs"
+            onClick={() =>
+              patchLandValue((lv) => ({ ...lv, landValueOverride: null }))
+            }
+          >
+            Clear Overrides
+          </button>
+        </div>
+
+        <div className="field-block">
+          <label htmlFor="bulk-ore-mode-select">Bulk Ore / Quarry Mode</label>
+          <div className="button-row">
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => patchLandValue((lv) => ({ ...lv, oreMode: 'bta_mines' }))}
+            >
+              BtA Mines (LV unchanged)
+            </button>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => patchLandValue((lv) => ({ ...lv, oreMode: 'jj_lv_bonus' }))}
+            >
+              JJ Ore LV Bonus
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (!singleBreakdown) return null;
+
+  return (
+    <section id="hex-land-value-section" className="drawer-section">
+      <div className="field-label-row">
+        <h3 className="section-heading">Land Value (RULES.md §3.2)</h3>
+        <span
+          id="hex-effective-lv-badge"
+          className={`domain-pill ${
+            singleBreakdown.isOverridden
+              ? 'domain-pill--mixed'
+              : singleBreakdown.effectiveLV > 0
+                ? 'domain-pill--enabled'
+                : 'domain-pill--disabled'
+          }`}
+        >
+          LV {formatGp(singleBreakdown.effectiveLV)} gp/fam
+        </span>
+      </div>
+
+      <div className="lv-summary-box">
+        <div className="revenue-summary-row">
+          <span>Terrain × River dice</span>
+          <strong id="hex-lv-dice-label" className="mono-value">
+            {singleBreakdown.diceFormula}
+            {singleBreakdown.isRiverOverride ? ' (River)' : ''}
+          </strong>
+        </div>
+        <div className="revenue-summary-row">
+          <span>Base value</span>
+          <strong id="hex-lv-base-value" className="mono-value">
+            {singleBreakdown.baseValue} gp{' '}
+            <span className="muted-inline">
+              ({singleBreakdown.isRolled ? 'Rolled' : 'Est. avg'}
+              {singleBreakdown.isInherited ? ' · Inherited' : ''})
+            </span>
+          </strong>
+        </div>
+        {singleBreakdown.wastelandCount > 0 && (
+          <div className="revenue-summary-row">
+            <span>Wasteland features ({singleBreakdown.wastelandCount}×, JJ p. 66)</span>
+            <strong id="hex-lv-wasteland-penalty" className="mono-value">
+              {singleBreakdown.wastelandPenalty} gp (min 3)
+            </strong>
+          </div>
+        )}
+        {singleBreakdown.oreFeatureCount > 0 && (
+          <div className="revenue-summary-row">
+            <span>
+              Ore features ({singleBreakdown.oreFeatureCount}×,{' '}
+              {singleBreakdown.oreMode === 'bta_mines' ? 'BtA mines' : 'JJ p. 63'})
+            </span>
+            <strong id="hex-lv-ore-bonus" className="mono-value">
+              {singleBreakdown.oreBonus > 0
+                ? `+${singleBreakdown.oreBonus} gp (${singleBreakdown.oreGrade === 'precious' ? 'gold/gems' : 'standard'})`
+                : '0 gp (Stage 9 mines)'}
+            </strong>
+          </div>
+        )}
+        {singleBreakdown.improvementBonusRequested > 0 && (
+          <div className="revenue-summary-row">
+            <span>Land improvement (BtA p. 183)</span>
+            <strong className="mono-value">
+              +{singleBreakdown.improvementBonusApplied} gp
+              {singleBreakdown.improvementBonusApplied <
+                singleBreakdown.improvementBonusRequested && ' (cap 9)'}
+            </strong>
+          </div>
+        )}
+        <div className="revenue-formula" id="hex-lv-formula-readout">
+          {singleBreakdown.formulaSummary} · {singleBreakdown.sourceRef}
+        </div>
+      </div>
+
+      {singleBreakdown.isInherited && (
+        <p className="field-hint">
+          Inherited from parent hex — rolling or changing settings creates a local{' '}
+          {activeResolution}-mi override.
+        </p>
+      )}
+
+      <div className="button-row">
+        <button
+          id="roll-hex-land-value-btn"
+          type="button"
+          className="btn btn-xs btn-primary"
+          disabled={singleBreakdown.dice === null}
+          onClick={handleRollSelected}
+        >
+          {singleBreakdown.isRolled && !singleBreakdown.isInherited
+            ? 'Re-roll Land Value'
+            : 'Roll Land Value'}
+        </button>
+        {singleBreakdown.isRolled && !singleBreakdown.isInherited && (
+          <button
+            id="clear-hex-lv-roll-btn"
+            type="button"
+            className="btn btn-xs"
+            onClick={() =>
+              patchLandValue((lv) => ({ ...lv, baseRoll: null, rolledFormula: null }))
+            }
+          >
+            Reset Roll
+          </button>
+        )}
+      </div>
+
+      <div className="two-col-inputs">
+        <div className="field-block">
+          <label htmlFor="hex-ore-mode-select">Ore / Quarry Mode</label>
+          <select
+            id="hex-ore-mode-select"
+            className="select-input select-input--compact"
+            value={singleBreakdown.oreMode}
+            onChange={(e) => {
+              const mode = e.target.value as HexOreMode;
+              patchLandValue((lv) => ({ ...lv, oreMode: mode }));
+            }}
+          >
+            <option value="bta_mines">BtA Active (Explicit Mines)</option>
+            <option value="jj_lv_bonus">BtA Inactive (JJ LV Bonus)</option>
+          </select>
+        </div>
+
+        <div className="field-block">
+          <label htmlFor="hex-lv-improvement-select">Improvement (+25k gp ea)</label>
+          <select
+            id="hex-lv-improvement-select"
+            className="select-input select-input--compact"
+            value={singleBreakdown.improvementBonusRequested}
+            onChange={(e) => {
+              const bonus = Math.min(3, Math.max(0, Number.parseInt(e.target.value, 10) || 0));
+              patchLandValue((lv) => ({ ...lv, improvementBonus: bonus }));
+            }}
+          >
+            <option value={0}>+0 gp (None)</option>
+            <option value={1}>+1 gp (25,000 gp)</option>
+            <option value={2}>+2 gp (50,000 gp)</option>
+            <option value={3}>+3 gp (75,000 gp, max LV 9)</option>
+          </select>
+        </div>
+      </div>
+
+      {singleBreakdown.oreMode === 'jj_lv_bonus' && (
+        <div className="field-block">
+          <label htmlFor="hex-ore-grade-select">JJ p. 63 Ore Deposit Grade</label>
+          <select
+            id="hex-ore-grade-select"
+            className="select-input select-input--compact"
+            value={
+              singleBreakdown.isInherited
+                ? (singleBreakdown.oreGrade ?? 'auto')
+                : (currentLvData.jjOreGrade ?? 'auto')
+            }
+            onChange={(e) => {
+              const v = e.target.value;
+              patchLandValue((lv) => ({
+                ...lv,
+                jjOreGrade: v === 'auto' ? null : (v as JjOreGrade),
+              }));
+            }}
+          >
+            <option value="auto">Auto from feature name/notes</option>
+            <option value="standard">Stone / Iron / Copper / Silver-Lead (+1, min 5)</option>
+            <option value="precious">Gemstones / Gold (+2, min 7)</option>
+          </select>
+        </div>
+      )}
+
+      <div className="field-block">
+        <div className="field-label-row">
+          <label htmlFor="hex-lv-override-input">GM Land Value Override (gp/fam)</label>
+          {singleBreakdown.isOverridden && !singleBreakdown.isInherited && (
+            <button
+              id="clear-hex-lv-override-btn"
+              type="button"
+              className="btn btn-xs"
+              onClick={() => patchLandValue((lv) => ({ ...lv, landValueOverride: null }))}
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        <input
+          id="hex-lv-override-input"
+          type="number"
+          min={0}
+          step={0.5}
+          placeholder={
+            singleBreakdown.isInherited && singleBreakdown.isOverridden
+              ? `Inherited override (${singleBreakdown.effectiveLV} gp)`
+              : `Computed (${singleBreakdown.computedLV} gp)`
+          }
+          className="num-input"
+          value={
+            !singleBreakdown.isInherited && currentLvData.landValueOverride !== null
+              ? currentLvData.landValueOverride
+              : ''
+          }
+          onChange={(e) => {
+            const raw = e.target.value.trim();
+            if (raw === '') {
+              patchLandValue((lv) => ({ ...lv, landValueOverride: null }));
+              return;
+            }
+            const parsed = Number.parseFloat(raw);
+            patchLandValue((lv) => ({
+              ...lv,
+              landValueOverride: Number.isFinite(parsed) ? Math.max(0, parsed) : null,
+            }));
+          }}
+        />
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Domain Monthly Fiscal Ledger & Settings Section (DomainsPanel)
+// ---------------------------------------------------------------------------
+
+export interface DomainFiscalLedgerSectionProps {
+  domain: DomainRecord;
+  ledger: DomainFiscalLedger | null;
+  onUpdateFiscal: (nextFiscal: DomainFiscalSettings) => void;
+}
+
+export function DomainFiscalLedgerSection({
+  domain,
+  ledger,
+  onUpdateFiscal,
+}: DomainFiscalLedgerSectionProps) {
+  const [settingsExpanded, setSettingsExpanded] = useState(false);
+  const [settlementsExpanded, setSettlementsExpanded] = useState(false);
+
+  const fiscal: DomainFiscalSettings = domain.fiscal ?? DEFAULT_DOMAIN_FISCAL_SETTINGS;
+
+  const patchFiscal = (partial: Partial<DomainFiscalSettings>) => {
+    onUpdateFiscal({
+      ...createDefaultDomainFiscalSettings(),
+      ...fiscal,
+      ...partial,
+    });
+  };
+
+  const parseNonNeg = (raw: string): number => {
+    if (raw.trim() === '') return 0;
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  };
+
+  if (!ledger) return null;
+
+  return (
+    <section id="domain-fiscal-ledger-section" className="control-section">
+      <div className="section-title-row">
+        <h3 className="section-heading">Monthly Fiscal Ledger (gp/mo)</h3>
+        <button
+          id="toggle-domain-fiscal-settings-btn"
+          type="button"
+          className={`btn btn-xs${settingsExpanded ? ' btn-toggled' : ''}`}
+          aria-expanded={settingsExpanded}
+          onClick={() => setSettingsExpanded((prev) => !prev)}
+        >
+          {settingsExpanded ? 'Hide Rates' : 'Rates & Tribute'}
+        </button>
+      </div>
+
+      {/* Configurable Domain Fiscal Settings */}
+      {settingsExpanded && (
+        <div id="domain-fiscal-settings-box" className="demo-subbox fiscal-settings-box">
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label htmlFor="fiscal-rural-tax">Rural tax (gp/fam)</label>
+              <input
+                id="fiscal-rural-tax"
+                type="number"
+                min={0}
+                step={0.5}
+                className="num-input"
+                value={fiscal.ruralTaxRateGp}
+                onChange={(e) =>
+                  patchFiscal({ ruralTaxRateGp: parseNonNeg(e.target.value) })
+                }
+              />
+            </div>
+            <div className="field-block">
+              <label htmlFor="fiscal-urban-tax">Default urban tax</label>
+              <input
+                id="fiscal-urban-tax"
+                type="number"
+                min={0}
+                step={0.5}
+                className="num-input"
+                value={fiscal.defaultUrbanTaxRateGp}
+                onChange={(e) =>
+                  patchFiscal({ defaultUrbanTaxRateGp: parseNonNeg(e.target.value) })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label htmlFor="fiscal-garrison-rate">Garrison (gp/fam)</label>
+              <input
+                id="fiscal-garrison-rate"
+                type="number"
+                min={0}
+                step={0.5}
+                className="num-input"
+                value={fiscal.garrisonRateGp}
+                onChange={(e) =>
+                  patchFiscal({ garrisonRateGp: parseNonNeg(e.target.value) })
+                }
+              />
+            </div>
+            <div className="field-block">
+              <label htmlFor="fiscal-liturgy-rate">Liturgies (gp/fam)</label>
+              <input
+                id="fiscal-liturgy-rate"
+                type="number"
+                min={0}
+                step={0.5}
+                className="num-input"
+                value={fiscal.liturgyRateGp}
+                onChange={(e) =>
+                  patchFiscal({ liturgyRateGp: parseNonNeg(e.target.value) })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label htmlFor="fiscal-tithe-rate">Tithe (gp/fam)</label>
+              <input
+                id="fiscal-tithe-rate"
+                type="number"
+                min={0}
+                step={0.5}
+                className="num-input"
+                value={fiscal.titheRateGp}
+                onChange={(e) =>
+                  patchFiscal({ titheRateGp: parseNonNeg(e.target.value) })
+                }
+              />
+            </div>
+            <div className="field-block">
+              <label htmlFor="fiscal-upkeep-rate">Upkeep (gp/fam)</label>
+              <input
+                id="fiscal-upkeep-rate"
+                type="number"
+                min={0}
+                step={0.5}
+                className="num-input"
+                value={fiscal.upkeepRateGp}
+                onChange={(e) =>
+                  patchFiscal({ upkeepRateGp: parseNonNeg(e.target.value) })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="field-block">
+            <label htmlFor="fiscal-stronghold-value">
+              Stronghold Value (gp) · +{STRONGHOLD_MAINTENANCE_RATE_MONTHLY * 100}%/mo upkeep when &gt; 0
+            </label>
+            <input
+              id="fiscal-stronghold-value"
+              type="number"
+              min={0}
+              step={5000}
+              className="num-input"
+              value={fiscal.strongholdValueGp}
+              onChange={(e) =>
+                patchFiscal({ strongholdValueGp: parseNonNeg(e.target.value) })
+              }
+            />
+          </div>
+
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label htmlFor="fiscal-tribute-in">Tribute Received (gp)</label>
+              <input
+                id="fiscal-tribute-in"
+                type="number"
+                min={0}
+                step={50}
+                className="num-input"
+                title="Manual Stage 7 vassalage placeholder"
+                value={fiscal.manualTributeReceivedGp}
+                onChange={(e) =>
+                  patchFiscal({ manualTributeReceivedGp: parseNonNeg(e.target.value) })
+                }
+              />
+            </div>
+            <div className="field-block">
+              <label htmlFor="fiscal-tribute-out">Tribute Paid (gp)</label>
+              <input
+                id="fiscal-tribute-out"
+                type="number"
+                min={0}
+                step={50}
+                className="num-input"
+                title="Manual Stage 7 liege tribute placeholder"
+                value={fiscal.manualTributePaidGp}
+                onChange={(e) =>
+                  patchFiscal({ manualTributePaidGp: parseNonNeg(e.target.value) })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="field-block">
+            <label htmlFor="fiscal-mining-rev">Manual Mining Revenue (gp/mo · Stage 9 hook)</label>
+            <input
+              id="fiscal-mining-rev"
+              type="number"
+              min={0}
+              step={100}
+              className="num-input"
+              value={fiscal.manualMiningRevenueGp}
+              onChange={(e) =>
+                patchFiscal({ manualMiningRevenueGp: parseNonNeg(e.target.value) })
+              }
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Family Basis Strip */}
+      <div className="ledger-basis-strip">
+        <span>
+          Serf-eq: <strong>{formatNum(ledger.serfEquivalent)}</strong>
+        </span>
+        <span>
+          Free-eq: <strong>{formatNum(ledger.freeholderEquivalent)}</strong>
+        </span>
+        <span>
+          Urban: <strong>{formatNum(ledger.urbanFamilies)}</strong>
+        </span>
+        {ledger.minerFamilies > 0 && (
+          <span>
+            Miners: <strong>{formatNum(ledger.minerFamilies)}</strong>
+          </span>
+        )}
+        <span>
+          Avg LV:{' '}
+          <strong>
+            {ledger.weightedAverageLV !== null ? ledger.weightedAverageLV.toFixed(2) : '—'}
+          </strong>
+        </span>
+      </div>
+
+      {/* Revenue Table */}
+      <div className="ledger-block">
+        <h4 className="ledger-subheading">Secular Revenue</h4>
+        <dl className="summary-dl ledger-dl">
+          <div className="summary-dl-row">
+            <dt>
+              Land Revenue
+              {ledger.manualMiningRevenueGp > 0
+                ? ` (${formatGp(ledger.ruralLandRevenueGp)} + ${formatGp(ledger.manualMiningRevenueGp)} mining)`
+                : ''}
+            </dt>
+            <dd id="ledger-land-revenue" className="mono-value">
+              {formatGp(ledger.landRevenueGp)} gp
+            </dd>
+          </div>
+          <div className="summary-dl-row">
+            <dt>
+              Service Revenue (4× {formatNum(ledger.serfEquivalent + ledger.urbanFamilies)})
+            </dt>
+            <dd id="ledger-service-revenue" className="mono-value">
+              {formatGp(ledger.serviceRevenueGp)} gp
+            </dd>
+          </div>
+          <div className="summary-dl-row">
+            <dt>
+              Taxes ({formatGp(ledger.ruralTaxRevenueGp)} rural + {formatGp(ledger.urbanTaxRevenueGp)}{' '}
+              urban)
+            </dt>
+            <dd id="ledger-tax-revenue" className="mono-value">
+              {formatGp(ledger.taxRevenueGp)} gp
+            </dd>
+          </div>
+          <div className="summary-dl-row">
+            <dt>Trade Revenue</dt>
+            <dd id="ledger-trade-revenue" className="mono-value">
+              {formatGp(ledger.tradeRevenueGp)} gp
+            </dd>
+          </div>
+          <div className="summary-dl-row">
+            <dt>Monopolies</dt>
+            <dd id="ledger-monopoly-revenue" className="mono-value">
+              {formatGp(ledger.monopolyRevenueGp)} gp
+            </dd>
+          </div>
+          {ledger.tributeReceivedGp > 0 && (
+            <div className="summary-dl-row">
+              <dt>Tribute Received (manual)</dt>
+              <dd id="ledger-tribute-in" className="mono-value">
+                {formatGp(ledger.tributeReceivedGp)} gp
+              </dd>
+            </div>
+          )}
+          <div className="summary-dl-row ledger-total-row">
+            <dt>Total Revenue</dt>
+            <dd id="ledger-total-revenue" className="mono-value">
+              <strong>{formatGp(ledger.totalRevenueGp)} gp</strong>
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      {/* Expenses Table */}
+      <div className="ledger-block">
+        <h4 className="ledger-subheading">Secular Expenses</h4>
+        <dl className="summary-dl ledger-dl">
+          <div className="summary-dl-row">
+            <dt>
+              Garrison ({fiscal.garrisonRateGp}× {formatNum(ledger.totalFamilies)} fam)
+            </dt>
+            <dd id="ledger-garrison-expense" className="mono-value">
+              {formatGp(ledger.garrisonExpenseGp)} gp
+            </dd>
+          </div>
+          <div className="summary-dl-row">
+            <dt>
+              Liturgies ({fiscal.liturgyRateGp}×{' '}
+              {formatNum(
+                ledger.serfEquivalent +
+                  ledger.domainPaidLiturgyUrbanFamilies +
+                  ledger.minerFamilies,
+              )}
+              )
+            </dt>
+            <dd id="ledger-liturgy-expense" className="mono-value">
+              {formatGp(ledger.liturgyExpenseGp)} gp
+            </dd>
+          </div>
+          <div className="summary-dl-row">
+            <dt>
+              Tithe ({fiscal.titheRateGp}×{' '}
+              {formatNum(ledger.serfEquivalent + ledger.urbanFamilies + ledger.minerFamilies)})
+            </dt>
+            <dd id="ledger-tithe-expense" className="mono-value">
+              {formatGp(ledger.titheExpenseGp)} gp
+            </dd>
+          </div>
+          <div className="summary-dl-row">
+            <dt>
+              Upkeep &amp; Maint.
+              {ledger.strongholdMaintenanceGp > 0
+                ? ` (+${formatGp(ledger.strongholdMaintenanceGp)} stronghold 0.5%)`
+                : ''}
+            </dt>
+            <dd id="ledger-upkeep-expense" className="mono-value">
+              {formatGp(ledger.upkeepExpenseGp)} gp
+            </dd>
+          </div>
+          {ledger.tributePaidGp > 0 && (
+            <div className="summary-dl-row">
+              <dt>Tribute Paid (manual)</dt>
+              <dd id="ledger-tribute-out" className="mono-value">
+                {formatGp(ledger.tributePaidGp)} gp
+              </dd>
+            </div>
+          )}
+          <div className="summary-dl-row ledger-total-row">
+            <dt>Total Expenses</dt>
+            <dd id="ledger-total-expenses" className="mono-value">
+              <strong>{formatGp(ledger.totalExpensesGp)} gp</strong>
+            </dd>
+          </div>
+          <div className="summary-dl-row">
+            <dt>Expenses Excl. Garrison</dt>
+            <dd id="ledger-expenses-ex-garrison" className="mono-value">
+              {formatGp(ledger.totalExpensesExcludingGarrisonGp)} gp
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      {/* Net Income & Income for XP Purposes */}
+      <div className="revenue-summary-box ledger-net-box">
+        <div className="revenue-summary-row">
+          <span>Net Monthly Income</span>
+          <strong
+            id="ledger-net-income"
+            className={`mono-value ${ledger.netMonthlyIncomeGp >= 0 ? 'revenue-net' : 'ledger-negative'}`}
+          >
+            {formatGp(ledger.netMonthlyIncomeGp)} gp/mo
+          </strong>
+        </div>
+        <div className="revenue-summary-row">
+          <span>Income for XP Purposes (JJ p. 406)</span>
+          <strong id="ledger-xp-income" className="mono-value">
+            {formatGp(ledger.incomeForXpPurposesGp)} gp/mo
+          </strong>
+        </div>
+        <div className="revenue-formula" id="ledger-xp-formula">
+          {ledger.incomeForXpFormulaSummary}
+        </div>
+      </div>
+
+      {/* Included Settlements & Excluded Free Cities Breakdown */}
+      {(ledger.includedSettlements.length > 0 || ledger.excludedFreeCities.length > 0) && (
+        <div className="ledger-block">
+          <div className="field-label-row">
+            <h4 className="ledger-subheading">
+              Urban Settlements ({ledger.includedSettlements.length} included
+              {ledger.excludedFreeCities.length > 0
+                ? ` · ${ledger.excludedFreeCities.length} free city excl.`
+                : ''}
+              )
+            </h4>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => setSettlementsExpanded((prev) => !prev)}
+            >
+              {settlementsExpanded ? 'Hide' : 'Details'}
+            </button>
+          </div>
+          {settlementsExpanded && (
+            <div className="ledger-settlement-list">
+              {ledger.includedSettlements.map((s) => (
+                <div key={s.settlementId} className="ledger-settlement-row">
+                  <span>
+                    <strong>{s.name}</strong> ({s.urbanFamilies.toLocaleString()} fam · Cl.{' '}
+                    {s.effectiveMarketClass}
+                    {s.selfPaidLiturgies ? ' · self-lit' : ''}
+                    {s.monopolyRatePerFamilyGp > 0
+                      ? ` · monop ${s.monopolyRatePerFamilyGp.toFixed(2)}`
+                      : ''}
+                    )
+                  </span>
+                  <span className="mono-value">
+                    +{formatGp(s.netContributionGp)} gp
+                  </span>
+                </div>
+              ))}
+              {ledger.excludedFreeCities.map((s) => (
+                <div
+                  key={s.settlementId}
+                  className="ledger-settlement-row ledger-settlement-row--excluded"
+                >
+                  <span>
+                    <strong>{s.name}</strong> ({s.urbanFamilies.toLocaleString()} fam · Free City)
+                  </span>
+                  <span className="mono-value">Excluded</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Ecclesiastical Estates Side-Readout (strictly separate from secular treasury) */}
+      <div
+        id="ledger-church-side-readout"
+        className="demo-subbox ledger-church-box"
+        aria-label="Ecclesiastical estates side readout"
+      >
+        <div className="field-label-row">
+          <span className="field-label">Ecclesiastical Estates (Separate Side-Readout)</span>
+          <strong id="ledger-church-revenue" className="mono-value">
+            {formatGp(ledger.ecclesiasticalEstates.estimatedLandlordRevenueGp)} gp/mo
+          </strong>
+        </div>
+        <p className="field-hint">
+          {formatNum(ledger.ecclesiasticalEstates.churchFamilies)} church fam (
+          {formatNum(ledger.ecclesiasticalEstates.churchSerfEquivalent)} church serf-eq) ·{' '}
+          {ledger.ecclesiasticalEstates.formulaSummary}. Excluded from secular lord treasury.
+        </p>
+      </div>
+    </section>
+  );
+}

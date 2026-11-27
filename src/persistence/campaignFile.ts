@@ -54,9 +54,16 @@ import {
   type RuralDemographicProfile,
   type SerfdomCounts,
 } from '../simulation/demographicTypes';
+import {
+  hasNonEmptyLandValue,
+  type HexLandValueData,
+  type HexOreMode,
+  type JjOreGrade,
+} from '../simulation/economyTypes';
 
-export const CAMPAIGN_SCHEMA_VERSION = 5;
-export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v5';
+export const CAMPAIGN_SCHEMA_VERSION = 6;
+export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v6';
+export const LEGACY_V5_STORAGE_KEY = 'c1028.campaign.v5';
 export const LEGACY_V4_STORAGE_KEY = 'c1028.campaign.v4';
 export const LEGACY_V3_STORAGE_KEY = 'c1028.campaign.v3';
 export const LEGACY_V2_STORAGE_KEY = 'c1028.campaign.v2';
@@ -69,7 +76,7 @@ export interface CampaignMapReference {
   height: number;
 }
 
-export interface CampaignDocumentV5 {
+export interface CampaignDocumentV6 {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   app: 'C1028';
   campaignName: string;
@@ -93,12 +100,13 @@ export interface CampaignDocumentV5 {
   domains: DomainRecord[];
   /** Direct territorial holdings (full hexes and half-hexes across 6-mi / 3-mi / 1-mi grids). */
   domainTerritories: DomainTerritoryPiece[];
-  /** Stage 8 campaign-level configurable demographic, serfdom, church, and racial urban rules. */
+  /** Campaign-level configurable demographic, serfdom, church, and racial urban rules. */
   demographicRules: DemographicRulesConfig;
 }
 
-export type CampaignDocumentV4 = CampaignDocumentV5;
-export type CampaignDocument = CampaignDocumentV5;
+export type CampaignDocumentV5 = CampaignDocumentV6;
+export type CampaignDocumentV4 = CampaignDocumentV6;
+export type CampaignDocument = CampaignDocumentV6;
 
 function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
   if (raw === 3 || raw === 1) return raw;
@@ -108,7 +116,7 @@ function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
 export function createInitialCampaignDocument(
   overrides?: Partial<
     Pick<
-      CampaignDocumentV5,
+      CampaignDocumentV6,
       | 'campaignName'
       | 'mapReference'
       | 'calibration'
@@ -124,7 +132,7 @@ export function createInitialCampaignDocument(
       | 'demographicRules'
     >
   >,
-): CampaignDocumentV5 {
+): CampaignDocumentV6 {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -307,20 +315,19 @@ export function sanitizeDemographicRules(raw: unknown): DemographicRulesConfig {
         0,
       ),
     ),
-    nonHumanDiversityBonusGp: sanitizePositiveNumber(
-      obj.nonHumanDiversityBonusGp,
-      DEFAULT_DEMOGRAPHIC_RULES.nonHumanDiversityBonusGp,
+    racialTradeBonusGp: sanitizePositiveNumber(
+      obj.racialTradeBonusGp !== undefined
+        ? obj.racialTradeBonusGp
+        : obj.nonHumanDiversityBonusGp !== undefined
+          ? obj.nonHumanDiversityBonusGp
+          : obj.elvenDwarvenMasteryBonusGp,
+      DEFAULT_DEMOGRAPHIC_RULES.racialTradeBonusGp,
       0,
     ),
     enableCulturalDiversityMoralePenalty:
       typeof obj.enableCulturalDiversityMoralePenalty === 'boolean'
         ? obj.enableCulturalDiversityMoralePenalty
         : DEFAULT_DEMOGRAPHIC_RULES.enableCulturalDiversityMoralePenalty,
-    elvenDwarvenMasteryBonusGp: sanitizePositiveNumber(
-      obj.elvenDwarvenMasteryBonusGp,
-      DEFAULT_DEMOGRAPHIC_RULES.elvenDwarvenMasteryBonusGp,
-      0,
-    ),
   };
 }
 
@@ -473,6 +480,42 @@ function sanitizeHexDemographics(raw: unknown): HexDemographics | null {
   return hasNonEmptyDemographics(result) ? result : null;
 }
 
+function sanitizeHexLandValue(raw: unknown): HexLandValueData | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const baseRoll =
+    typeof obj.baseRoll === 'number' && Number.isFinite(obj.baseRoll)
+      ? Math.max(0, Math.round(obj.baseRoll))
+      : null;
+  const rolledFormula =
+    typeof obj.rolledFormula === 'string' && obj.rolledFormula.trim().length > 0
+      ? obj.rolledFormula.trim()
+      : null;
+  const oreMode: HexOreMode = obj.oreMode === 'jj_lv_bonus' ? 'jj_lv_bonus' : 'bta_mines';
+  const jjOreGrade: JjOreGrade | null =
+    obj.jjOreGrade === 'precious' || obj.jjOreGrade === 'standard' ? obj.jjOreGrade : null;
+  const improvementBonus =
+    typeof obj.improvementBonus === 'number' && Number.isFinite(obj.improvementBonus)
+      ? Math.min(3, Math.max(0, Math.round(obj.improvementBonus)))
+      : 0;
+  const landValueOverride =
+    typeof obj.landValueOverride === 'number' && Number.isFinite(obj.landValueOverride)
+      ? Math.max(0, Math.round(obj.landValueOverride * 100) / 100)
+      : null;
+
+  const result: HexLandValueData = {
+    baseRoll,
+    ...(rolledFormula ? { rolledFormula } : {}),
+    oreMode,
+    ...(jjOreGrade ? { jjOreGrade } : {}),
+    improvementBonus,
+    landValueOverride,
+  };
+  return hasNonEmptyLandValue(result) ? result : null;
+}
+
 function sanitizeHexMap(raw: unknown): Record<string, HexRecord> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return {};
@@ -487,6 +530,7 @@ function sanitizeHexMap(raw: unknown): Record<string, HexRecord> {
     const obj = entry as Record<string, unknown>;
     const canonicalKey = `${coord.q},${coord.r}`;
     const demographics = sanitizeHexDemographics(obj.demographics);
+    const landValue = sanitizeHexLandValue(obj.landValue);
     const record: HexRecord = {
       id: canonicalKey,
       q: coord.q,
@@ -506,6 +550,7 @@ function sanitizeHexMap(raw: unknown): Record<string, HexRecord> {
         : [],
       notes: typeof obj.notes === 'string' ? obj.notes : '',
       ...(demographics ? { demographics } : {}),
+      ...(landValue ? { landValue } : {}),
     };
 
     if (!isHexRecordEmpty(record)) {
@@ -553,10 +598,36 @@ function sanitizeSettlements(
     const rawRace = sanitizeRaceComposition(obj.raceComposition);
     const raceComposition =
       rawRace && !isDefaultHumanRaceComposition(rawRace) ? rawRace : null;
-    const racialMasteryOverride =
-      typeof obj.racialMasteryOverride === 'boolean' ? obj.racialMasteryOverride : null;
-    const diversityBonusOverride =
-      typeof obj.diversityBonusOverride === 'boolean' ? obj.diversityBonusOverride : null;
+
+    // Lossless v5 -> v6 migration: fold legacy racialMasteryOverride / diversityBonusOverride into single racialTradeBonusOverride
+    let racialTradeBonusOverride: boolean | null = null;
+    if (typeof obj.racialTradeBonusOverride === 'boolean') {
+      racialTradeBonusOverride = obj.racialTradeBonusOverride;
+    } else {
+      const legacyMastery =
+        typeof obj.racialMasteryOverride === 'boolean' ? obj.racialMasteryOverride : null;
+      const legacyDiv =
+        typeof obj.diversityBonusOverride === 'boolean' ? obj.diversityBonusOverride : null;
+      if (legacyMastery === true || legacyDiv === true) {
+        racialTradeBonusOverride = true;
+      } else if (legacyMastery === false || legacyDiv === false) {
+        racialTradeBonusOverride = false;
+      }
+    }
+
+    const isFreeCity = typeof obj.isFreeCity === 'boolean' ? obj.isFreeCity : false;
+    const customUrbanTaxRateGp =
+      typeof obj.customUrbanTaxRateGp === 'number' && Number.isFinite(obj.customUrbanTaxRateGp)
+        ? Math.max(0, obj.customUrbanTaxRateGp)
+        : null;
+    const selfPaidLiturgies =
+      typeof obj.selfPaidLiturgies === 'boolean' ? obj.selfPaidLiturgies : false;
+    const monopolyRatePerFamilyGp =
+      typeof obj.monopolyRatePerFamilyGp === 'number' &&
+      Number.isFinite(obj.monopolyRatePerFamilyGp)
+        ? Math.max(0, obj.monopolyRatePerFamilyGp)
+        : 0;
+    const monopolyNotes = typeof obj.monopolyNotes === 'string' ? obj.monopolyNotes : '';
 
     result.push({
       id: rawId,
@@ -580,8 +651,12 @@ function sanitizeSettlements(
           ? obj.domainIdOverride.trim()
           : null,
       ...(raceComposition ? { raceComposition } : {}),
-      ...(racialMasteryOverride !== null ? { racialMasteryOverride } : {}),
-      ...(diversityBonusOverride !== null ? { diversityBonusOverride } : {}),
+      ...(racialTradeBonusOverride !== null ? { racialTradeBonusOverride } : {}),
+      ...(isFreeCity ? { isFreeCity } : {}),
+      ...(customUrbanTaxRateGp !== null ? { customUrbanTaxRateGp } : {}),
+      ...(selfPaidLiturgies ? { selfPaidLiturgies } : {}),
+      ...(monopolyRatePerFamilyGp > 0 ? { monopolyRatePerFamilyGp } : {}),
+      ...(monopolyNotes.trim().length > 0 ? { monopolyNotes } : {}),
       tags: Array.isArray(obj.tags)
         ? normalizeTags(obj.tags.filter((t): t is string => typeof t === 'string'))
         : [],
@@ -732,6 +807,7 @@ function sanitizeDomains(
           (!validSettlementIds || validSettlementIds.has(obj.seatSettlementId.trim()))
             ? obj.seatSettlementId.trim()
             : null,
+        fiscal: obj.fiscal as DomainRecord['fiscal'],
         tags: Array.isArray(obj.tags)
           ? obj.tags.filter((t): t is string => typeof t === 'string')
           : [],
@@ -805,11 +881,12 @@ function sortTerritories(territories: readonly DomainTerritoryPiece[]): DomainTe
 }
 
 /**
- * Serializes a v5 campaign document (multiscale hexes + demographics + settlements +
- * geographical features + custom feature templates + domains + full/half-hex territories +
- * demographic rules config) to deterministic, human-readable JSON.
+ * Serializes a v6 campaign document (multiscale hexes + demographics + land value +
+ * settlements w/ Customize overrides + geographical features + custom templates +
+ * domains w/ fiscal settings + full/half-hex territories + demographic rules config)
+ * to deterministic, human-readable JSON.
  */
-export function serializeCampaignDocument(doc: CampaignDocumentV5): string {
+export function serializeCampaignDocument(doc: CampaignDocumentV6): string {
   const prelimSettlements = sanitizeSettlements(doc.settlements);
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
   const sortedDomains = sanitizeDomains(doc.domains, validSettlementIds).sort(
@@ -829,7 +906,7 @@ export function serializeCampaignDocument(doc: CampaignDocumentV5): string {
     sanitizeDomainTerritories(doc.domainTerritories, validDomainIds),
   );
 
-  const normalized: CampaignDocumentV5 = {
+  const normalized: CampaignDocumentV6 = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -856,10 +933,10 @@ export function serializeCampaignDocument(doc: CampaignDocumentV5): string {
 }
 
 /**
- * Parses and validates/migrates a saved JSON campaign file (v1, v2, v3, v4, or v5 -> v5).
+ * Parses and validates/migrates a saved JSON campaign file (v1, v2, v3, v4, v5, or v6 -> v6).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
  */
-export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV5 {
+export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV6 {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -892,10 +969,11 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
       : {};
 
   // Lossless migrations:
-  // v1 -> v5: preserves hexes6mi (defaults hasRiver/hasMaritimeAccess=false), empty 3m/1m/entities/domains, default demographicRules
-  // v2 -> v5: preserves all 6m/3m/1m hexes, initializes empty settlements/features/templates/domains, default demographicRules
-  // v3 -> v5: preserves all hexes, settlements, features & templates; initializes empty domains/territories, default demographicRules
-  // v4 -> v5: preserves all hexes, settlements, features, templates, domains & territories; initializes default demographicRules
+  // v1 -> v6: preserves hexes6mi (defaults hasRiver/hasMaritimeAccess=false), empty 3m/1m/entities/domains, default demographicRules
+  // v2 -> v6: preserves all 6m/3m/1m hexes, initializes empty settlements/features/templates/domains, default demographicRules
+  // v3 -> v6: preserves all hexes, settlements, features & templates; initializes empty domains/territories, default demographicRules
+  // v4 -> v6: preserves all hexes, settlements, features, templates, domains (adds default fiscal) & territories; default demographicRules
+  // v5 -> v6: preserves all demographics, migrates legacy racial bonus rules & settlement racialMasteryOverride/diversityBonusOverride -> racialTradeBonusOverride, adds default DomainRecord.fiscal
   const prelimSettlements = version >= 3 ? sanitizeSettlements(obj.settlements) : [];
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
   const domains = version >= 4 ? sanitizeDomains(obj.domains, validSettlementIds) : [];
@@ -946,11 +1024,16 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
 
 /**
  * Loads the persisted campaign from browser storage, automatically migrating
- * v4, v3, v2, v1, or Stage 2 grid/calibration settings if v5 storage is absent.
+ * v5, v4, v3, v2, v1, or Stage 2 grid/calibration settings if v6 storage is absent.
  */
-export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV5 {
+export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV6 {
   try {
-    const savedV5 = storage.getItem(CAMPAIGN_STORAGE_KEY);
+    const savedV6 = storage.getItem(CAMPAIGN_STORAGE_KEY);
+    if (savedV6) {
+      return parseAndMigrateCampaignDocument(savedV6);
+    }
+
+    const savedV5 = storage.getItem(LEGACY_V5_STORAGE_KEY);
     if (savedV5) {
       return parseAndMigrateCampaignDocument(savedV5);
     }
@@ -995,7 +1078,7 @@ export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): Camp
 
 export function saveCampaignToStorage(
   storage: Pick<Storage, 'setItem'>,
-  doc: CampaignDocumentV5,
+  doc: CampaignDocumentV6,
 ): void {
   try {
     storage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(doc));

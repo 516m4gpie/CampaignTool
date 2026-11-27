@@ -3,6 +3,10 @@ import {
   hasNonEmptyDemographics,
   type HexDemographics,
 } from '../simulation/demographicTypes';
+import {
+  hasNonEmptyLandValue,
+  type HexLandValueData,
+} from '../simulation/economyTypes';
 
 export type HexResolutionMiles = 6 | 3 | 1;
 
@@ -150,6 +154,8 @@ export interface HexRecord {
   notes: string;
   /** Optional Stage 8 rural demographics, serfdom, church land share, racial mix & cap overrides. */
   demographics?: HexDemographics | null;
+  /** Optional Stage 10 sparse land value roll, ore mode, improvement, and GM override. */
+  landValue?: HexLandValueData | null;
 }
 
 export interface MultiscaleHexLayers {
@@ -266,7 +272,8 @@ export function isHexRecordEmpty(hex: HexRecord): boolean {
     !hex.hasMaritimeAccess &&
     hex.tags.length === 0 &&
     hex.notes.trim() === '' &&
-    !hasNonEmptyDemographics(hex.demographics)
+    !hasNonEmptyDemographics(hex.demographics) &&
+    !hasNonEmptyLandValue(hex.landValue)
   );
 }
 

@@ -1093,16 +1093,17 @@ export function computeHexCarryingCapacity(params: {
 // 6. Internal Spatial Partition & Exact Inclusion-Exclusion Helpers
 // ---------------------------------------------------------------------------
 
-interface PolyEntry {
+export interface PolyEntry {
   polygon: Point[];
   box: BoundingBox;
   areaPx2: number;
 }
 
-interface DemographicAtom extends PolyEntry {
+export interface DemographicAtom extends PolyEntry {
   resolution: HexResolutionMiles;
   cellKey: string;
   ruralFamilies: number;
+  minerFamilies: number;
   churchFamilies: number;
   secularFamilies: number;
   secularSerfdom: SerfdomCounts;
@@ -1117,11 +1118,11 @@ interface CapacityAtom extends PolyEntry {
   carryingCapacity: number;
 }
 
-interface TerritoryPolyEntry extends PolyEntry {
+export interface TerritoryPolyEntry extends PolyEntry {
   piece: DomainTerritoryPiece;
 }
 
-function makePolyEntry(polygon: Point[]): PolyEntry | null {
+export function makePolyEntry(polygon: Point[]): PolyEntry | null {
   if (polygon.length < 3) return null;
   const areaPx2 = polygonArea(polygon);
   if (areaPx2 <= AREA_EPS) return null;
@@ -1137,7 +1138,7 @@ function makePolyEntry(polygon: Point[]): PolyEntry | null {
  * are mutually disjoint and polygons inside `carve1` are mutually disjoint.
  * Exact 2-level inclusion-exclusion on convex polygons guarantees zero double-subtraction.
  */
-function computeUncarvedAreaPx2(
+export function computeUncarvedAreaPx2(
   subject: PolyEntry,
   carve3: readonly PolyEntry[],
   carve1: readonly PolyEntry[],
@@ -1179,7 +1180,7 @@ function computeUncarvedAreaPx2(
  * optional full-hex override cells (which cover 100% of their hex) plus optional
  * territory pieces at that resolution.
  */
-function buildDisjointCarvingAtResolution(
+export function buildDisjointCarvingAtResolution(
   resolution: HexResolutionMiles,
   fullCellKeys: ReadonlySet<string>,
   territoryPieces: readonly TerritoryPolyEntry[],
@@ -1210,7 +1211,7 @@ function buildDisjointCarvingAtResolution(
  * Builds demographic atoms across 6-mi, 3-mi, and 1-mi layers from all hex records
  * that have explicit `demographics != null`.
  */
-function buildDemographicAtoms(
+export function buildDemographicAtoms(
   hexLayers: MultiscaleHexLayers,
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
@@ -1237,6 +1238,7 @@ function buildDemographicAtoms(
 
       const fullVerts = getHexVertices(coord, cfg, calibration);
       const demo = rec.demographics;
+      const totalMiners = safeNonNeg(demo.minerFamilies);
       cellKeysByRes[res].add(key);
 
       if (demo.halfOverrides) {
@@ -1260,6 +1262,7 @@ function buildDemographicAtoms(
             resolution: res,
             cellKey: key,
             ruralFamilies: split.ruralFamilies,
+            minerFamilies: totalMiners * 0.5,
             churchFamilies: split.churchFamilies,
             secularFamilies: split.secularFamilies,
             secularSerfdom: split.secularSerfdom,
@@ -1277,6 +1280,7 @@ function buildDemographicAtoms(
           resolution: res,
           cellKey: key,
           ruralFamilies: split.ruralFamilies,
+          minerFamilies: totalMiners,
           churchFamilies: split.churchFamilies,
           secularFamilies: split.secularFamilies,
           secularSerfdom: split.secularSerfdom,

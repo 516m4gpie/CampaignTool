@@ -115,29 +115,62 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
 - **Not serfs** (GM ruling, consistent with BtA's no-landlord-dues rule); may be revised for *Bergrecht* freedoms later. Miner families are part of total population, never added twice.
 - BtA work-gang morale penalties (p. 220) do not apply to free miner families (assumption).
 
-### 3.6 Urban revenue & morale homebrew
-- **Cultural / racial diversity (`JJ` p. 404 *Multiracial Oligarchies — Urban Settlements* + GM ruling):** `+0.5 gp/urban family/mo` additional trade revenue from positive externalities / division of labor, triggered when **non-human population ≥ 5%** (configurable cut-off). No negative domain-morale modifier by default (keep optional editor toggle).
-- **Elven & dwarven mastery bonus:** all **elven and dwarven settlements** gain **`+0.5 gp/urban family/mo`** (master craftsmanship, valuable goods).
-- **Separate city morale score:** cities above a GM-configurable size threshold maintain their **own independent morale score** (not merely a modifier), so a city can rebel independently from rural villagers. Pure homebrew — `RR` p. 352 states urban settlements share domain morale.
-- **Per-settlement "customize" toggle:** granular overrides (free city, monopoly, self-paid liturgies, custom urban tax, separate morale). Defaults always derive from settlement type; overrides never overwrite base data.
+### 3.6 Urban revenue & morale homebrew (Stage 8 + Stage 10 Fix — Verified & Implemented)
+- **Non-stacking urban racial trade bonus (`JJ` p. 404 + GM ruling):** A settlement receives **at most a single `+0.5 gp/urban family/mo`** trade bonus (configurable `racialTradeBonusGp`, default `0.5`) if **either**:
+  1. It is an **elven or dwarven settlement** (mastery bonus), **OR**
+  2. It has **non-human population ≥ `nonHumanDiversityCutoffPct`** (default `5%`, `JJ` p. 404 *Multiracial Oligarchies — Urban Settlements* positive externalities / division of labor).
+  - Monocultural dwarven/elven settlements get `+0.5 gp`; mixed settlements also get `+0.5 gp` (**never stacked to `+1.0 gp`**).
+  - Controlled by a single explicit GM override (`racialTradeBonusOverride?: boolean | null`).
+  - No negative domain-morale modifier by default (optional `JJ` p. 404 `-1` toggle `enableCulturalDiversityMoralePenalty`, default `false`, triggered only on genuinely multiracial settlements).
+- **Separate city morale score (Stage 11):** cities above a GM-configurable size threshold maintain their **own independent morale score** (not merely a modifier), so a city can rebel independently from rural villagers. Pure homebrew — `RR` p. 352 states urban settlements share domain morale.
+- **Per-settlement "Customize" overrides (Stage 10 — Implemented):** granular non-destructive overrides (`isFreeCity`, `customUrbanTaxRateGp`, `selfPaidLiturgies`, `monopolyRatePerFamilyGp` + `monopolyNotes`, `marketClassOverride`, `domainIdOverride`, `racialTradeBonusOverride`). Defaults always derive from settlement type; overrides never overwrite base data.
 
-### 3.7 Serfdom & ecclesiastical landownership (GM homebrew, adjudicated)
-- **Categories / weights:** full serf 0, 2/3 serf 1/3, 1/3 serf 2/3, freeholder 1 (integer weights 0–3). Full serfs owe baseline ACKS II obligations; partial serfs and freeholders owe reduced, **not necessarily linear**, obligations; freeholders are not tax-exempt.
-- **Freedom morale:** `F = (N_2/3 + 2·N_1/3 + 3·N_free) / (3N)`; +0 if `F < 1/3`, +1 if `1/3 ≤ F < 2/3`, +2 if `F ≥ 2/3` (exact integer comparisons; `N = 0` undefined, handle explicitly). One component of total domain morale.
+### 3.7 Serfdom & ecclesiastical landownership (Stage 8 + Stage 10 — Implemented)
+- **Categories / weights:** full serf `0`, 2/3 serf `1/3`, 1/3 serf `2/3`, freeholder `1` (integer weights `0–3`).
+- **Serf vs. Freeholder Equivalence (`domain calculations simplified example.xlsx`):**
+  - `full_serf` = `1` serf / `0` freeholder (`default ACKS II peasant`)
+  - `two_thirds_serf` = `2/3` serf / `1/3` freeholder
+  - `one_third_serf` = `1/3` serf / `2/3` freeholder
+  - `freeholder` = `0` serf / `1` freeholder (`JJ` p. 405 freeholder)
+  - For secular-lord accounting:
+    - $N_{\text{serf\_eq}} = N_{\text{sec,full}} + \frac{2}{3} N_{\text{sec,2/3}} + \frac{1}{3} N_{\text{sec,1/3}}$
+    - $N_{\text{free\_eq}} = \frac{1}{3} N_{\text{sec,2/3}} + \frac{2}{3} N_{\text{sec,1/3}} + N_{\text{sec,free}} + N_{\text{church}}$
+    - Conservation invariant: $N_{\text{serf\_eq}} + N_{\text{free\_eq}} = N_{\text{rural}}$.
+- **Freedom morale:** `F = (N_2/3 + 2·N_1/3 + 3·N_free) / (3N)`; `+0` if `F < 1/3`, `+1` if `1/3 ≤ F < 2/3`, `+2` if `F ≥ 2/3` (exact integer comparisons; `N = 0` undefined, returns `null`).
 - **Church as landlord:** church land share `s` ⇒ `N_church = N_total · s`, `N_lord = N_total − N_church`; church families stay in the territorial population (no double count). Ownership implies no vassalage, jurisdiction change, or separate domain.
-- **Church families — revenue vs. land value & morale (adjudicated):**
-  - **Secular revenue:** church families are counted as **freeholders** for secular revenue purposes (they pay secular taxes and non-landlord dues like freeholders, while their ordinary landlord dues go to the church).
-  - **Land value & domain morale:** church families have their **own independent four-category serfdom distribution** (as peasants belonging to the church as landowner) and are **included together with the rest of the domain's families** using their actual serfdom statuses for land value and domain morale calculations.
+- **Church families — revenue vs. land value & morale:**
+  - **Secular revenue:** church families are counted as **freeholders** relative to the secular lord (paying secular taxes and counting toward garrison, while landlord dues go to the church).
+  - **Ecclesiastical side-readout:** church landlord revenue is estimated separately from secular treasury using church families' **actual** 4-category `churchSerfdom`: $\sum N_{\text{ch,serf\_eq}} \times (\text{LV} + 4)$.
+  - **Land value & domain morale:** church families' actual `churchSerfdom` is **pooled with secular peasants** for domain morale calculations.
 - **Ecclesiastical political domains** (e.g. prince-bishops) use the political domain/vassalage model, not the land-share abstraction.
+
+### 3.8 ACKS II + C1028 Domain Fiscal Ledger (`RR` p. 338–353, `JJ` p. 405–406, GM Spreadsheet — Stage 10 Implemented)
+- **Secular Domain Revenue (gp/mo):**
+  - **Land Revenue (`RR` p. 341):** $\sum (N_{\text{serf\_eq}} \times \text{LV}_{\text{eff}})$ + optional manual mining placeholder (`manualMiningRevenueGp`, Stage 9 hook).
+  - **Service Revenue (`RR` p. 341, 352):** $4 \times N_{\text{serf\_eq}} + 4 \times N_{\text{urban}}$ (excluding `isFreeCity` settlements).
+  - **Taxes (`RR` p. 341, 352; `JJ` p. 405):** $R_{\text{rural\_tax}} \times N_{\text{rural}}$ (all rural peasants including freeholders & church families) + $\sum (N_{\text{urban},i} \times R_{\text{urban\_tax},i})$.
+  - **Trade Revenue (`RR` p. 352; §3.6):** $\sum (N_{\text{urban},i} \times R_{\text{trade},i})$ (Market Class base + non-stacking racial bonus; `0` for `< 75` urban families).
+  - **Monopolies (GM spreadsheet):** $\sum (N_{\text{urban},i} \times R_{\text{monopoly},i})$.
+  - **Tribute Received (`RR` p. 343–344):** manual `manualTributeReceivedGp` placeholder until Stage 7.
+- **Secular Domain Expenses (gp/mo):**
+  - **Garrison (`RR` p. 341; `BtA` p. 216):** $R_{\text{garrison}} \times (N_{\text{rural}} + N_{\text{urban}} + N_{\text{miners}})$ (default `2 gp/fam` civilized baseline; borderlands `3 gp`, outlands `4 gp` configurable per domain).
+  - **Liturgies (`RR` p. 342; `JJ` p. 405; `BtA` p. 216):** $R_{\text{liturgy}} \times (N_{\text{serf\_eq}} + N_{\text{urban,domain\_paid}} + N_{\text{miners}})$ (settlements with `selfPaidLiturgies === true` excluded).
+  - **Tithe (`RR` p. 342; `BtA` p. 216):** $R_{\text{tithe}} \times (N_{\text{serf\_eq}} + N_{\text{urban}} + N_{\text{miners}})$ (default `1 gp/fam`).
+  - **Upkeep & Maintenance (`RR` p. 342; `BtA` p. 216):** $R_{\text{upkeep}} \times (N_{\text{serf\_eq}} + N_{\text{urban}} + N_{\text{miners}})$ (default `1 gp/fam`) + optional stronghold maintenance (`0.5%` / month of `strongholdValueGp` when `> 0`). *Rule citation note:* verified in ACKS II 2nd Printing `RR` p. 342 that landed domain stronghold maintenance is modeled via `1 gp/family` (while `RR` p. 338 tracks Minimum Stronghold Value: `15,000 / 22,500 / 30,000 gp` per 6-mi hex); `strongholdValueGp` defaults to `0` so baseline ACKS II and the GM spreadsheet are unaffected unless the GM enters a stronghold value.
+  - **Tribute Paid (`RR` p. 343–344):** manual `manualTributePaidGp` placeholder until Stage 7.
+- **Net Income & Income for XP Purposes (`JJ` p. 405–406 *Campaign XP for Governors and Landowners*; GM spreadsheet row 29):**
+  - $\text{Net Monthly Income} = \text{Total Revenue} - \text{Total Expenses}$
+  - $\text{Income for XP Purposes} = \text{Net Income} + \sum \big(N_{\text{free\_eq}} \times (\text{LV}_{\text{eff}} + 4 - (R_{\text{liturgy}} + R_{\text{tithe}} + R_{\text{upkeep}}))\big)$
+  - Reflects `JJ` p. 406: *"Regardless of his actual percentage of the domain's income, the governor earns full XP for it"* (adding back the landowners'/freeholders' net land+service minus liturgy/tithe/maintenance share).
 
 ---
 
 ## 4. Open / Unresolved Rule Questions
 
 1. **Historical productivity of medieval mining (side-project, `ROADMAP.md`):** replace BtA's slavery-based human mining assumptions with a medieval free-miner productivity model and exact agricultural-cap deduction ratio.
-2. **Major-river growth-limit multiplier:** exact default multiplier value (configurable).
-3. **Separate city morale score:** exact default size threshold for independent urban morale (configurable).
-4. **Serfdom coefficients & rounding:** exact revenue coefficients for 2/3 serfs, 1/3 serfs, and freeholders (including church families' secular-revenue freeholder rates), and rounding convention for fractional church family shares.
+2. **Major-river growth-limit multiplier:** exact default multiplier value (configurable, currently `1.0`).
+3. **Separate city morale score (Stage 11):** exact default size threshold for independent urban morale (configurable).
+4. **Church share rounding convention:** currently GM-configurable (`round` default, `floor`, `ceil`).
 
-*Resolved 2026-11-27 (see §3):* full terrain × river land value table (including `scrubland`, `dense_forest`, `tundra`), Class III/IV cutoff (`2,500`), `personsPerFamily` (`5`), C1028 growth limits (`340/700/1,400`), major-river scaling form (multiplier), separate city morale score concept, `JJ` p. 404 non-human diversity (`5%` cut-off) & elven/dwarven `+0.5 gp` mastery bonus, church-family revenue (freeholder) vs. land-value/morale (regular peasants/serfs pooled with domain) treatment, miner non-serf status, settlement customization. (Note: the earlier "urban footprint peasant-cap reduction" question was a misreading of miner deduction in the spreadsheet and has been removed.)
+*Resolved 2026-11-27 (see §3):* full terrain × river land value table (including `scrubland`, `dense_forest`, `tundra`), Class III/IV cutoff (`2,500`), `personsPerFamily` (`5`), C1028 growth limits (`340/700/1,400`), major-river scaling form (multiplier), separate city morale score concept, non-stacking `+0.5 gp` urban racial trade bonus (`JJ` p. 404 `5%` non-human cut-off OR elven/dwarven settlement), serf-equivalent vs. freeholder-equivalent fiscal accounting, church-family freeholder secular revenue vs. separate church-estate landlord readout vs. pooled serfdom morale, `JJ` p. 406 Income for XP Purposes, miner non-serf status, settlement Customize overrides.
 

@@ -46,6 +46,7 @@ import {
   DemographicRulesSection,
   HexDemographicsSection,
 } from './DemographicControls';
+import { HexLandValueSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
 import {
   HexSettlementsAndFeaturesSection,
@@ -736,6 +737,17 @@ export function HexInspectorPanel({
                 />
               </label>
             </section>
+
+            {/* Stage 10: Hex Land Value (RULES.md §3.2) */}
+            <HexLandValueSection
+              activeResolution={activeResolution}
+              selectedCoords={selectedCoords}
+              hexLayers={hexLayers}
+              features={features}
+              hexGridConfig={hexGridConfig}
+              calibration={calibration}
+              onUpdateSelectedHexes={onUpdateSelectedHexes}
+            />
 
             {/* Direct Political Ownership (Full & Half-Hex) */}
             <section id="hex-political-ownership-section" className="drawer-section">

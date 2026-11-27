@@ -41,6 +41,155 @@ import { RaceMixEditor } from './DemographicControls';
 import type { MapInteractionMode } from './MapViewport';
 
 // ---------------------------------------------------------------------------
+// Per-Settlement "Customize" Fiscal Overrides (Stage 10 · RULES.md §3.6)
+// ---------------------------------------------------------------------------
+
+function hasSettlementFiscalCustomizations(settlement: SettlementRecord): boolean {
+  return Boolean(
+    settlement.isFreeCity ||
+      (settlement.customUrbanTaxRateGp !== null && settlement.customUrbanTaxRateGp !== undefined) ||
+      settlement.selfPaidLiturgies ||
+      (settlement.monopolyRatePerFamilyGp ?? 0) > 0 ||
+      (settlement.monopolyNotes && settlement.monopolyNotes.trim().length > 0),
+  );
+}
+
+function SettlementCustomizeSection({
+  settlement,
+  onUpdate,
+}: {
+  settlement: SettlementRecord;
+  onUpdate: (id: string, patch: Partial<SettlementRecord>) => void;
+}) {
+  const hasCustom = hasSettlementFiscalCustomizations(settlement);
+  const [expanded, setExpanded] = useState(hasCustom);
+
+  return (
+    <div className="demo-subbox settlement-customize-box">
+      <div className="field-label-row">
+        <span className="field-label">
+          Customize Fiscal Rules{hasCustom ? ' (Active)' : ''}
+        </span>
+        <button
+          id={`stl-customize-toggle-${settlement.id}`}
+          type="button"
+          className={`btn btn-xs${expanded ? ' btn-toggled' : ''}`}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? 'Hide Customize' : 'Customize…'}
+        </button>
+      </div>
+
+      {expanded && (
+        <div className="settlement-customize-body">
+          <label className="toggle-row" htmlFor={`stl-freecity-${settlement.id}`}>
+            <span>Free City (exclude from territorial lord ledger)</span>
+            <input
+              id={`stl-freecity-${settlement.id}`}
+              type="checkbox"
+              checked={Boolean(settlement.isFreeCity)}
+              onChange={(e) => onUpdate(settlement.id, { isFreeCity: e.target.checked })}
+            />
+          </label>
+
+          <label className="toggle-row" htmlFor={`stl-selflit-${settlement.id}`}>
+            <span>Self-paid liturgies (excluded from lord liturgy expense)</span>
+            <input
+              id={`stl-selflit-${settlement.id}`}
+              type="checkbox"
+              checked={Boolean(settlement.selfPaidLiturgies)}
+              onChange={(e) => onUpdate(settlement.id, { selfPaidLiturgies: e.target.checked })}
+            />
+          </label>
+
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label htmlFor={`stl-tax-${settlement.id}`}>Custom urban tax (gp/fam)</label>
+              <input
+                id={`stl-tax-${settlement.id}`}
+                type="number"
+                min={0}
+                step={0.5}
+                placeholder="Inherit domain"
+                className="num-input"
+                value={
+                  settlement.customUrbanTaxRateGp !== null &&
+                  settlement.customUrbanTaxRateGp !== undefined
+                    ? settlement.customUrbanTaxRateGp
+                    : ''
+                }
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  if (raw === '') {
+                    onUpdate(settlement.id, { customUrbanTaxRateGp: null });
+                    return;
+                  }
+                  const parsed = Number.parseFloat(raw);
+                  onUpdate(settlement.id, {
+                    customUrbanTaxRateGp: Number.isFinite(parsed) ? Math.max(0, parsed) : null,
+                  });
+                }}
+              />
+            </div>
+
+            <div className="field-block">
+              <label htmlFor={`stl-monop-${settlement.id}`}>Monopolies (gp/fam/mo)</label>
+              <input
+                id={`stl-monop-${settlement.id}`}
+                type="number"
+                min={0}
+                step={0.01}
+                placeholder="0.00"
+                className="num-input"
+                value={settlement.monopolyRatePerFamilyGp ?? 0}
+                onChange={(e) => {
+                  const parsed = Number.parseFloat(e.target.value);
+                  onUpdate(settlement.id, {
+                    monopolyRatePerFamilyGp:
+                      Number.isFinite(parsed) && parsed > 0 ? parsed : 0,
+                  });
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="field-block">
+            <label htmlFor={`stl-monop-notes-${settlement.id}`}>Monopoly / Charter Notes</label>
+            <input
+              id={`stl-monop-notes-${settlement.id}`}
+              type="text"
+              className="text-input"
+              placeholder="e.g. Salt & brewing charter (0.64 + 0.17 gp/fam)"
+              value={settlement.monopolyNotes ?? ''}
+              onChange={(e) => onUpdate(settlement.id, { monopolyNotes: e.target.value })}
+            />
+          </div>
+
+          {hasCustom && (
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() =>
+                onUpdate(settlement.id, {
+                  isFreeCity: false,
+                  customUrbanTaxRateGp: null,
+                  selfPaidLiturgies: false,
+                  monopolyRatePerFamilyGp: 0,
+                  monopolyNotes: '',
+                })
+              }
+            >
+              Reset Custom Fiscal Overrides
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Single Settlement Editor Card
 // ---------------------------------------------------------------------------
 
@@ -247,7 +396,7 @@ function SettlementEditorCard({
         </div>
       )}
 
-      {/* Urban Racial / Ancestry Composition & Verified RULES.md §3.6 Bonuses */}
+      {/* Urban Racial / Ancestry Composition & Single Non-Stacking RULES.md §3.6 Bonus */}
       <div className="demo-subbox">
         <RaceMixEditor
           idPrefix={`stl-${settlement.id}`}
@@ -261,63 +410,57 @@ function SettlementEditorCard({
           }
         />
 
-        <div className="two-col-inputs">
-          <div className="field-block">
-            <label htmlFor={`stl-div-ov-${settlement.id}`}>Diversity (+{demographicRules.nonHumanDiversityBonusGp.toFixed(1)} gp)</label>
-            <select
-              id={`stl-div-ov-${settlement.id}`}
-              className="select-input select-input--compact"
-              value={
-                settlement.diversityBonusOverride === true
-                  ? 'on'
-                  : settlement.diversityBonusOverride === false
-                    ? 'off'
-                    : 'auto'
-              }
-              onChange={(e) => {
-                const v = e.target.value;
-                onUpdate(settlement.id, {
-                  diversityBonusOverride: v === 'auto' ? null : v === 'on',
-                });
-              }}
-            >
-              <option value="auto">
-                Auto ({revenue.autoDiversityBonusActive ? 'Active' : 'Off'})
-              </option>
-              <option value="on">Force On</option>
-              <option value="off">Force Off</option>
-            </select>
-          </div>
-          <div className="field-block">
-            <label htmlFor={`stl-mast-ov-${settlement.id}`}>Elf/Dwarf (+{demographicRules.elvenDwarvenMasteryBonusGp.toFixed(1)} gp)</label>
-            <select
-              id={`stl-mast-ov-${settlement.id}`}
-              className="select-input select-input--compact"
-              value={
-                settlement.racialMasteryOverride === true
-                  ? 'on'
-                  : settlement.racialMasteryOverride === false
-                    ? 'off'
-                    : 'auto'
-              }
-              onChange={(e) => {
-                const v = e.target.value;
-                onUpdate(settlement.id, {
-                  racialMasteryOverride: v === 'auto' ? null : v === 'on',
-                });
-              }}
-            >
-              <option value="auto">
-                Auto ({revenue.autoMasteryBonusActive ? 'Active' : 'Off'})
-              </option>
-              <option value="on">Force On</option>
-              <option value="off">Force Off</option>
-            </select>
-          </div>
+        <div className="field-block">
+          <label htmlFor={`stl-racial-ov-${settlement.id}`}>
+            Racial trade bonus (+{demographicRules.racialTradeBonusGp.toFixed(1)} gp, non-stacking)
+          </label>
+          <select
+            id={`stl-racial-ov-${settlement.id}`}
+            className="select-input select-input--compact"
+            value={
+              settlement.racialTradeBonusOverride === true
+                ? 'on'
+                : settlement.racialTradeBonusOverride === false
+                  ? 'off'
+                  : 'auto'
+            }
+            onChange={(e) => {
+              const v = e.target.value;
+              onUpdate(settlement.id, {
+                racialTradeBonusOverride: v === 'auto' ? null : v === 'on',
+              });
+            }}
+          >
+            <option value="auto">
+              Auto ({revenue.autoRacialTradeBonusActive ? 'Active' : 'Off'}
+              {revenue.racialTradeBonusReason === 'both_non_stacking'
+                ? ' — Elf/Dwarf & Diversity, capped 1×'
+                : revenue.racialTradeBonusReason === 'elven_dwarven_mastery'
+                  ? ' — Elf/Dwarf'
+                  : revenue.racialTradeBonusReason === 'non_human_diversity'
+                    ? ' — Diversity'
+                    : ''}
+              )
+            </option>
+            <option value="on">Force On (+{demographicRules.racialTradeBonusGp.toFixed(1)} gp)</option>
+            <option value="off">Force Off (0 gp)</option>
+          </select>
         </div>
       </div>
 
+      {/* Stage 10: Per-Settlement "Customize" Fiscal Overrides (RULES.md §3.6 & GM Spreadsheet) */}
+      <SettlementCustomizeSection
+        settlement={settlement}
+        onUpdate={onUpdate}
+      />
+
       <div className="revenue-summary-box" aria-label="ACKS II urban revenue summary">
+        {revenue.isFreeCity && (
+          <div className="revenue-summary-row">
+            <span>Status</span>
+            <strong className="mono-value">Free City (excluded from territorial lord)</strong>
+          </div>
+        )}
         <div className="revenue-summary-row">
           <span>Est. urban persons</span>
           <strong className="mono-value">
@@ -328,31 +471,36 @@ function SettlementEditorCard({
           <span>Trade rate ({revenue.effectiveMarketClass})</span>
           <strong className="mono-value">
             {revenue.tradeRatePerFamilyGp.toFixed(1)} gp/fam
-            {(revenue.diversityBonusPerFamilyGp > 0 || revenue.masteryBonusPerFamilyGp > 0) && (
+            {revenue.racialTradeBonusPerFamilyGp > 0 && (
               <span className="muted-inline">
                 {' '}
-                (base {revenue.baseTradeRatePerFamilyGp.toFixed(1)}
-                {revenue.diversityBonusPerFamilyGp > 0
-                  ? ` +${revenue.diversityBonusPerFamilyGp.toFixed(1)} div`
-                  : ''}
-                {revenue.masteryBonusPerFamilyGp > 0
-                  ? ` +${revenue.masteryBonusPerFamilyGp.toFixed(1)} mast`
-                  : ''}
-                )
+                (base {revenue.baseTradeRatePerFamilyGp.toFixed(1)} +
+                {revenue.racialTradeBonusPerFamilyGp.toFixed(1)} racial)
               </span>
             )}
           </strong>
         </div>
+        {revenue.monopolyRatePerFamilyGp > 0 && (
+          <div className="revenue-summary-row">
+            <span>Monopolies ({revenue.monopolyRatePerFamilyGp.toFixed(2)} gp/fam)</span>
+            <strong className="mono-value">
+              {revenue.monopolyMonthlyGp.toLocaleString(undefined, {
+                maximumFractionDigits: 2,
+              })}{' '}
+              gp/mo
+            </strong>
+          </div>
+        )}
         <div className="revenue-summary-row">
           <span>Gross urban rev</span>
           <strong className="mono-value">
-            {revenue.grossMonthlyGp.toLocaleString()} gp/mo
+            {revenue.grossMonthlyGp.toLocaleString(undefined, { maximumFractionDigits: 2 })} gp/mo
           </strong>
         </div>
         <div className="revenue-summary-row">
-          <span>Net urban income (std)</span>
+          <span>Net urban income</span>
           <strong className="mono-value revenue-net">
-            {revenue.netMonthlyGp.toLocaleString()} gp/mo
+            {revenue.netMonthlyGp.toLocaleString(undefined, { maximumFractionDigits: 2 })} gp/mo
           </strong>
         </div>
         {revenue.culturalDiversityMoralePenalty < 0 && (

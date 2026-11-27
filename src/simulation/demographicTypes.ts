@@ -36,14 +36,15 @@ export interface DemographicRulesConfig {
   majorRiverCapMultiplier: number;
   /** Rounding convention for fractional church land shares (RULES.md §4 #4). */
   churchRoundingMode: RoundingMode;
-  /** Minimum non-human & minority % share required to trigger JJ p. 404 urban diversity bonus (default 5). */
+  /** Minimum non-human % share required to trigger JJ p. 404 urban diversity bonus (default 5). */
   nonHumanDiversityCutoffPct: number;
-  /** Urban trade revenue bonus gp/urban family/mo for racial diversity (default 0.5, RULES.md §3.6). */
-  nonHumanDiversityBonusGp: number;
+  /**
+   * Single non-stacking urban trade revenue bonus gp/urban family/mo (default 0.5, RULES.md §3.6),
+   * awarded at most once if the settlement is elven/dwarven OR has non-human share >= cutoff.
+   */
+  racialTradeBonusGp: number;
   /** Optional JJ p. 404 cultural diversity morale penalty toggle (default false, RULES.md §3.6). */
   enableCulturalDiversityMoralePenalty: boolean;
-  /** Urban trade revenue bonus gp/urban family/mo for elven or dwarven settlements (default 0.5, RULES.md §3.6). */
-  elvenDwarvenMasteryBonusGp: number;
 }
 
 export function createDefaultDemographicRules(): DemographicRulesConfig {
@@ -54,9 +55,8 @@ export function createDefaultDemographicRules(): DemographicRulesConfig {
     majorRiverCapMultiplier: 1.0,
     churchRoundingMode: 'round',
     nonHumanDiversityCutoffPct: 5,
-    nonHumanDiversityBonusGp: 0.5,
+    racialTradeBonusGp: 0.5,
     enableCulturalDiversityMoralePenalty: false,
-    elvenDwarvenMasteryBonusGp: 0.5,
   };
 }
 

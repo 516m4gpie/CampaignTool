@@ -78,7 +78,7 @@ import {
   parseAndMigrateCampaignDocument,
   saveCampaignToStorage,
   serializeCampaignDocument,
-  type CampaignDocumentV5,
+  type CampaignDocumentV6,
 } from './persistence/campaignFile';
 import {
   HEX_SPLIT_AXES,
@@ -102,6 +102,11 @@ import {
   mergeHalfDemographicsIntoWhole,
   type DemographicRulesConfig,
 } from './simulation/demographics';
+import {
+  computeDomainEconomies,
+  createDefaultDomainFiscalSettings,
+  evaluateHexOverlayEconomyFast,
+} from './simulation/economy';
 
 type ActiveDrawer = 'none' | 'inspector' | 'domains' | 'grid';
 
@@ -129,7 +134,7 @@ export function App() {
   const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  const [initialCampaign] = useState<CampaignDocumentV5>(() =>
+  const [initialCampaign] = useState<CampaignDocumentV6>(() =>
     loadCampaignFromStorage(window.localStorage),
   );
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
@@ -258,6 +263,30 @@ export function App() {
     ],
   );
 
+  const domainEconomies = useMemo(
+    () =>
+      computeDomainEconomies({
+        domains,
+        territories: domainTerritories,
+        settlements,
+        features,
+        hexLayers,
+        baseConfig: hexGridConfig,
+        calibration,
+        demographicRules,
+      }),
+    [
+      domains,
+      domainTerritories,
+      settlements,
+      features,
+      hexLayers,
+      hexGridConfig,
+      calibration,
+      demographicRules,
+    ],
+  );
+
   const regionalDemographics = useMemo(
     () =>
       computeRegionalDemographicsSummary(
@@ -303,6 +332,31 @@ export function App() {
     ],
   );
 
+  const sampleOverlayEconomy = useCallback(
+    (coord: AxialCoord) =>
+      evaluateHexOverlayEconomyFast(
+        coord,
+        activeResolution,
+        hexLayers,
+        domains,
+        domainTerritories,
+        features,
+        hexGridConfig,
+        calibration,
+        demographicRules,
+      ),
+    [
+      activeResolution,
+      hexLayers,
+      domains,
+      domainTerritories,
+      features,
+      hexGridConfig,
+      calibration,
+      demographicRules,
+    ],
+  );
+
   const layerCounts = useMemo(() => countEditedHexesAcrossLayers(hexLayers), [hexLayers]);
 
   const coarseHexesWithOverrides = useMemo(
@@ -330,7 +384,7 @@ export function App() {
     return coords;
   }, [selectedHexKeys]);
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV5 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV6 => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -892,8 +946,9 @@ export function App() {
                     hexGridConfig,
                     calibration,
                   ).record,
-                  // Never clone unscaled 6-mi/3-mi parent demographics into a new fine override
+                  // Never clone unscaled 6-mi/3-mi parent demographics or parent LV roll into a new fine override
                   demographics: undefined,
+                  landValue: undefined,
                 };
           return updater(baseRecord);
         });
@@ -1172,6 +1227,7 @@ export function App() {
         classification: input.classification,
         color: input.color,
         seatSettlementId: null,
+        fiscal: createDefaultDomainFiscalSettings(),
         tags: [],
         notes: '',
       };
@@ -1747,6 +1803,8 @@ export function App() {
             <option value="pop_density">Overlay: Pop Density</option>
             <option value="freedom">Overlay: Freedom / Serfdom</option>
             <option value="church_share">Overlay: Church Share</option>
+            <option value="land_value">Overlay: Land Value</option>
+            <option value="rural_revenue">Overlay: Rural Revenue</option>
             <option value="none">Overlay: None</option>
           </select>
 
@@ -1885,6 +1943,7 @@ export function App() {
           selectedHexKeys={selectedHexKeys}
           coarseHexesWithOverrides={coarseHexesWithOverrides}
           sampleOverlayDemographics={sampleOverlayDemographics}
+          sampleOverlayEconomy={sampleOverlayEconomy}
           interactionMode={interactionMode}
           calibrationPoints={calibrationPoints}
           onScaleChange={setScale}
@@ -1911,7 +1970,9 @@ export function App() {
 
         {(overlayMode === 'pop_density' ||
           overlayMode === 'freedom' ||
-          overlayMode === 'church_share') && (
+          overlayMode === 'church_share' ||
+          overlayMode === 'land_value' ||
+          overlayMode === 'rural_revenue') && (
           <div id="demographic-overlay-legend" className="overlay-legend-pill" aria-hidden="true">
             {overlayMode === 'pop_density' && (
               <>
@@ -1965,6 +2026,44 @@ export function App() {
                 <span className="legend-item">
                   <span className="legend-swatch" style={{ background: 'rgba(148, 102, 206, 0.95)' }} />
                   100%
+                </span>
+              </>
+            )}
+            {overlayMode === 'land_value' && (
+              <>
+                <strong>Land Value (gp/fam):</strong>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(176, 98, 72, 0.85)' }} />
+                  2–3
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(208, 152, 74, 0.85)' }} />
+                  4–5
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(218, 192, 74, 0.85)' }} />
+                  6–7
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(78, 174, 114, 0.85)' }} />
+                  8–9+
+                </span>
+              </>
+            )}
+            {overlayMode === 'rural_revenue' && (
+              <>
+                <strong>Rural Revenue (gp/mo):</strong>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(112, 152, 118, 0.7)' }} />
+                  Low
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(169, 167, 91, 0.8)' }} />
+                  Mid
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(226, 182, 64, 0.9)' }} />
+                  High (12k+)
                 </span>
               </>
             )}
@@ -2161,6 +2260,7 @@ export function App() {
             territories={domainTerritories}
             domainSummaries={domainSummaries}
             domainDemographics={domainDemographics}
+            domainEconomies={domainEconomies}
             demographicRules={demographicRules}
             settlements={settlements}
             activeDomainId={activeDomainId}

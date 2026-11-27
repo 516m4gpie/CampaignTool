@@ -300,10 +300,31 @@ export interface SettlementRecord {
   domainIdOverride?: string | null;
   /** Optional urban racial/ancestry composition (shares summing to 100%; unset defaults to 100% Human). */
   raceComposition?: RaceComposition | null;
-  /** Optional GM override for elven/dwarven +0.5 gp mastery bonus (null/undefined = auto). */
-  racialMasteryOverride?: boolean | null;
-  /** Optional GM override for non-human diversity +0.5 gp bonus (null/undefined = auto). */
-  diversityBonusOverride?: boolean | null;
+  /**
+   * Single explicit GM override for the non-stacking +0.5 gp urban racial trade bonus
+   * (null/undefined = auto from elven/dwarven mastery OR non-human diversity >= cutoff; RULES.md §3.6).
+   */
+  racialTradeBonusOverride?: boolean | null;
+  /**
+   * Stage 10 Customize: Free City flag.
+   * When true, excludes the settlement's urban revenue & expenses from its territorial lord's ledger.
+   */
+  isFreeCity?: boolean;
+  /**
+   * Stage 10 Customize: Optional per-settlement urban tax rate override in gp/urban family/mo
+   * (null/undefined = inherit domain's defaultUrbanTaxRateGp).
+   */
+  customUrbanTaxRateGp?: number | null;
+  /**
+   * Stage 10 Customize: When true, settlement pays its own liturgies -> excluded from domain liturgy expense.
+   */
+  selfPaidLiturgies?: boolean;
+  /**
+   * Stage 10 Customize: Monthly monopoly revenue rate in gp/urban family/mo (default 0, e.g. 0.81).
+   */
+  monopolyRatePerFamilyGp?: number;
+  /** Optional GM notes describing monopolies, charters, or urban fiscal arrangements. */
+  monopolyNotes?: string;
   tags: string[];
   notes: string;
 }
@@ -398,6 +419,14 @@ function evaluateSettlementRacialShares(comp: RaceComposition | null | undefined
   };
 }
 
+export type RacialTradeBonusReason =
+  | 'none'
+  | 'elven_dwarven_mastery'
+  | 'non_human_diversity'
+  | 'both_non_stacking'
+  | 'override_on'
+  | 'override_off';
+
 export interface SettlementUrbanRevenueBreakdown {
   urbanFamilies: number;
   estimatedPersons: number;
@@ -405,19 +434,31 @@ export interface SettlementUrbanRevenueBreakdown {
   isMarketClassOverridden: boolean;
   strongholdOnlyWarning: boolean;
   dissolvesBelowThreshold: boolean;
+  isFreeCity: boolean;
+  selfPaidLiturgies: boolean;
   serviceRatePerFamilyGp: number;
   taxRatePerFamilyGp: number;
+  isCustomTaxRate: boolean;
+  liturgiesRatePerFamilyGp: number;
+  monopolyRatePerFamilyGp: number;
+  monopolyMonthlyGp: number;
   baseTradeRatePerFamilyGp: number;
   nonHumanSharePct: number;
   minoritySharePct: number;
-  diversityBonusPerFamilyGp: number;
-  autoDiversityBonusActive: boolean;
-  isDiversityBonusActive: boolean;
-  isDiversityBonusOverridden: boolean;
-  masteryBonusPerFamilyGp: number;
-  autoMasteryBonusActive: boolean;
-  isMasteryBonusActive: boolean;
-  isMasteryBonusOverridden: boolean;
+  /** True when non-human share meets cutoff (JJ p. 404 positive externalities). */
+  autoDiversityQualified: boolean;
+  /** True when settlement qualifies as elven or dwarven (mastery bonus). */
+  autoMasteryQualified: boolean;
+  /** Auto-evaluated non-stacking racial trade bonus eligibility (mastery OR diversity). */
+  autoRacialTradeBonusActive: boolean;
+  /** Final active state of the single non-stacking racial trade bonus. */
+  isRacialTradeBonusActive: boolean;
+  /** True when GM `racialTradeBonusOverride` is explicitly set. */
+  isRacialTradeBonusOverridden: boolean;
+  /** Single non-stacking trade bonus gp/urban family/mo (at most 1x racialTradeBonusGp, never doubled). */
+  racialTradeBonusPerFamilyGp: number;
+  racialTradeBonusReason: RacialTradeBonusReason;
+  /** Optional JJ p. 404 cultural-diversity morale penalty (-1 when toggle enabled and multiracial). */
   culturalDiversityMoralePenalty: number;
   tradeRatePerFamilyGp: number;
   grossMonthlyGp: number;
@@ -429,8 +470,8 @@ export interface SettlementUrbanRevenueBreakdown {
 
 /**
  * Computes inspectable baseline ACKS II monthly urban revenue & expenses
- * (ACKS II Revised Rulebook p. 352) plus C1028 verified racial urban trade bonuses
- * (RULES.md §3.6; JJ p. 404).
+ * (ACKS II Revised Rulebook p. 352) plus C1028 non-stacking racial urban trade bonus
+ * (RULES.md §3.6; JJ p. 404) and Stage 10 per-settlement Customize fiscal overrides.
  */
 export function computeSettlementUrbanRevenue(
   settlement: Pick<
@@ -440,12 +481,18 @@ export function computeSettlementUrbanRevenue(
     | 'marketClassOverride'
     | 'isFortified'
     | 'raceComposition'
-    | 'racialMasteryOverride'
-    | 'diversityBonusOverride'
+    | 'racialTradeBonusOverride'
+    | 'isFreeCity'
+    | 'customUrbanTaxRateGp'
+    | 'selfPaidLiturgies'
+    | 'monopolyRatePerFamilyGp'
   >,
   rates?: {
     taxRateGp?: number;
     liturgiesRateGp?: number;
+    garrisonRateGp?: number;
+    titheRateGp?: number;
+    upkeepRateGp?: number;
   },
   demographicRules: DemographicRulesConfig = DEFAULT_DEMOGRAPHIC_RULES,
 ): SettlementUrbanRevenueBreakdown {
@@ -460,36 +507,68 @@ export function computeSettlementUrbanRevenue(
 
   const effectiveMarketClass = getEffectiveMarketClass(settlement);
   const isMarketClassOverridden = settlement.marketClassOverride !== null;
+  const isFreeCity = Boolean(settlement.isFreeCity);
+  const selfPaidLiturgies = Boolean(settlement.selfPaidLiturgies);
   const serviceRatePerFamilyGp = 4;
-  const taxRatePerFamilyGp = rates?.taxRateGp ?? 2;
-  const liturgiesRateGp = rates?.liturgiesRateGp ?? 1;
-  const garrisonRateGp = 2;
-  const titheRateGp = 1;
-  const upkeepRateGp = 1;
+
+  const isCustomTaxRate =
+    settlement.customUrbanTaxRateGp !== null &&
+    settlement.customUrbanTaxRateGp !== undefined &&
+    Number.isFinite(settlement.customUrbanTaxRateGp);
+  const taxRatePerFamilyGp = isCustomTaxRate
+    ? Math.max(0, settlement.customUrbanTaxRateGp as number)
+    : Math.max(0, rates?.taxRateGp ?? 2);
+
+  const liturgiesRatePerFamilyGp = selfPaidLiturgies
+    ? 0
+    : Math.max(0, rates?.liturgiesRateGp ?? 1);
+  const garrisonRateGp = Math.max(0, rates?.garrisonRateGp ?? 2);
+  const titheRateGp = Math.max(0, rates?.titheRateGp ?? 1);
+  const upkeepRateGp = Math.max(0, rates?.upkeepRateGp ?? 1);
+  const monopolyRatePerFamilyGp =
+    typeof settlement.monopolyRatePerFamilyGp === 'number' &&
+    Number.isFinite(settlement.monopolyRatePerFamilyGp)
+      ? Math.max(0, settlement.monopolyRatePerFamilyGp)
+      : 0;
 
   const racial = evaluateSettlementRacialShares(settlement.raceComposition);
   const cutoff = Number.isFinite(demographicRules.nonHumanDiversityCutoffPct)
     ? Math.max(0, demographicRules.nonHumanDiversityCutoffPct)
     : 5;
-  const autoDiversity =
+
+  // RULES.md §3.6 (non-stacking): qualifies if elven/dwarven settlement OR non-human share >= cutoff
+  const autoMasteryQualified = racial.autoElvenOrDwarvenMastery;
+  const autoDiversityQualified =
+    cutoff <= 0
+      ? racial.nonHumanSharePct > 1e-6
+      : racial.nonHumanSharePct >= cutoff - 1e-6;
+  const autoRacialTradeBonusActive = autoMasteryQualified || autoDiversityQualified;
+
+  const isRacialTradeBonusOverridden =
+    settlement.racialTradeBonusOverride !== null &&
+    settlement.racialTradeBonusOverride !== undefined;
+  const isRacialTradeBonusActive = isRacialTradeBonusOverridden
+    ? Boolean(settlement.racialTradeBonusOverride)
+    : autoRacialTradeBonusActive;
+
+  let racialTradeBonusReason: RacialTradeBonusReason = 'none';
+  if (isRacialTradeBonusOverridden) {
+    racialTradeBonusReason = isRacialTradeBonusActive ? 'override_on' : 'override_off';
+  } else if (autoMasteryQualified && autoDiversityQualified) {
+    racialTradeBonusReason = 'both_non_stacking';
+  } else if (autoMasteryQualified) {
+    racialTradeBonusReason = 'elven_dwarven_mastery';
+  } else if (autoDiversityQualified) {
+    racialTradeBonusReason = 'non_human_diversity';
+  }
+
+  // Optional JJ p. 404 cultural-diversity morale penalty only triggers when truly multiracial
+  const isMultiracialForMorale =
     cutoff <= 0
       ? racial.nonHumanSharePct > 1e-6 && racial.minoritySharePct > 1e-6
       : racial.nonHumanSharePct >= cutoff - 1e-6 && racial.minoritySharePct >= cutoff - 1e-6;
-
-  const isDiversityBonusOverridden =
-    settlement.diversityBonusOverride !== null && settlement.diversityBonusOverride !== undefined;
-  const isDiversityBonusActive = isDiversityBonusOverridden
-    ? Boolean(settlement.diversityBonusOverride)
-    : autoDiversity;
-
-  const isMasteryBonusOverridden =
-    settlement.racialMasteryOverride !== null && settlement.racialMasteryOverride !== undefined;
-  const isMasteryBonusActive = isMasteryBonusOverridden
-    ? Boolean(settlement.racialMasteryOverride)
-    : racial.autoElvenOrDwarvenMastery;
-
   const culturalDiversityMoralePenalty =
-    demographicRules.enableCulturalDiversityMoralePenalty && isDiversityBonusActive ? -1 : 0;
+    demographicRules.enableCulturalDiversityMoralePenalty && isMultiracialForMorale ? -1 : 0;
 
   const belowMinimum = urbanFamilies < 75;
   if (belowMinimum) {
@@ -500,19 +579,24 @@ export function computeSettlementUrbanRevenue(
       isMarketClassOverridden,
       strongholdOnlyWarning: true,
       dissolvesBelowThreshold: !settlement.isFortified,
+      isFreeCity,
+      selfPaidLiturgies,
       serviceRatePerFamilyGp,
       taxRatePerFamilyGp,
+      isCustomTaxRate,
+      liturgiesRatePerFamilyGp,
+      monopolyRatePerFamilyGp,
+      monopolyMonthlyGp: 0,
       baseTradeRatePerFamilyGp: 0,
       nonHumanSharePct: racial.nonHumanSharePct,
       minoritySharePct: racial.minoritySharePct,
-      diversityBonusPerFamilyGp: 0,
-      autoDiversityBonusActive: autoDiversity,
-      isDiversityBonusActive,
-      isDiversityBonusOverridden,
-      masteryBonusPerFamilyGp: 0,
-      autoMasteryBonusActive: racial.autoElvenOrDwarvenMastery,
-      isMasteryBonusActive,
-      isMasteryBonusOverridden,
+      autoDiversityQualified,
+      autoMasteryQualified,
+      autoRacialTradeBonusActive,
+      isRacialTradeBonusActive,
+      isRacialTradeBonusOverridden,
+      racialTradeBonusPerFamilyGp: 0,
+      racialTradeBonusReason,
       culturalDiversityMoralePenalty,
       tradeRatePerFamilyGp: 0,
       grossMonthlyGp: 0,
@@ -527,35 +611,30 @@ export function computeSettlementUrbanRevenue(
 
   const baseTradeRatePerFamilyGp =
     MARKET_CLASS_BY_ID[effectiveMarketClass].tradeRevenuePerFamilyGp;
-  const diversityBonusPerFamilyGp = isDiversityBonusActive
-    ? Math.max(0, demographicRules.nonHumanDiversityBonusGp)
-    : 0;
-  const masteryBonusPerFamilyGp = isMasteryBonusActive
-    ? Math.max(0, demographicRules.elvenDwarvenMasteryBonusGp)
-    : 0;
-  const tradeRatePerFamilyGp =
-    baseTradeRatePerFamilyGp + diversityBonusPerFamilyGp + masteryBonusPerFamilyGp;
+  const configuredBonus = Number.isFinite(demographicRules.racialTradeBonusGp)
+    ? Math.max(0, demographicRules.racialTradeBonusGp)
+    : 0.5;
+  const racialTradeBonusPerFamilyGp = isRacialTradeBonusActive ? configuredBonus : 0;
+  const tradeRatePerFamilyGp = baseTradeRatePerFamilyGp + racialTradeBonusPerFamilyGp;
 
-  const grossPerFamily = serviceRatePerFamilyGp + taxRatePerFamilyGp + tradeRatePerFamilyGp;
-  const expensePerFamily = garrisonRateGp + liturgiesRateGp + titheRateGp + upkeepRateGp;
+  const monopolyMonthlyGp = urbanFamilies * monopolyRatePerFamilyGp;
+  const grossPerFamily =
+    serviceRatePerFamilyGp + taxRatePerFamilyGp + tradeRatePerFamilyGp + monopolyRatePerFamilyGp;
+  const expensePerFamily = garrisonRateGp + liturgiesRatePerFamilyGp + titheRateGp + upkeepRateGp;
   const grossMonthlyGp = urbanFamilies * grossPerFamily;
   const expensesMonthlyGp = urbanFamilies * expensePerFamily;
   const netMonthlyGp = grossMonthlyGp - expensesMonthlyGp;
 
-  const bonusParts: string[] = [];
-  if (diversityBonusPerFamilyGp > 0) {
-    bonusParts.push(`+${diversityBonusPerFamilyGp.toFixed(1)} div`);
-  }
-  if (masteryBonusPerFamilyGp > 0) {
-    bonusParts.push(`+${masteryBonusPerFamilyGp.toFixed(1)} elf/dwf`);
-  }
   const tradeFormulaPart =
-    bonusParts.length > 0
-      ? `${baseTradeRatePerFamilyGp.toFixed(1)} trade (${bonusParts.join(' ')})`
+    racialTradeBonusPerFamilyGp > 0
+      ? `${baseTradeRatePerFamilyGp.toFixed(1)} trade (+${racialTradeBonusPerFamilyGp.toFixed(1)} racial)`
       : `${tradeRatePerFamilyGp.toFixed(1)} trade`;
+  const monopolyPart =
+    monopolyRatePerFamilyGp > 0 ? ` + ${monopolyRatePerFamilyGp.toFixed(2)} monop` : '';
+  const liturgyNote = selfPaidLiturgies ? ' [self-paid lit]' : '';
 
   const sourceRef =
-    bonusParts.length > 0
+    racialTradeBonusPerFamilyGp > 0
       ? 'ACKS II RR p. 352; JJ p. 404; RULES.md §3.6'
       : 'ACKS II RR p. 352';
 
@@ -566,25 +645,30 @@ export function computeSettlementUrbanRevenue(
     isMarketClassOverridden,
     strongholdOnlyWarning: false,
     dissolvesBelowThreshold: false,
+    isFreeCity,
+    selfPaidLiturgies,
     serviceRatePerFamilyGp,
     taxRatePerFamilyGp,
+    isCustomTaxRate,
+    liturgiesRatePerFamilyGp,
+    monopolyRatePerFamilyGp,
+    monopolyMonthlyGp,
     baseTradeRatePerFamilyGp,
     nonHumanSharePct: racial.nonHumanSharePct,
     minoritySharePct: racial.minoritySharePct,
-    diversityBonusPerFamilyGp,
-    autoDiversityBonusActive: autoDiversity,
-    isDiversityBonusActive,
-    isDiversityBonusOverridden,
-    masteryBonusPerFamilyGp,
-    autoMasteryBonusActive: racial.autoElvenOrDwarvenMastery,
-    isMasteryBonusActive,
-    isMasteryBonusOverridden,
+    autoDiversityQualified,
+    autoMasteryQualified,
+    autoRacialTradeBonusActive,
+    isRacialTradeBonusActive,
+    isRacialTradeBonusOverridden,
+    racialTradeBonusPerFamilyGp,
+    racialTradeBonusReason,
     culturalDiversityMoralePenalty,
     tradeRatePerFamilyGp,
     grossMonthlyGp,
     expensesMonthlyGp,
     netMonthlyGp,
-    formulaSummary: `${urbanFamilies.toLocaleString()} fam × (4 svc + ${taxRatePerFamilyGp} tax + ${tradeFormulaPart}) − ${expensePerFamily} exp`,
+    formulaSummary: `${urbanFamilies.toLocaleString()} fam × (4 svc + ${taxRatePerFamilyGp} tax + ${tradeFormulaPart}${monopolyPart}) − ${expensePerFamily} exp${liturgyNote}`,
     sourceRef,
   };
 }

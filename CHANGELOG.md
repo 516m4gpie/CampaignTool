@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.0 — 2026-11-27 (Stage 10: ACKS II + C1028 Domain Revenue, Expenses, Land Value & Fiscal Ledger)
+
+- **Stage 8 Urban Racial Trade Bonus Fix (`src/campaign/worldEntities.ts`, `src/simulation/demographicTypes.ts`, `RULES.md` §3.6):**
+  - Consolidated urban racial bonuses into a single non-stacking `+0.5 gp/urban family/mo` (`DemographicRulesConfig.racialTradeBonusGp`, default `0.5`) awarded at most once if the settlement is elven/dwarven **OR** has non-human share `>= nonHumanDiversityCutoffPct` (default `5%`, `JJ` p. 404). Monocultural and mixed settlements never stack to `+1.0 gp`.
+  - Simplified per-settlement override to a single explicit `racialTradeBonusOverride?: boolean | null` with lossless v5 migration from `racialMasteryOverride`/`diversityBonusOverride`, while preserving the optional `JJ` p. 404 cultural-diversity morale penalty toggle (default `off`).
+- **Hex Land Value (`src/simulation/economyTypes.ts`, `src/simulation/economy.ts`, `src/components/EconomyControls.tsx`, `RULES.md` §3.2):**
+  - Added sparse `HexRecord.landValue` with deterministic seeded roller (`rollHexLandValue`), full Terrain × River dice table (`2d3+3` river override, `3d3`, `2d4`, `2d3`, `0` water), automatic stacking `dangerous:wasteland` penalty (`-1`, min `3`, never raising `< 3`), per-hex Ore/Quarry mode toggle (`bta_mines` vs `jj_lv_bonus` `+1 min 5` / `+2 min 7`), land improvement `+0..+3` capped at `9`, non-destructive GM `landValueOverride`, single + bulk **Roll Land Value**, and multiscale coarser inheritance.
+- **Domain Fiscal Ledger & Per-Settlement Customize Overrides (`src/simulation/economy.ts`, `src/components/WorldEntitiesSection.tsx`, `src/components/DomainsPanel.tsx`):**
+  - Implemented exact serf-equivalent vs. freeholder-equivalent accounting (`N_serf_eq + N_free_eq === N_rural`) with multiscale convex-polygon conservation reused from `src/simulation/demographics.ts` across `6m/3m/1m` enclaves, 50/50 split halves, and customized `halfOverrides`.
+  - Added configurable `DomainRecord.fiscal` settings (`ruralTaxRateGp`, `defaultUrbanTaxRateGp`, `liturgyRateGp`, `titheRateGp`, `upkeepRateGp`, `garrisonRateGp`, `strongholdValueGp` with optional `0.5%/mo` upkeep when `> 0`, plus manual Stage 7 tribute and Stage 9 mining revenue placeholder hooks), per-settlement **Customize** fiscal drawer (`isFreeCity`, `customUrbanTaxRateGp`, `selfPaidLiturgies`, `monopolyRatePerFamilyGp`, `monopolyNotes`), inspectable **Income for XP Purposes** (`JJ` p. 406), and a separate **Ecclesiastical Estates** landlord-revenue side-readout.
+- **Map Overlays, Persistence (`schemaVersion: 6`), & Verification:**
+  - Added **Land Value** and **Rural Revenue** thematic map overlays with legends (`src/map/canvasRenderer.ts`, `src/App.tsx`).
+  - Upgraded persistence to `schemaVersion: 6` (`c1028.campaign.v6`, `src/persistence/campaignFile.ts`) with lossless automatic migration from v5/v4/v3/v2/v1/Stage 2 and unified 50-step `CampaignWorldState` undo/redo.
+  - Added deterministic unit tests (`tests/economy.test.ts` including the exact `domain calculations simplified example.xlsx` golden vector, expanded `tests/worldEntities.test.ts` and `tests/campaignPersistence.test.ts`) and verified end-to-end in headless Chromium.
+
 ## 0.8.0 — 2026-11-27 (Stage 8: Demographics, Rural/Urban Pops, Serfdom, Races & Ecclesiastical Estates)
 
 - Added Stage 8 demographic contracts and pure simulation engine (`src/simulation/demographicTypes.ts`, `src/simulation/demographics.ts`) built directly on Stage 6:
