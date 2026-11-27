@@ -22,6 +22,13 @@ import {
   type DomainSummary,
   type DomainTerritoryPiece,
 } from '../politics/domains';
+import {
+  SERFDOM_CATALOG,
+  type DemographicRulesConfig,
+  type DomainDemographicSummary,
+} from '../simulation/demographicTypes';
+import { formatRaceMixShort } from '../simulation/demographics';
+import { DemographicRulesSection } from './DemographicControls';
 import type { MapInteractionMode } from './MapViewport';
 
 interface DomainsPanelProps {
@@ -31,6 +38,8 @@ interface DomainsPanelProps {
   domains: readonly DomainRecord[];
   territories: readonly DomainTerritoryPiece[];
   domainSummaries: ReadonlyMap<string, DomainSummary>;
+  domainDemographics: ReadonlyMap<string, DomainDemographicSummary>;
+  demographicRules: DemographicRulesConfig;
   settlements: readonly SettlementRecord[];
   activeDomainId: string | null;
   domainBrushShape: DomainBrushShape;
@@ -56,6 +65,7 @@ interface DomainsPanelProps {
   onToggleShowDomainBorders: (show: boolean) => void;
   onChangeOverlayMode: (mode: HexOverlayMode) => void;
   onChangeInteractionMode: (mode: MapInteractionMode) => void;
+  onChangeDemographicRules: (next: DemographicRulesConfig) => void;
   onFocusEntity: (entity: WorldEntityRef) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -69,6 +79,8 @@ export function DomainsPanel({
   domains,
   territories,
   domainSummaries,
+  domainDemographics,
+  demographicRules,
   settlements,
   activeDomainId,
   domainBrushShape,
@@ -89,6 +101,7 @@ export function DomainsPanel({
   onToggleShowDomainBorders,
   onChangeOverlayMode,
   onChangeInteractionMode,
+  onChangeDemographicRules,
   onFocusEntity,
   onUndo,
   onRedo,
@@ -118,6 +131,7 @@ export function DomainsPanel({
   );
 
   const activeSummary = activeDomain ? domainSummaries.get(activeDomain.id) ?? null : null;
+  const activeDemo = activeDomain ? domainDemographics.get(activeDomain.id) ?? null : null;
 
   const settlementById = useMemo(
     () => new Map(settlements.map((s) => [s.id, s])),
@@ -328,6 +342,7 @@ export function DomainsPanel({
             <div className="domain-list" role="list">
               {filteredDomains.map((domain) => {
                 const summary = domainSummaries.get(domain.id);
+                const demo = domainDemographics.get(domain.id);
                 const isSelected = domain.id === activeDomainId;
                 return (
                   <div
@@ -348,15 +363,17 @@ export function DomainsPanel({
                         <span>·</span>
                         <span>
                           {summary
-                            ? `${summary.effectiveSixMileHexes.toFixed(2)} × 6-mi (${Math.round(summary.effectiveAreaSqMi)} sq mi)`
+                            ? `${summary.effectiveSixMileHexes.toFixed(2)} × 6-mi`
                             : '0 hexes'}
                         </span>
-                        {summary && summary.directSettlementIds.length > 0 && (
+                        {demo && demo.totalFamilies > 0 && (
                           <>
                             <span>·</span>
                             <span>
-                              {summary.directSettlementIds.length} stl (
-                              {summary.directUrbanFamilies.toLocaleString()} fam)
+                              {Math.round(demo.totalFamilies).toLocaleString()} fam
+                              {demo.freedomMorale.moraleModifier !== null
+                                ? ` (+${demo.freedomMorale.moraleModifier})`
+                                : ''}
                             </span>
                           </>
                         )}
@@ -555,6 +572,132 @@ export function DomainsPanel({
                 </div>
               )}
             </section>
+
+            {/* Stage 8: Aggregated Demographics, Serfdom, Church & Races */}
+            {activeDemo && (
+              <section id="domain-demographics-section" className="control-section">
+                <div className="section-title-row">
+                  <h3 className="section-heading">Demographics &amp; Freedom</h3>
+                  <span
+                    id="domain-freedom-badge"
+                    className={`domain-pill ${
+                      activeDemo.freedomMorale.moraleModifier === 2
+                        ? 'domain-pill--enabled'
+                        : activeDemo.freedomMorale.moraleModifier === 1
+                          ? 'domain-pill--mixed'
+                          : 'domain-pill--disabled'
+                    }`}
+                  >
+                    {activeDemo.freedomMorale.moraleModifier === null
+                      ? 'Morale: N/A'
+                      : `Freedom +${activeDemo.freedomMorale.moraleModifier}`}
+                  </span>
+                </div>
+
+                {activeDemo.warnings.length > 0 && (
+                  <div className="demo-warning-box" role="alert">
+                    {activeDemo.warnings.slice(0, 4).map((w, i) => (
+                      <div key={i}>⚠ {w}</div>
+                    ))}
+                  </div>
+                )}
+
+                <dl className="summary-dl">
+                  <div className="summary-dl-row">
+                    <dt>Rural Families</dt>
+                    <dd id="domain-demo-rural">
+                      {Math.round(activeDemo.ruralFamilies * 10) / 10}
+                    </dd>
+                  </div>
+                  <div className="summary-dl-row">
+                    <dt>Urban Families</dt>
+                    <dd id="domain-demo-urban">
+                      {Math.round(activeDemo.urbanFamilies).toLocaleString()}
+                    </dd>
+                  </div>
+                  <div className="summary-dl-row">
+                    <dt>Total Families</dt>
+                    <dd id="domain-demo-total">
+                      <strong>
+                        {(Math.round(activeDemo.totalFamilies * 10) / 10).toLocaleString()}
+                      </strong>
+                    </dd>
+                  </div>
+                  <div className="summary-dl-row">
+                    <dt>Estimated Persons (×{demographicRules.personsPerFamily})</dt>
+                    <dd id="domain-demo-persons">
+                      ~{Math.round(activeDemo.estimatedTotalPersons).toLocaleString()}
+                    </dd>
+                  </div>
+                  <div className="summary-dl-row">
+                    <dt>Rural Cap Utilization</dt>
+                    <dd id="domain-demo-cap">
+                      {activeDemo.capUtilizationPct !== null
+                        ? `${Math.round(activeDemo.capUtilizationPct)}% (${Math.round(
+                            activeDemo.ruralCarryingCapacity,
+                          ).toLocaleString()} cap)`
+                        : `${Math.round(activeDemo.ruralCarryingCapacity).toLocaleString()} cap`}
+                    </dd>
+                  </div>
+                  <div className="summary-dl-row">
+                    <dt>Church Land Share</dt>
+                    <dd id="domain-demo-church">
+                      {(Math.round(activeDemo.churchFamilies * 10) / 10).toLocaleString()} fam (
+                      {activeDemo.churchSharePct.toFixed(1)}%)
+                    </dd>
+                  </div>
+                  <div className="summary-dl-row">
+                    <dt>Racial Mix (Total)</dt>
+                    <dd id="domain-demo-races">
+                      {formatRaceMixShort(activeDemo.totalRaceComposition)}
+                    </dd>
+                  </div>
+                </dl>
+
+                {/* Pooled Serfdom Bar */}
+                {activeDemo.ruralFamilies > 0 && (
+                  <div className="stacked-bar" aria-label="Pooled serfdom distribution">
+                    {SERFDOM_CATALOG.map((cat) => {
+                      const pct =
+                        (activeDemo.pooledSerfdom[cat.id] / activeDemo.ruralFamilies) * 100;
+                      if (pct <= 0) return null;
+                      return (
+                        <span
+                          key={cat.id}
+                          className="stacked-bar-seg"
+                          style={{ width: `${pct}%`, backgroundColor: cat.color }}
+                          title={`${cat.label}: ${Math.round(activeDemo.pooledSerfdom[cat.id])} (${pct.toFixed(1)}%)`}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="revenue-summary-box">
+                  <div className="revenue-summary-row">
+                    <span>Morale &amp; LV basis (pooled)</span>
+                    <strong className="mono-value">
+                      {activeDemo.freedomMorale.moraleModifier === null
+                        ? 'Undefined (0 rural fam)'
+                        : `+${activeDemo.freedomMorale.moraleModifier} (${(
+                            (activeDemo.freedomMorale.averageFreedom ?? 0) * 100
+                          ).toFixed(1)}%)`}
+                    </strong>
+                  </div>
+                  <div className="revenue-formula">
+                    {activeDemo.freedomMorale.formulaSummary}
+                  </div>
+                  {activeDemo.churchFamilies > 0 && (
+                    <div className="revenue-formula">
+                      Secular rev view: {Math.round(activeDemo.secularFamilies)} secular +{' '}
+                      {Math.round(activeDemo.churchFamilies)} church as functional freeholders
+                      (effective freeholders:{' '}
+                      {Math.round(activeDemo.secularRevenueFreeholderEquiv.freeholder)}).
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
 
             {/* Domain Details Editor */}
             <section className="control-section">
@@ -789,6 +932,11 @@ export function DomainsPanel({
             </section>
           </>
         )}
+
+        <DemographicRulesSection
+          rules={demographicRules}
+          onChangeRules={onChangeDemographicRules}
+        />
       </div>
     </aside>
   );

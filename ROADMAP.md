@@ -13,7 +13,7 @@ Stages follow `PROJECT.md` Section 16. Only explicitly authorized stages are imp
 | 5 | Settlements and geographical features | Completed (ACKS II settlement types/market classes/urban revenue, map label recognition, draggable markers, Judges Journal features + custom templates, expanded ACKS II terrain types, v3 schema) |
 | 6 | Domains and direct political ownership | Completed (flexible polity types, full & horizontal/vertical/diagonal half-hex territory assignment & live preview, exact multiscale enclave area conservation, contiguous political borders & Political overlay, settlement jurisdiction overrides, v4 schema) |
 | 7 | Rulers, titles, vassalage, and political map modes | Planned |
-| 8 | Demographics, serfdom, and ecclesiastical estates | Planned |
+| 8 | Demographics, serfdom, and ecclesiastical estates | Completed (hex rural pops & configurable carrying capacity, default 50/50 + optional per-half demographic overrides & lossless coalescing, exact multiscale conservation, 4-category serfdom & exact integer freedom morale, church share + independent church serfdom & secular-revenue view, rural/urban racial mixes + verified RULES.md §3.6 urban bonuses, Pop Density / Freedom / Church Share overlays, schema v5) |
 | 9 | Mines, quarries, and development | Planned |
 | 10 | ACKS II domain revenue and expense calculations | Planned |
 | 11 | Domain morale and demographic simulation | Planned |

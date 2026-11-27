@@ -1,4 +1,8 @@
 import type { AxialCoord } from '../geometry/hexGrid';
+import {
+  hasNonEmptyDemographics,
+  type HexDemographics,
+} from '../simulation/demographicTypes';
 
 export type HexResolutionMiles = 6 | 3 | 1;
 
@@ -144,6 +148,8 @@ export interface HexRecord {
   hasMaritimeAccess: boolean;
   tags: string[];
   notes: string;
+  /** Optional Stage 8 rural demographics, serfdom, church land share, racial mix & cap overrides. */
+  demographics?: HexDemographics | null;
 }
 
 export interface MultiscaleHexLayers {
@@ -259,7 +265,8 @@ export function isHexRecordEmpty(hex: HexRecord): boolean {
     !hex.hasRiver &&
     !hex.hasMaritimeAccess &&
     hex.tags.length === 0 &&
-    hex.notes.trim() === ''
+    hex.notes.trim() === '' &&
+    !hasNonEmptyDemographics(hex.demographics)
   );
 }
 

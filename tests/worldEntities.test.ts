@@ -117,6 +117,94 @@ describe('Stage 5 ACKS II settlement types, market classes, and urban revenue (R
     expect(metroRev.effectiveMarketClass).toBe('I');
     expect(metroRev.netMonthlyGp).toBe(70000);
   });
+
+  it('applies verified RULES.md §3.6 racial urban trade bonuses (non-human diversity & elven/dwarven mastery) with GM overrides', () => {
+    // 1. Below 5% non-human cutoff -> no bonus
+    const belowCutoff = computeSettlementUrbanRevenue({
+      settlementType: 'large_village',
+      urbanFamilies: 250,
+      marketClassOverride: null,
+      isFortified: false,
+      raceComposition: { humans: 96, elves: 4, dwarves: 0, halflings: 0 },
+    });
+    expect(belowCutoff.diversityBonusPerFamilyGp).toBe(0);
+    expect(belowCutoff.masteryBonusPerFamilyGp).toBe(0);
+    expect(belowCutoff.tradeRatePerFamilyGp).toBe(1.5);
+    expect(belowCutoff.netMonthlyGp).toBe(625);
+
+    // 2. Exactly at 5% non-human cutoff -> +0.5 gp diversity bonus, no morale penalty by default
+    const atCutoff = computeSettlementUrbanRevenue({
+      settlementType: 'large_village',
+      urbanFamilies: 250,
+      marketClassOverride: null,
+      isFortified: false,
+      raceComposition: { humans: 95, elves: 3, dwarves: 2, halflings: 0 },
+    });
+    expect(atCutoff.isDiversityBonusActive).toBe(true);
+    expect(atCutoff.diversityBonusPerFamilyGp).toBe(0.5);
+    expect(atCutoff.masteryBonusPerFamilyGp).toBe(0);
+    expect(atCutoff.tradeRatePerFamilyGp).toBe(2.0);
+    expect(atCutoff.netMonthlyGp).toBe(750);
+    expect(atCutoff.culturalDiversityMoralePenalty).toBe(0);
+
+    // 3. Monocultural 100% Dwarven settlement -> +0.5 gp mastery bonus only (not multiracial diversity)
+    const pureDwarf = computeSettlementUrbanRevenue({
+      settlementType: 'large_village',
+      urbanFamilies: 250,
+      marketClassOverride: null,
+      isFortified: true,
+      raceComposition: { humans: 0, elves: 0, dwarves: 100, halflings: 0 },
+    });
+    expect(pureDwarf.isMasteryBonusActive).toBe(true);
+    expect(pureDwarf.masteryBonusPerFamilyGp).toBe(0.5);
+    expect(pureDwarf.isDiversityBonusActive).toBe(false);
+    expect(pureDwarf.tradeRatePerFamilyGp).toBe(2.0);
+    expect(pureDwarf.netMonthlyGp).toBe(750);
+
+    // 4. Multiracial Elven settlement (85% Elf, 15% Human) -> both +0.5 mastery & +0.5 diversity (+1.0 gp total)
+    const diverseElf = computeSettlementUrbanRevenue(
+      {
+        settlementType: 'large_village',
+        urbanFamilies: 250,
+        marketClassOverride: null,
+        isFortified: false,
+        raceComposition: { humans: 15, elves: 85, dwarves: 0, halflings: 0 },
+      },
+      undefined,
+      {
+        personsPerFamily: 5,
+        growthLimitsPer6Mi: { outlands: 340, borderlands: 700, civilized: 1400 },
+        enableLittoralWaterBonus: false,
+        majorRiverCapMultiplier: 1,
+        churchRoundingMode: 'round',
+        nonHumanDiversityCutoffPct: 5,
+        nonHumanDiversityBonusGp: 0.5,
+        enableCulturalDiversityMoralePenalty: true,
+        elvenDwarvenMasteryBonusGp: 0.5,
+      },
+    );
+    expect(diverseElf.diversityBonusPerFamilyGp).toBe(0.5);
+    expect(diverseElf.masteryBonusPerFamilyGp).toBe(0.5);
+    expect(diverseElf.tradeRatePerFamilyGp).toBe(2.5);
+    expect(diverseElf.netMonthlyGp).toBe(875);
+    expect(diverseElf.culturalDiversityMoralePenalty).toBe(-1);
+
+    // 5. GM override preserved (disable mastery on dwarven town, force diversity on 100% human town)
+    const overridden = computeSettlementUrbanRevenue({
+      settlementType: 'large_village',
+      urbanFamilies: 250,
+      marketClassOverride: null,
+      isFortified: false,
+      raceComposition: { humans: 0, elves: 0, dwarves: 100, halflings: 0 },
+      racialMasteryOverride: false,
+      diversityBonusOverride: true,
+    });
+    expect(overridden.isMasteryBonusActive).toBe(false);
+    expect(overridden.isMasteryBonusOverridden).toBe(true);
+    expect(overridden.isDiversityBonusActive).toBe(true);
+    expect(overridden.isDiversityBonusOverridden).toBe(true);
+    expect(overridden.tradeRatePerFamilyGp).toBe(2.0);
+  });
 });
 
 describe('Stage 5 Judges Journal geographical features vs. ACKS II hex terrain types', () => {

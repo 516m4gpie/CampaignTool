@@ -16,6 +16,12 @@ import type {
   VisualSettlementHint,
 } from '../geometry/settlementDetector';
 import type { DomainRecord, DomainTerritoryPiece } from '../politics/domains';
+import {
+  DEFAULT_DEMOGRAPHIC_RULES,
+  createDefaultRaceComposition,
+  type DemographicRulesConfig,
+  type RaceComposition,
+} from '../simulation/demographicTypes';
 
 // ---------------------------------------------------------------------------
 // ACKS II Market Classes & Settlement Types (RR p. 352; JJ p. 200, 213)
@@ -292,6 +298,12 @@ export interface SettlementRecord {
   source: 'manual' | 'recognized';
   /** Optional explicit direct domain ID override (null/undefined = derived from map coordinates). */
   domainIdOverride?: string | null;
+  /** Optional urban racial/ancestry composition (shares summing to 100%; unset defaults to 100% Human). */
+  raceComposition?: RaceComposition | null;
+  /** Optional GM override for elven/dwarven +0.5 gp mastery bonus (null/undefined = auto). */
+  racialMasteryOverride?: boolean | null;
+  /** Optional GM override for non-human diversity +0.5 gp bonus (null/undefined = auto). */
+  diversityBonusOverride?: boolean | null;
   tags: string[];
   notes: string;
 }
@@ -305,14 +317,108 @@ export function getEffectiveMarketClass(
   );
 }
 
+/**
+ * Evaluates normalized racial shares on a settlement for urban bonus calculations
+ * (RULES.md §3.6; JJ p. 404). Unset raceComposition defaults cleanly to 100% Human.
+ */
+function evaluateSettlementRacialShares(comp: RaceComposition | null | undefined): {
+  humansPct: number;
+  elvesPct: number;
+  dwarvesPct: number;
+  halflingsPct: number;
+  otherPct: number;
+  nonHumanSharePct: number;
+  minoritySharePct: number;
+  autoElvenOrDwarvenMastery: boolean;
+} {
+  if (!comp) {
+    return {
+      humansPct: 100,
+      elvesPct: 0,
+      dwarvesPct: 0,
+      halflingsPct: 0,
+      otherPct: 0,
+      nonHumanSharePct: 0,
+      minoritySharePct: 0,
+      autoElvenOrDwarvenMastery: false,
+    };
+  }
+
+  const h = Number.isFinite(comp.humans) ? Math.max(0, comp.humans) : 0;
+  const e = Number.isFinite(comp.elves) ? Math.max(0, comp.elves) : 0;
+  const d = Number.isFinite(comp.dwarves) ? Math.max(0, comp.dwarves) : 0;
+  const ha = Number.isFinite(comp.halflings) ? Math.max(0, comp.halflings) : 0;
+  const otherList = Array.isArray(comp.other)
+    ? comp.other.map((o) => (Number.isFinite(o.pct) ? Math.max(0, o.pct) : 0))
+    : [];
+  const otherSum = otherList.reduce((acc, v) => acc + v, 0);
+  const total = h + e + d + ha + otherSum;
+
+  if (total <= 0) {
+    const def = createDefaultRaceComposition();
+    return {
+      humansPct: def.humans,
+      elvesPct: 0,
+      dwarvesPct: 0,
+      halflingsPct: 0,
+      otherPct: 0,
+      nonHumanSharePct: 0,
+      minoritySharePct: 0,
+      autoElvenOrDwarvenMastery: false,
+    };
+  }
+
+  const scale = 100 / total;
+  const humansPct = h * scale;
+  const elvesPct = e * scale;
+  const dwarvesPct = d * scale;
+  const halflingsPct = ha * scale;
+  const otherPct = otherSum * scale;
+  const nonHumanSharePct = Math.max(0, 100 - humansPct);
+
+  const allShares = [humansPct, elvesPct, dwarvesPct, halflingsPct, ...otherList.map((v) => v * scale)];
+  const maxRacePct = Math.max(...allShares);
+  const minoritySharePct = Math.max(0, 100 - maxRacePct);
+
+  // Elven or dwarven settlement: elves >= 50%, dwarves >= 50%, or combined elves+dwarves >= 50% and exceeding humans
+  const autoElvenOrDwarvenMastery =
+    elvesPct >= 50 - 1e-6 ||
+    dwarvesPct >= 50 - 1e-6 ||
+    (elvesPct + dwarvesPct >= 50 - 1e-6 && elvesPct + dwarvesPct > humansPct);
+
+  return {
+    humansPct,
+    elvesPct,
+    dwarvesPct,
+    halflingsPct,
+    otherPct,
+    nonHumanSharePct,
+    minoritySharePct,
+    autoElvenOrDwarvenMastery,
+  };
+}
+
 export interface SettlementUrbanRevenueBreakdown {
   urbanFamilies: number;
+  estimatedPersons: number;
   effectiveMarketClass: MarketClass;
   isMarketClassOverridden: boolean;
   strongholdOnlyWarning: boolean;
   dissolvesBelowThreshold: boolean;
   serviceRatePerFamilyGp: number;
   taxRatePerFamilyGp: number;
+  baseTradeRatePerFamilyGp: number;
+  nonHumanSharePct: number;
+  minoritySharePct: number;
+  diversityBonusPerFamilyGp: number;
+  autoDiversityBonusActive: boolean;
+  isDiversityBonusActive: boolean;
+  isDiversityBonusOverridden: boolean;
+  masteryBonusPerFamilyGp: number;
+  autoMasteryBonusActive: boolean;
+  isMasteryBonusActive: boolean;
+  isMasteryBonusOverridden: boolean;
+  culturalDiversityMoralePenalty: number;
   tradeRatePerFamilyGp: number;
   grossMonthlyGp: number;
   expensesMonthlyGp: number;
@@ -323,21 +429,35 @@ export interface SettlementUrbanRevenueBreakdown {
 
 /**
  * Computes inspectable baseline ACKS II monthly urban revenue & expenses
- * (ACKS II Revised Rulebook p. 352).
+ * (ACKS II Revised Rulebook p. 352) plus C1028 verified racial urban trade bonuses
+ * (RULES.md §3.6; JJ p. 404).
  */
 export function computeSettlementUrbanRevenue(
   settlement: Pick<
     SettlementRecord,
-    'settlementType' | 'urbanFamilies' | 'marketClassOverride' | 'isFortified'
+    | 'settlementType'
+    | 'urbanFamilies'
+    | 'marketClassOverride'
+    | 'isFortified'
+    | 'raceComposition'
+    | 'racialMasteryOverride'
+    | 'diversityBonusOverride'
   >,
   rates?: {
     taxRateGp?: number;
     liturgiesRateGp?: number;
   },
+  demographicRules: DemographicRulesConfig = DEFAULT_DEMOGRAPHIC_RULES,
 ): SettlementUrbanRevenueBreakdown {
   const urbanFamilies = Number.isFinite(settlement.urbanFamilies)
     ? Math.max(0, Math.floor(settlement.urbanFamilies))
     : 0;
+  const personsPerFamily =
+    Number.isFinite(demographicRules.personsPerFamily) && demographicRules.personsPerFamily > 0
+      ? demographicRules.personsPerFamily
+      : 5;
+  const estimatedPersons = Math.round(urbanFamilies * personsPerFamily);
+
   const effectiveMarketClass = getEffectiveMarketClass(settlement);
   const isMarketClassOverridden = settlement.marketClassOverride !== null;
   const serviceRatePerFamilyGp = 4;
@@ -347,16 +467,53 @@ export function computeSettlementUrbanRevenue(
   const titheRateGp = 1;
   const upkeepRateGp = 1;
 
+  const racial = evaluateSettlementRacialShares(settlement.raceComposition);
+  const cutoff = Number.isFinite(demographicRules.nonHumanDiversityCutoffPct)
+    ? Math.max(0, demographicRules.nonHumanDiversityCutoffPct)
+    : 5;
+  const autoDiversity =
+    cutoff <= 0
+      ? racial.nonHumanSharePct > 1e-6 && racial.minoritySharePct > 1e-6
+      : racial.nonHumanSharePct >= cutoff - 1e-6 && racial.minoritySharePct >= cutoff - 1e-6;
+
+  const isDiversityBonusOverridden =
+    settlement.diversityBonusOverride !== null && settlement.diversityBonusOverride !== undefined;
+  const isDiversityBonusActive = isDiversityBonusOverridden
+    ? Boolean(settlement.diversityBonusOverride)
+    : autoDiversity;
+
+  const isMasteryBonusOverridden =
+    settlement.racialMasteryOverride !== null && settlement.racialMasteryOverride !== undefined;
+  const isMasteryBonusActive = isMasteryBonusOverridden
+    ? Boolean(settlement.racialMasteryOverride)
+    : racial.autoElvenOrDwarvenMastery;
+
+  const culturalDiversityMoralePenalty =
+    demographicRules.enableCulturalDiversityMoralePenalty && isDiversityBonusActive ? -1 : 0;
+
   const belowMinimum = urbanFamilies < 75;
   if (belowMinimum) {
     return {
       urbanFamilies,
+      estimatedPersons,
       effectiveMarketClass,
       isMarketClassOverridden,
       strongholdOnlyWarning: true,
       dissolvesBelowThreshold: !settlement.isFortified,
       serviceRatePerFamilyGp,
       taxRatePerFamilyGp,
+      baseTradeRatePerFamilyGp: 0,
+      nonHumanSharePct: racial.nonHumanSharePct,
+      minoritySharePct: racial.minoritySharePct,
+      diversityBonusPerFamilyGp: 0,
+      autoDiversityBonusActive: autoDiversity,
+      isDiversityBonusActive,
+      isDiversityBonusOverridden,
+      masteryBonusPerFamilyGp: 0,
+      autoMasteryBonusActive: racial.autoElvenOrDwarvenMastery,
+      isMasteryBonusActive,
+      isMasteryBonusOverridden,
+      culturalDiversityMoralePenalty,
       tradeRatePerFamilyGp: 0,
       grossMonthlyGp: 0,
       expensesMonthlyGp: 0,
@@ -368,28 +525,67 @@ export function computeSettlementUrbanRevenue(
     };
   }
 
-  const tradeRatePerFamilyGp =
+  const baseTradeRatePerFamilyGp =
     MARKET_CLASS_BY_ID[effectiveMarketClass].tradeRevenuePerFamilyGp;
+  const diversityBonusPerFamilyGp = isDiversityBonusActive
+    ? Math.max(0, demographicRules.nonHumanDiversityBonusGp)
+    : 0;
+  const masteryBonusPerFamilyGp = isMasteryBonusActive
+    ? Math.max(0, demographicRules.elvenDwarvenMasteryBonusGp)
+    : 0;
+  const tradeRatePerFamilyGp =
+    baseTradeRatePerFamilyGp + diversityBonusPerFamilyGp + masteryBonusPerFamilyGp;
+
   const grossPerFamily = serviceRatePerFamilyGp + taxRatePerFamilyGp + tradeRatePerFamilyGp;
   const expensePerFamily = garrisonRateGp + liturgiesRateGp + titheRateGp + upkeepRateGp;
   const grossMonthlyGp = urbanFamilies * grossPerFamily;
   const expensesMonthlyGp = urbanFamilies * expensePerFamily;
   const netMonthlyGp = grossMonthlyGp - expensesMonthlyGp;
 
+  const bonusParts: string[] = [];
+  if (diversityBonusPerFamilyGp > 0) {
+    bonusParts.push(`+${diversityBonusPerFamilyGp.toFixed(1)} div`);
+  }
+  if (masteryBonusPerFamilyGp > 0) {
+    bonusParts.push(`+${masteryBonusPerFamilyGp.toFixed(1)} elf/dwf`);
+  }
+  const tradeFormulaPart =
+    bonusParts.length > 0
+      ? `${baseTradeRatePerFamilyGp.toFixed(1)} trade (${bonusParts.join(' ')})`
+      : `${tradeRatePerFamilyGp.toFixed(1)} trade`;
+
+  const sourceRef =
+    bonusParts.length > 0
+      ? 'ACKS II RR p. 352; JJ p. 404; RULES.md §3.6'
+      : 'ACKS II RR p. 352';
+
   return {
     urbanFamilies,
+    estimatedPersons,
     effectiveMarketClass,
     isMarketClassOverridden,
     strongholdOnlyWarning: false,
     dissolvesBelowThreshold: false,
     serviceRatePerFamilyGp,
     taxRatePerFamilyGp,
+    baseTradeRatePerFamilyGp,
+    nonHumanSharePct: racial.nonHumanSharePct,
+    minoritySharePct: racial.minoritySharePct,
+    diversityBonusPerFamilyGp,
+    autoDiversityBonusActive: autoDiversity,
+    isDiversityBonusActive,
+    isDiversityBonusOverridden,
+    masteryBonusPerFamilyGp,
+    autoMasteryBonusActive: racial.autoElvenOrDwarvenMastery,
+    isMasteryBonusActive,
+    isMasteryBonusOverridden,
+    culturalDiversityMoralePenalty,
     tradeRatePerFamilyGp,
     grossMonthlyGp,
     expensesMonthlyGp,
     netMonthlyGp,
-    formulaSummary: `${urbanFamilies.toLocaleString()} fam × (4 svc + ${taxRatePerFamilyGp} tax + ${tradeRatePerFamilyGp.toFixed(1)} trade) − ${expensePerFamily} exp`,
-    sourceRef: 'ACKS II RR p. 352',
+    formulaSummary: `${urbanFamilies.toLocaleString()} fam × (4 svc + ${taxRatePerFamilyGp} tax + ${tradeFormulaPart}) − ${expensePerFamily} exp`,
+    sourceRef,
   };
 }
 
@@ -580,6 +776,7 @@ export interface CampaignWorldState {
   customFeatureTemplates: CustomFeatureTemplate[];
   domains: DomainRecord[];
   domainTerritories: DomainTerritoryPiece[];
+  demographicRules: DemographicRulesConfig;
 }
 
 export function createStableId(prefix: 'stl' | 'ftr' | 'tpl' | 'dom'): string {

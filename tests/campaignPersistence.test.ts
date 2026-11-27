@@ -300,9 +300,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     ];
 
-    const v4Json = serializeCampaignDocument(migratedV2);
-    const reparsed = parseAndMigrateCampaignDocument(v4Json);
-    expect(reparsed.schemaVersion).toBe(4);
+    const v5Json = serializeCampaignDocument(migratedV2);
+    const reparsed = parseAndMigrateCampaignDocument(v5Json);
+    expect(reparsed.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(reparsed.settlements).toHaveLength(1);
     expect(reparsed.settlements[0].name).toBe('Sloven Pass');
     expect(reparsed.settlements[0].marketClassOverride).toBe('II');
@@ -312,7 +312,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.customFeatureTemplates[0].name).toBe('Abbey');
   });
 
-  it('migrates schemaVersion 3 losslessly to schemaVersion 4 and round-trips domains, half-hex territories, and settlement overrides', () => {
+  it('migrates schemaVersion 3 losslessly to schemaVersion 5 and round-trips domains, half-hex territories, and settlement overrides', () => {
     const legacyV3Json = JSON.stringify({
       schemaVersion: 3,
       app: 'C1028',
@@ -358,13 +358,13 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
 
     const migrated = parseAndMigrateCampaignDocument(legacyV3Json);
-    expect(migrated.schemaVersion).toBe(4);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.hexes6mi['4,5'].hasRiver).toBe(true);
     expect(migrated.settlements[0].domainIdOverride).toBeNull();
     expect(migrated.domains).toEqual([]);
     expect(migrated.domainTerritories).toEqual([]);
 
-    // Populate v4 domains, full + half-hex territories, and settlement override
+    // Populate domains, full + half-hex territories, and settlement override
     migrated.domains = [
       {
         id: 'dom-west',
@@ -426,8 +426,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     ];
 
-    const v4Raw = serializeCampaignDocument(migrated);
-    const reparsed = parseAndMigrateCampaignDocument(v4Raw);
+    const v5Raw = serializeCampaignDocument(migrated);
+    const reparsed = parseAndMigrateCampaignDocument(v5Raw);
     expect(reparsed.domains).toHaveLength(2);
     expect(reparsed.domainTerritories).toHaveLength(3);
     expect(reparsed.domainTerritories.some((t) => t.domainId === 'dom-ghost')).toBe(false);
@@ -436,6 +436,147 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       (t) => t.domainId === 'dom-west' && t.q === 4 && t.r === 5,
     );
     expect(halfWest?.part).toEqual({ kind: 'half', axis: 'vertical', side: 'negative' });
+  });
+
+  it('migrates schemaVersion 4 losslessly to schemaVersion 5 and round-trips Stage 8 demographics, half-hex overrides, races, and rules config', () => {
+    const legacyV4Json = JSON.stringify({
+      schemaVersion: 4,
+      app: 'C1028',
+      campaignName: 'Arrat v4',
+      updatedAt: '2026-11-27T18:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {
+        '4,5': {
+          id: '4,5',
+          q: 4,
+          r: 5,
+          name: 'Border Crossing',
+          civilized: true,
+          domainsEnabledOverride: null,
+          terrain: 'farmland',
+          hasRiver: true,
+          hasMaritimeAccess: false,
+          tags: ['river-valley'],
+          notes: '',
+        },
+      },
+      hexes3mi: {},
+      hexes1mi: {},
+      settlements: [
+        {
+          id: 'stl-khaz',
+          name: 'Khazad-Arrat',
+          x: 2000,
+          y: 2500,
+          settlementType: 'large_town',
+          urbanFamilies: 850,
+          marketClassOverride: null,
+          isFortified: true,
+          source: 'manual',
+          domainIdOverride: null,
+          tags: [],
+          notes: '',
+        },
+      ],
+      features: [],
+      customFeatureTemplates: [],
+      domains: [
+        {
+          id: 'dom-a',
+          name: 'Barony of Arrat',
+          kind: 'barony',
+          customKindLabel: '',
+          classification: 'civilized',
+          color: '#3e78b2',
+          seatSettlementId: 'stl-khaz',
+          tags: [],
+          notes: '',
+        },
+      ],
+      domainTerritories: [
+        {
+          id: '6:4,5:full',
+          domainId: 'dom-a',
+          resolution: 6,
+          q: 4,
+          r: 5,
+          part: { kind: 'full' },
+        },
+      ],
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV4Json);
+    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.demographicRules.growthLimitsPer6Mi).toEqual({
+      outlands: 340,
+      borderlands: 700,
+      civilized: 1400,
+    });
+    expect(migrated.demographicRules.personsPerFamily).toBe(5);
+    expect(migrated.demographicRules.majorRiverCapMultiplier).toBe(1.0);
+    expect(migrated.hexes6mi['4,5'].demographics).toBeUndefined();
+
+    // Populate v5 demographics, half-hex overrides, settlement racial mix & custom rules
+    migrated.demographicRules.majorRiverCapMultiplier = 1.25;
+    migrated.demographicRules.enableLittoralWaterBonus = true;
+    migrated.demographicRules.churchRoundingMode = 'floor';
+    migrated.hexes6mi['4,5'].demographics = {
+      whole: {
+        ruralFamilies: 800,
+        churchMode: 'percent',
+        churchSharePct: 15,
+        churchFamilies: 120,
+        secularSerfdom: { full_serf: 340, two_thirds_serf: 0, one_third_serf: 0, freeholder: 340 },
+        churchSerfdom: { full_serf: 120, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
+        raceComposition: { humans: 85, elves: 5, dwarves: 10, halflings: 0 },
+      },
+      halfOverrides: {
+        axis: 'vertical',
+        negative: {
+          ruralFamilies: 500,
+          churchMode: 'families',
+          churchSharePct: 20,
+          churchFamilies: 100,
+          secularSerfdom: { full_serf: 200, two_thirds_serf: 0, one_third_serf: 0, freeholder: 200 },
+          churchSerfdom: { full_serf: 100, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
+          raceComposition: { humans: 90, elves: 0, dwarves: 10, halflings: 0 },
+        },
+        positive: {
+          ruralFamilies: 300,
+          churchMode: 'percent',
+          churchSharePct: 10,
+          churchFamilies: 30,
+          secularSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 270 },
+          churchSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 30, freeholder: 0 },
+          raceComposition: { humans: 75, elves: 15, dwarves: 10, halflings: 0 },
+        },
+      },
+      classificationOverride: 'borderlands',
+      minerFamilies: 40,
+      maxRuralFamiliesOverride: 950,
+    };
+    migrated.settlements[0].raceComposition = {
+      humans: 15,
+      elves: 5,
+      dwarves: 80,
+      halflings: 0,
+    };
+    migrated.settlements[0].racialMasteryOverride = true;
+
+    const v5Json = serializeCampaignDocument(migrated);
+    const reparsed = parseAndMigrateCampaignDocument(v5Json);
+    expect(reparsed.schemaVersion).toBe(5);
+    expect(reparsed.demographicRules.majorRiverCapMultiplier).toBe(1.25);
+    expect(reparsed.demographicRules.enableLittoralWaterBonus).toBe(true);
+    expect(reparsed.demographicRules.churchRoundingMode).toBe('floor');
+    expect(reparsed.hexes6mi['4,5'].demographics?.minerFamilies).toBe(40);
+    expect(reparsed.hexes6mi['4,5'].demographics?.maxRuralFamiliesOverride).toBe(950);
+    expect(reparsed.hexes6mi['4,5'].demographics?.halfOverrides?.negative.ruralFamilies).toBe(500);
+    expect(reparsed.hexes6mi['4,5'].demographics?.halfOverrides?.positive.ruralFamilies).toBe(300);
+    expect(reparsed.settlements[0].raceComposition?.dwarves).toBe(80);
+    expect(reparsed.settlements[0].racialMasteryOverride).toBe(true);
   });
 
   it('rejects malformed JSON and unsupported future schema versions', () => {

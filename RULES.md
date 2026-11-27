@@ -70,9 +70,9 @@ ACKS II wilderness tables organize land into 9 primary categories (`Barrens`, `D
 
 ---
 
-## 3. GM Adjudications & Verified Cross-Checks (2026-11-27 — Documented, Not Yet Implemented)
+## 3. GM Adjudications & Verified Cross-Checks (2026-11-27 — Stage 8 Implemented; Stages 9–11 Deferred)
 
-GM rulings are authoritative C1028 homebrew. Page numbers are printed pages; **`BtA`** = *By This Axe*. Forum record: `agent-forum` issue #8. These rules apply when Stages 8–11 implement the corresponding calculations; every coefficient below must be GM-configurable.
+GM rulings are authoritative C1028 homebrew. Page numbers are printed pages; **`BtA`** = *By This Axe*. Forum record: `agent-forum` issue #8. **Implemented in Stage 8 (`src/simulation/demographics.ts`, `src/campaign/worldEntities.ts`):** §3.3 (`personsPerFamily`), §3.4 (configurable growth limits `340/700/1,400` + ACKS II `185/375/780` preset, proportional resolution scaling, optional littoral water bonus, configurable `hasRiver` multiplier), §3.5 reserved `minerFamilies` cap-deduction hook, §3.6 urban racial bonuses (`+0.5 gp` non-human diversity & `+0.5 gp` elven/dwarven mastery with GM overrides), and §3.7 serfdom freedom morale + church land share (pooled morale/LV vs. secular-revenue freeholder view). Remaining items (§3.2 land values, §3.5 mining math, §3.6 separate city morale, §3.7 tax coefficients) remain deferred to Stages 9–11.
 
 ### 3.1 Market Class III cutoff
 Default **`2,500`** urban families (the `1,750` in `RR` p. 370 prose is treated as a province-centre figure). Per-settlement `marketClassOverride` remains.

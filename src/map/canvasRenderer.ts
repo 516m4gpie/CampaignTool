@@ -31,11 +31,13 @@ import {
 import {
   getHexPartPolygon,
   type HexPartSelector,
+  type HexSplitAxis,
 } from '../geometry/polygonIntersection';
 import {
   formatHexPartShortLabel,
   type DomainRenderGeometry,
 } from '../politics/domains';
+import type { HexOverlayDemographicSample } from '../simulation/demographicTypes';
 import {
   computeVisibleImageRect,
   imageToScreen,
@@ -46,7 +48,23 @@ import {
 
 export type RenderableMapSource = HTMLImageElement | HTMLCanvasElement;
 
-export type HexOverlayMode = 'none' | 'terrain' | 'civilization' | 'political';
+export type HexOverlayMode =
+  | 'none'
+  | 'terrain'
+  | 'civilization'
+  | 'political'
+  | 'pop_density'
+  | 'freedom'
+  | 'church_share';
+
+export interface HexOverlayDemographicResult {
+  whole: HexOverlayDemographicSample;
+  halfSplit?: {
+    axis: HexSplitAxis;
+    negative: HexOverlayDemographicSample;
+    positive: HexOverlayDemographicSample;
+  };
+}
 
 export type WorldEntityRef =
   | { kind: 'settlement'; id: string }
@@ -95,6 +113,7 @@ export interface HexGridRenderState {
   hexLayers?: MultiscaleHexLayers;
   selectedHexKeys?: ReadonlySet<string>;
   coarseHexesWithOverrides?: ReadonlySet<string>;
+  sampleOverlayDemographics?: (coord: AxialCoord) => HexOverlayDemographicResult | null;
 }
 
 export interface CalibrationMeasureOverlay {
@@ -157,6 +176,52 @@ function layersHaveAnyData(layers: MultiscaleHexLayers | undefined): boolean {
   );
 }
 
+function getDemographicOverlayFill(
+  mode: 'pop_density' | 'freedom' | 'church_share',
+  sample: HexOverlayDemographicSample,
+): { fill: string; overCap?: boolean } | null {
+  if (sample.ruralFamilies <= 0) return null;
+
+  if (mode === 'pop_density') {
+    const pct = sample.capUtilizationPct;
+    if (pct === null) {
+      return { fill: 'rgba(208, 66, 58, 0.50)', overCap: true };
+    }
+    if (pct > 100 + 1e-6) {
+      return { fill: 'rgba(208, 66, 58, 0.56)', overCap: true };
+    }
+    const t = Math.min(1, Math.max(0, pct / 100));
+    if (t < 0.5) {
+      const k = t * 2;
+      const r = Math.round(142 + (224 - 142) * k);
+      const g = Math.round(188 + (176 - 188) * k);
+      const b = Math.round(112 + (74 - 112) * k);
+      return { fill: `rgba(${r}, ${g}, ${b}, ${(0.26 + 0.16 * k).toFixed(2)})` };
+    }
+    const k = (t - 0.5) * 2;
+    const r = Math.round(224 + (212 - 224) * k);
+    const g = Math.round(176 + (98 - 176) * k);
+    const b = Math.round(74 + (50 - 74) * k);
+    return { fill: `rgba(${r}, ${g}, ${b}, ${(0.42 + 0.12 * k).toFixed(2)})` };
+  }
+
+  if (mode === 'freedom') {
+    if (sample.moraleModifier === null) return null;
+    if (sample.moraleModifier === 0) {
+      return { fill: 'rgba(176, 78, 70, 0.46)' };
+    }
+    if (sample.moraleModifier === 1) {
+      return { fill: 'rgba(218, 178, 74, 0.46)' };
+    }
+    return { fill: 'rgba(74, 168, 114, 0.46)' };
+  }
+
+  // church_share
+  if (sample.churchSharePct <= 0) return null;
+  const alpha = 0.22 + 0.42 * Math.min(1, sample.churchSharePct / 100);
+  return { fill: `rgba(148, 102, 206, ${alpha.toFixed(2)})` };
+}
+
 function drawHexGridLayer(
   ctx: CanvasRenderingContext2D,
   viewport: ViewportState,
@@ -175,13 +240,19 @@ function drawHexGridLayer(
     hexLayers,
     selectedHexKeys,
     coarseHexesWithOverrides,
+    sampleOverlayDemographics,
   } = hexGrid;
 
   const activeConfig = gridConfigForResolution(baseConfig, activeResolution);
   const hasSelection = Boolean(selectedHexKeys && selectedHexKeys.size > 0);
+  const isDemographicOverlay =
+    overlayMode === 'pop_density' ||
+    overlayMode === 'freedom' ||
+    overlayMode === 'church_share';
   const hasOverlay =
-    (overlayMode === 'terrain' || overlayMode === 'civilization') &&
-    layersHaveAnyData(hexLayers);
+    ((overlayMode === 'terrain' || overlayMode === 'civilization') &&
+      layersHaveAnyData(hexLayers)) ||
+    (isDemographicOverlay && Boolean(sampleOverlayDemographics) && layersHaveAnyData(hexLayers));
   const shouldDrawGridLines = activeConfig.visible && activeConfig.opacity > 0;
   const hasOverridePips = Boolean(
     coarseHexesWithOverrides && coarseHexesWithOverrides.size > 0,
@@ -222,10 +293,59 @@ function drawHexGridLayer(
   ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
   ctx.clip();
 
-  // 1. Optional thematic fill overlay (Terrain or Civilized / Domain Eligibility, with multiscale inheritance)
+  // 1. Optional thematic fill overlay (Terrain, Civilized, Population Density, Freedom, Church Share)
   if (hasOverlay && hexLayers) {
     ctx.globalAlpha = 1;
     for (const coord of visibleHexes) {
+      if (isDemographicOverlay && sampleOverlayDemographics) {
+        const sampled = sampleOverlayDemographics(coord);
+        if (!sampled) continue;
+        if (sampled.halfSplit) {
+          const fullVerts = getHexVertices(coord, activeConfig, calibration);
+          const center = hexToImagePoint(coord, activeConfig, calibration);
+          for (const side of ['negative', 'positive'] as const) {
+            const halfSample = sampled.halfSplit[side];
+            const style = getDemographicOverlayFill(overlayMode, halfSample);
+            if (!style) continue;
+            const poly = getHexPartPolygon(fullVerts, center, {
+              kind: 'half',
+              axis: sampled.halfSplit.axis,
+              side,
+            });
+            if (poly.length < 3) continue;
+            ctx.beginPath();
+            traceImagePolygon(ctx, poly, viewport);
+            ctx.fillStyle = style.fill;
+            ctx.fill();
+            if (style.overCap) {
+              ctx.save();
+              ctx.setLineDash([4, 3]);
+              ctx.strokeStyle = 'rgba(255, 168, 158, 0.9)';
+              ctx.lineWidth = 1.4;
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        } else {
+          const style = getDemographicOverlayFill(overlayMode, sampled.whole);
+          if (style) {
+            ctx.beginPath();
+            traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+            ctx.fillStyle = style.fill;
+            ctx.fill();
+            if (style.overCap) {
+              ctx.save();
+              ctx.setLineDash([5, 4]);
+              ctx.strokeStyle = 'rgba(255, 168, 158, 0.9)';
+              ctx.lineWidth = 1.6;
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        }
+        continue;
+      }
+
       const resolved = resolveOverlayRecordFast(
         coord,
         activeResolution,

@@ -31,6 +31,7 @@ import {
   type CalibrationMeasureOverlay,
   type DomainBrushPreview,
   type DraggingEntityPreview,
+  type HexOverlayDemographicResult,
   type HexOverlayMode,
   type WorldEntityRef,
 } from '../map/canvasRenderer';
@@ -97,6 +98,7 @@ interface MapViewportProps {
   selectedEntity: WorldEntityRef | null;
   selectedHexKeys: ReadonlySet<string>;
   coarseHexesWithOverrides: ReadonlySet<string>;
+  sampleOverlayDemographics?: (coord: AxialCoord) => HexOverlayDemographicResult | null;
   interactionMode: MapInteractionMode;
   calibrationPoints: { pointA: Point | null; pointB: Point | null };
   onScaleChange: (scale: number) => void;
@@ -216,6 +218,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       selectedEntity,
       selectedHexKeys,
       coarseHexesWithOverrides,
+      sampleOverlayDemographics,
       interactionMode,
       calibrationPoints,
       onScaleChange,
@@ -262,6 +265,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const selectedEntityRef = useRef<WorldEntityRef | null>(selectedEntity);
     const selectedHexKeysRef = useRef<ReadonlySet<string>>(selectedHexKeys);
     const coarseOverridesRef = useRef<ReadonlySet<string>>(coarseHexesWithOverrides);
+    const sampleOverlayDemographicsRef = useRef(sampleOverlayDemographics);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
     const calibrationPointsRef = useRef(calibrationPoints);
 
@@ -309,6 +313,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     selectedEntityRef.current = selectedEntity;
     selectedHexKeysRef.current = selectedHexKeys;
     coarseOverridesRef.current = coarseHexesWithOverrides;
+    sampleOverlayDemographicsRef.current = sampleOverlayDemographics;
     interactionModeRef.current = interactionMode;
     calibrationPointsRef.current = calibrationPoints;
 
@@ -403,6 +408,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           hexLayers: hexLayersRef.current,
           selectedHexKeys: selectedHexKeysRef.current,
           coarseHexesWithOverrides: coarseOverridesRef.current,
+          sampleOverlayDemographics: sampleOverlayDemographicsRef.current,
         },
         domains: {
           geometries: domainGeometriesRef.current,
@@ -550,6 +556,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       selectedEntity,
       selectedHexKeys,
       coarseHexesWithOverrides,
+      sampleOverlayDemographics,
       interactionMode,
       calibrationPoints,
       scheduleRender,

@@ -78,7 +78,7 @@ import {
   parseAndMigrateCampaignDocument,
   saveCampaignToStorage,
   serializeCampaignDocument,
-  type CampaignDocumentV4,
+  type CampaignDocumentV5,
 } from './persistence/campaignFile';
 import {
   HEX_SPLIT_AXES,
@@ -91,8 +91,17 @@ import {
   type DomainClassification,
   type DomainKind,
   type DomainRecord,
+  type DomainTerritoryPiece,
   type TerritoryTarget,
 } from './politics/domains';
+import {
+  computeDomainDemographics,
+  computeRegionalDemographicsSummary,
+  createDefaultDemographicRules,
+  evaluateHexOverlayDemographicsFast,
+  mergeHalfDemographicsIntoWhole,
+  type DemographicRulesConfig,
+} from './simulation/demographics';
 
 type ActiveDrawer = 'none' | 'inspector' | 'domains' | 'grid';
 
@@ -120,7 +129,7 @@ export function App() {
   const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  const [initialCampaign] = useState<CampaignDocumentV4>(() =>
+  const [initialCampaign] = useState<CampaignDocumentV5>(() =>
     loadCampaignFromStorage(window.localStorage),
   );
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
@@ -148,6 +157,7 @@ export function App() {
       customFeatureTemplates: initialCampaign.customFeatureTemplates,
       domains: initialCampaign.domains,
       domainTerritories: initialCampaign.domainTerritories,
+      demographicRules: initialCampaign.demographicRules,
     }),
   );
 
@@ -195,6 +205,7 @@ export function App() {
   const customFeatureTemplates = world.customFeatureTemplates;
   const domains = world.domains;
   const domainTerritories = world.domainTerritories;
+  const demographicRules = world.demographicRules;
 
   const activeDomain = useMemo(
     () => domains.find((d) => d.id === activeDomainId) ?? null,
@@ -225,6 +236,73 @@ export function App() {
     [domains, domainTerritories, settlements, features, hexGridConfig, calibration],
   );
 
+  const domainDemographics = useMemo(
+    () =>
+      computeDomainDemographics(
+        domains,
+        domainTerritories,
+        settlements,
+        hexLayers,
+        hexGridConfig,
+        calibration,
+        demographicRules,
+      ),
+    [
+      domains,
+      domainTerritories,
+      settlements,
+      hexLayers,
+      hexGridConfig,
+      calibration,
+      demographicRules,
+    ],
+  );
+
+  const regionalDemographics = useMemo(
+    () =>
+      computeRegionalDemographicsSummary(
+        domains,
+        domainTerritories,
+        settlements,
+        hexLayers,
+        hexGridConfig,
+        calibration,
+        demographicRules,
+      ),
+    [
+      domains,
+      domainTerritories,
+      settlements,
+      hexLayers,
+      hexGridConfig,
+      calibration,
+      demographicRules,
+    ],
+  );
+
+  const sampleOverlayDemographics = useCallback(
+    (coord: AxialCoord) =>
+      evaluateHexOverlayDemographicsFast(
+        coord,
+        activeResolution,
+        hexLayers,
+        domains,
+        domainTerritories,
+        hexGridConfig,
+        calibration,
+        demographicRules,
+      ),
+    [
+      activeResolution,
+      hexLayers,
+      domains,
+      domainTerritories,
+      hexGridConfig,
+      calibration,
+      demographicRules,
+    ],
+  );
+
   const layerCounts = useMemo(() => countEditedHexesAcrossLayers(hexLayers), [hexLayers]);
 
   const coarseHexesWithOverrides = useMemo(
@@ -252,7 +330,7 @@ export function App() {
     return coords;
   }, [selectedHexKeys]);
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV4 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV5 => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -273,6 +351,7 @@ export function App() {
       customFeatureTemplates,
       domains,
       domainTerritories,
+      demographicRules,
     };
   }, [
     campaignName,
@@ -289,6 +368,7 @@ export function App() {
     customFeatureTemplates,
     domains,
     domainTerritories,
+    demographicRules,
   ]);
 
   useEffect(() => {
@@ -390,6 +470,7 @@ export function App() {
           customFeatureTemplates: loaded.customFeatureTemplates,
           domains: loaded.domains,
           domainTerritories: loaded.domainTerritories,
+          demographicRules: loaded.demographicRules,
         }),
       );
       setActiveDomainId(loaded.domains[0]?.id ?? null);
@@ -446,6 +527,7 @@ export function App() {
         customFeatureTemplates: [],
         domains: [],
         domainTerritories: [],
+        demographicRules: createDefaultDemographicRules(),
       }),
     );
     setActiveDomainId(null);
@@ -453,6 +535,18 @@ export function App() {
     setSelectedEntity(null);
     setInteractionMode('select');
     setStatusToast('Cleared campaign hexes, domains, settlements, and features.');
+  }, []);
+
+  const handleChangeDemographicRules = useCallback((nextRules: DemographicRulesConfig) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        demographicRules: {
+          ...nextRules,
+          growthLimitsPer6Mi: { ...nextRules.growthLimitsPer6Mi },
+        },
+      }),
+    );
   }, []);
 
   const handleMapFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -790,13 +884,17 @@ export function App() {
           const baseRecord =
             hasDirect || activeResolution === 6
               ? storedOrDefault
-              : resolveHexAtResolution(
-                  { q: storedOrDefault.q, r: storedOrDefault.r },
-                  activeResolution,
-                  layers,
-                  hexGridConfig,
-                  calibration,
-                ).record;
+              : {
+                  ...resolveHexAtResolution(
+                    { q: storedOrDefault.q, r: storedOrDefault.r },
+                    activeResolution,
+                    layers,
+                    hexGridConfig,
+                    calibration,
+                  ).record,
+                  // Never clone unscaled 6-mi/3-mi parent demographics into a new fine override
+                  demographics: undefined,
+                };
           return updater(baseRecord);
         });
         return pushHistoryState(prev, {
@@ -1109,6 +1207,49 @@ export function App() {
     [],
   );
 
+  const reconcileHalfDemographicsWithTerritories = useCallback(
+    (
+      layers: CampaignWorldState['hexLayers'],
+      nextTerritories: readonly DomainTerritoryPiece[],
+      roundingMode: DemographicRulesConfig['churchRoundingMode'],
+    ): CampaignWorldState['hexLayers'] => {
+      let nextLayers = layers;
+      for (const res of [6, 3, 1] as const) {
+        const layer = getLayerForResolution(nextLayers, res);
+        let updatedLayer: Record<string, HexRecord> | null = null;
+        for (const [key, rec] of Object.entries(layer)) {
+          const halfOv = rec.demographics?.halfOverrides;
+          if (!halfOv) continue;
+          const stillSplitSameAxis = nextTerritories.some(
+            (p) =>
+              p.resolution === res &&
+              p.q === rec.q &&
+              p.r === rec.r &&
+              p.part.kind === 'half' &&
+              p.part.axis === halfOv.axis,
+          );
+          if (!stillSplitSameAxis) {
+            if (!updatedLayer) updatedLayer = { ...layer };
+            const mergedWhole = mergeHalfDemographicsIntoWhole(halfOv, roundingMode);
+            updatedLayer[key] = {
+              ...rec,
+              demographics: {
+                ...rec.demographics!,
+                whole: mergedWhole,
+                halfOverrides: null,
+              },
+            };
+          }
+        }
+        if (updatedLayer) {
+          nextLayers = withUpdatedLayerForResolution(nextLayers, res, updatedLayer);
+        }
+      }
+      return nextLayers;
+    },
+    [],
+  );
+
   const handleDeleteDomain = useCallback(
     (id: string) => {
       const deleted = domains.find((d) => d.id === id);
@@ -1120,8 +1261,14 @@ export function App() {
           prev.present.settlements,
           id,
         );
+        const reconciledLayers = reconcileHalfDemographicsWithTerritories(
+          prev.present.hexLayers,
+          cleaned.territories,
+          prev.present.demographicRules.churchRoundingMode,
+        );
         return pushHistoryState(prev, {
           ...prev.present,
+          hexLayers: reconciledLayers,
           domains: cleaned.domains,
           domainTerritories: cleaned.territories,
           settlements: cleaned.settlements,
@@ -1137,7 +1284,7 @@ export function App() {
         setStatusToast(`Deleted domain "${deleted.name}" and unassigned its territory.`);
       }
     },
-    [domains, activeDomainId, interactionMode],
+    [domains, activeDomainId, interactionMode, reconcileHalfDemographicsWithTerritories],
   );
 
   const handleAssignDomainTargets = useCallback(
@@ -1203,6 +1350,12 @@ export function App() {
           options,
         );
 
+        nextLayers = reconcileHalfDemographicsWithTerritories(
+          nextLayers,
+          nextTerritories,
+          prev.present.demographicRules.churchRoundingMode,
+        );
+
         const territoriesUnchanged =
           nextTerritories.length === prev.present.domainTerritories.length &&
           nextTerritories.every(
@@ -1228,7 +1381,13 @@ export function App() {
         );
       }
     },
-    [hexLayers, hexGridConfig, calibration, autoEnableUncivilizedDomains],
+    [
+      hexLayers,
+      hexGridConfig,
+      calibration,
+      autoEnableUncivilizedDomains,
+      reconcileHalfDemographicsWithTerritories,
+    ],
   );
 
   const handleUnassignDomainTargets = useCallback(
@@ -1240,6 +1399,11 @@ export function App() {
           targets,
           filterDomainId,
         );
+        const nextLayers = reconcileHalfDemographicsWithTerritories(
+          prev.present.hexLayers,
+          nextTerritories,
+          prev.present.demographicRules.churchRoundingMode,
+        );
         const unchanged =
           nextTerritories.length === prev.present.domainTerritories.length &&
           nextTerritories.every(
@@ -1247,14 +1411,15 @@ export function App() {
               p.id === prev.present.domainTerritories[idx].id &&
               p.domainId === prev.present.domainTerritories[idx].domainId,
           );
-        if (unchanged) return prev;
+        if (unchanged && nextLayers === prev.present.hexLayers) return prev;
         return pushHistoryState(prev, {
           ...prev.present,
+          hexLayers: nextLayers,
           domainTerritories: nextTerritories,
         });
       });
     },
-    [],
+    [reconcileHalfDemographicsWithTerritories],
   );
 
   const handlePaintDomainTargets = useCallback(
@@ -1579,6 +1744,9 @@ export function App() {
             <option value="terrain">Overlay: Terrain</option>
             <option value="political">Overlay: Political</option>
             <option value="civilization">Overlay: Civilized</option>
+            <option value="pop_density">Overlay: Pop Density</option>
+            <option value="freedom">Overlay: Freedom / Serfdom</option>
+            <option value="church_share">Overlay: Church Share</option>
             <option value="none">Overlay: None</option>
           </select>
 
@@ -1716,6 +1884,7 @@ export function App() {
           selectedEntity={selectedEntity}
           selectedHexKeys={selectedHexKeys}
           coarseHexesWithOverrides={coarseHexesWithOverrides}
+          sampleOverlayDemographics={sampleOverlayDemographics}
           interactionMode={interactionMode}
           calibrationPoints={calibrationPoints}
           onScaleChange={setScale}
@@ -1739,6 +1908,68 @@ export function App() {
           onRedoShortcut={handleRedo}
           onEscapeShortcut={handleEscapeShortcut}
         />
+
+        {(overlayMode === 'pop_density' ||
+          overlayMode === 'freedom' ||
+          overlayMode === 'church_share') && (
+          <div id="demographic-overlay-legend" className="overlay-legend-pill" aria-hidden="true">
+            {overlayMode === 'pop_density' && (
+              <>
+                <strong>Pop Density:</strong>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(142, 188, 112, 0.7)' }} />
+                  Low
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(224, 176, 74, 0.8)' }} />
+                  50%
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(212, 98, 50, 0.85)' }} />
+                  100% Cap
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(208, 66, 58, 0.9)' }} />
+                  Over Cap
+                </span>
+              </>
+            )}
+            {overlayMode === 'freedom' && (
+              <>
+                <strong>Freedom Morale:</strong>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(176, 78, 70, 0.85)' }} />
+                  +0 (&lt; 1/3)
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(218, 178, 74, 0.85)' }} />
+                  +1 (1/3–2/3)
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(74, 168, 114, 0.85)' }} />
+                  +2 (≥ 2/3)
+                </span>
+              </>
+            )}
+            {overlayMode === 'church_share' && (
+              <>
+                <strong>Church Land Share:</strong>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(148, 102, 206, 0.35)' }} />
+                  Low
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(148, 102, 206, 0.65)' }} />
+                  50%
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: 'rgba(148, 102, 206, 0.95)' }} />
+                  100%
+                </span>
+              </>
+            )}
+          </div>
+        )}
 
         {interactionMode !== 'select' && (
           <div id="mode-banner" className="mode-banner" role="status" aria-live="polite">
@@ -1929,6 +2160,8 @@ export function App() {
             domains={domains}
             territories={domainTerritories}
             domainSummaries={domainSummaries}
+            domainDemographics={domainDemographics}
+            demographicRules={demographicRules}
             settlements={settlements}
             activeDomainId={activeDomainId}
             domainBrushShape={domainBrushShape}
@@ -1949,6 +2182,7 @@ export function App() {
             onToggleShowDomainBorders={setShowDomainBorders}
             onChangeOverlayMode={setOverlayMode}
             onChangeInteractionMode={setInteractionMode}
+            onChangeDemographicRules={handleChangeDemographicRules}
             onFocusEntity={handleFocusEntity}
             onUndo={handleUndo}
             onRedo={handleRedo}
@@ -1967,6 +2201,8 @@ export function App() {
             customFeatureTemplates={customFeatureTemplates}
             domains={domains}
             domainTerritories={domainTerritories}
+            demographicRules={demographicRules}
+            regionalDemographics={regionalDemographics}
             activeDomainId={activeDomainId}
             showSettlements={showSettlements}
             showFeatures={showFeatures}
@@ -1979,6 +2215,7 @@ export function App() {
             canUndo={worldHistory.past.length > 0}
             canRedo={worldHistory.future.length > 0}
             onUpdateSelectedHexes={handleUpdateSelectedHexes}
+            onChangeDemographicRules={handleChangeDemographicRules}
             onAssignDomainTargets={handleAssignDomainTargets}
             onUnassignDomainTargets={handleUnassignDomainTargets}
             onOpenDomainsDrawer={handleOpenDomainsDrawer}

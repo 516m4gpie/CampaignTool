@@ -1,0 +1,2711 @@
+import {
+  createDefaultHexRecord,
+  getLayerForResolution,
+  hexKey,
+  parseHexKey,
+  type HexRecord,
+  type HexResolutionMiles,
+  type MultiscaleHexLayers,
+} from '../campaign/hexData';
+import type { SettlementRecord } from '../campaign/worldEntities';
+import {
+  getHexVertices,
+  hexToImagePoint,
+  imagePointToHex,
+  type AxialCoord,
+  type HexGridConfig,
+  type ScaleCalibration,
+} from '../geometry/hexGrid';
+import {
+  gridConfigForResolution,
+  resolveHexAtResolution,
+  resolveOverlayRecordFast,
+} from '../geometry/multiscale';
+import {
+  boxesOverlap,
+  clipConvexPolygon,
+  getHexPartPolygon,
+  polygonArea,
+  polygonBoundingBox,
+  polygonIntersectionArea,
+  type BoundingBox,
+  type HexHalfSide,
+  type HexSplitAxis,
+} from '../geometry/polygonIntersection';
+import type { Point } from '../map/viewport';
+import {
+  findDirectDomainAtPoint,
+  formatHexPartLabel,
+  getSettlementDirectDomain,
+  getTerritoryPiecePolygon,
+  resolveHalfSideForPoint,
+  type DomainClassification,
+  type DomainRecord,
+  type DomainTerritoryPiece,
+} from '../politics/domains';
+import {
+  CORE_RACE_CATALOG,
+  SERFDOM_CATEGORIES,
+  createDefaultHexDemographics,
+  createDefaultRaceComposition,
+  createDefaultSerfdomCounts,
+  createZeroSerfdomCounts,
+  isDefaultHumanRaceComposition,
+  type ChurchSplitResult,
+  type CustomRaceShare,
+  type DemographicRulesConfig,
+  type DomainDemographicSummary,
+  type FreedomMoraleBreakdown,
+  type HalfHexDemographicInspection,
+  type HalfHexDemographicsOverride,
+  type HexCapBreakdown,
+  type HexDemographicsInspection,
+  type HexOverlayDemographicSample,
+  type RaceComposition,
+  type RegionalDemographicsSummary,
+  type RoundingMode,
+  type RuralDemographicProfile,
+  type SerfdomCategory,
+  type SerfdomCounts,
+} from './demographicTypes';
+
+// Re-export all Stage 8 demographic contracts and constants
+export * from './demographicTypes';
+
+const EPS = 1e-9;
+const AREA_EPS = 1e-6;
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function safeNonNeg(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return value;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+function roundToTwo(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const r = Math.round(value * 100) / 100;
+  return normalizeZero(r);
+}
+
+function formatCompactNumber(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  if (Math.abs(value - Math.round(value)) < 1e-6) {
+    return String(Math.round(value));
+  }
+  return Number(value.toFixed(2)).toString();
+}
+
+/**
+ * Deterministic Hamilton (largest-remainder) integer apportionment.
+ * Guarantees non-negative integers summing to `targetTotal`, with deterministic
+ * tie-breaking by original array index.
+ */
+function apportionHamilton(weights: readonly number[], targetTotal: number): number[] {
+  const n = weights.length;
+  const target = Number.isFinite(targetTotal) ? Math.max(0, Math.round(targetTotal)) : 0;
+  if (n === 0 || target === 0) {
+    return new Array<number>(n).fill(0);
+  }
+
+  const clean = weights.map((w) => safeNonNeg(w));
+  const weightSum = clean.reduce((acc, v) => acc + v, 0);
+  if (weightSum <= 0) {
+    const fallback = new Array<number>(n).fill(0);
+    fallback[0] = target;
+    return fallback;
+  }
+
+  // Exact integer shortcut when input already sums to target
+  if (
+    Math.abs(weightSum - target) < 1e-12 &&
+    clean.every((v) => Math.abs(v - Math.round(v)) < 1e-12)
+  ) {
+    return clean.map((v) => Math.round(v));
+  }
+
+  const floors = new Array<number>(n);
+  const remainders: Array<{ index: number; rem: number }> = [];
+  let floorSum = 0;
+
+  for (let i = 0; i < n; i++) {
+    const exact = (clean[i] * target) / weightSum;
+    const fl = Math.floor(exact);
+    floors[i] = fl;
+    floorSum += fl;
+    remainders.push({ index: i, rem: exact - fl });
+  }
+
+  let deficit = target - floorSum;
+  if (deficit > 0) {
+    remainders.sort((a, b) => {
+      if (Math.abs(b.rem - a.rem) > 1e-12) {
+        return b.rem - a.rem;
+      }
+      return a.index - b.index;
+    });
+    for (let i = 0; i < deficit && i < n; i++) {
+      floors[remainders[i].index] += 1;
+    }
+  } else if (deficit < 0) {
+    remainders.sort((a, b) => {
+      if (Math.abs(a.rem - b.rem) > 1e-12) {
+        return a.rem - b.rem;
+      }
+      return b.index - a.index;
+    });
+    for (let i = 0; i < n && deficit < 0; i++) {
+      const idx = remainders[i].index;
+      if (floors[idx] > 0) {
+        floors[idx] -= 1;
+        deficit += 1;
+      }
+    }
+  }
+
+  return floors;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Serfdom & Freedom Morale (RULES.md §3.7)
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalizes a partial serfdom count object into exact non-negative integers
+ * summing to `Math.max(0, Math.round(targetTotal))`.
+ * If input sum <= 0 and targetTotal > 0, assigns all families to `full_serf`.
+ * Uses deterministic largest-remainder (Hamilton) apportionment with tie-breaking
+ * by `SERFDOM_CATEGORIES` order.
+ */
+export function normalizeSerfdomCounts(
+  counts: Partial<SerfdomCounts> | null | undefined,
+  targetTotal: number,
+): SerfdomCounts {
+  const target = Number.isFinite(targetTotal) ? Math.max(0, Math.round(targetTotal)) : 0;
+  if (target === 0) {
+    return createZeroSerfdomCounts();
+  }
+  if (!counts) {
+    return createDefaultSerfdomCounts(target);
+  }
+
+  const weights = SERFDOM_CATEGORIES.map((cat) => safeNonNeg(counts[cat]));
+  const total = weights.reduce((acc, v) => acc + v, 0);
+  if (total <= 0) {
+    return createDefaultSerfdomCounts(target);
+  }
+
+  const apportioned = apportionHamilton(weights, target);
+  return {
+    full_serf: apportioned[0],
+    two_thirds_serf: apportioned[1],
+    one_third_serf: apportioned[2],
+    freeholder: apportioned[3],
+  };
+}
+
+/**
+ * Converts arbitrary non-negative category shares/weights into deterministic
+ * largest-remainder integer serfdom counts summing to `targetTotal`.
+ */
+export function serfdomCountsFromShares(
+  shares: Partial<Record<SerfdomCategory, number>>,
+  targetTotal: number,
+): SerfdomCounts {
+  return normalizeSerfdomCounts(shares, targetTotal);
+}
+
+/**
+ * Component-wise addition of two serfdom count vectors (preserves fractional
+ * precision for multiscale polygon area aggregation).
+ */
+export function addSerfdomCounts(a: SerfdomCounts, b: SerfdomCounts): SerfdomCounts {
+  return {
+    full_serf: normalizeZero(safeNonNeg(a.full_serf) + safeNonNeg(b.full_serf)),
+    two_thirds_serf: normalizeZero(safeNonNeg(a.two_thirds_serf) + safeNonNeg(b.two_thirds_serf)),
+    one_third_serf: normalizeZero(safeNonNeg(a.one_third_serf) + safeNonNeg(b.one_third_serf)),
+    freeholder: normalizeZero(safeNonNeg(a.freeholder) + safeNonNeg(b.freeholder)),
+  };
+}
+
+/**
+ * Scales a serfdom count vector by a non-negative factor (preserves fractional
+ * precision for multiscale polygon area aggregation).
+ */
+export function scaleSerfdomCounts(counts: SerfdomCounts, factor: number): SerfdomCounts {
+  const f = safeNonNeg(factor);
+  return {
+    full_serf: normalizeZero(safeNonNeg(counts.full_serf) * f),
+    two_thirds_serf: normalizeZero(safeNonNeg(counts.two_thirds_serf) * f),
+    one_third_serf: normalizeZero(safeNonNeg(counts.one_third_serf) * f),
+    freeholder: normalizeZero(safeNonNeg(counts.freeholder) * f),
+  };
+}
+
+/**
+ * Computes the C1028 family-weighted freedom average and domain morale modifier
+ * (+0 below 1/3, +1 from 1/3 to below 2/3, +2 at or above 2/3; RULES.md §3.7).
+ * Uses exact integer comparisons whenever counts are integers and a 1e-9 boundary
+ * tolerance for fractional area-weighted counts. Never produces NaN on N = 0.
+ */
+export function computeFreedomMorale(counts: SerfdomCounts): FreedomMoraleBreakdown {
+  const clean: SerfdomCounts = {
+    full_serf: safeNonNeg(counts.full_serf),
+    two_thirds_serf: safeNonNeg(counts.two_thirds_serf),
+    one_third_serf: safeNonNeg(counts.one_third_serf),
+    freeholder: safeNonNeg(counts.freeholder),
+  };
+
+  const N =
+    clean.full_serf + clean.two_thirds_serf + clean.one_third_serf + clean.freeholder;
+
+  if (N <= EPS) {
+    return {
+      totalFamilies: 0,
+      counts: createZeroSerfdomCounts(),
+      weightedNumerator: 0,
+      weightedDenominator: 0,
+      averageFreedom: null,
+      moraleModifier: null,
+      formulaSummary: 'N = 0 rural families -> freedom morale undefined',
+    };
+  }
+
+  const W =
+    clean.two_thirds_serf + 2 * clean.one_third_serf + 3 * clean.freeholder;
+  const weightedDenominator = 3 * N;
+  const averageFreedom = clamp(W / weightedDenominator, 0, 1);
+
+  let moraleModifier: 0 | 1 | 2;
+  if (Number.isInteger(W) && Number.isInteger(N)) {
+    if (W < N) {
+      moraleModifier = 0;
+    } else if (W < 2 * N) {
+      moraleModifier = 1;
+    } else {
+      moraleModifier = 2;
+    }
+  } else if (averageFreedom < 1 / 3 - EPS) {
+    moraleModifier = 0;
+  } else if (averageFreedom < 2 / 3 - EPS) {
+    moraleModifier = 1;
+  } else {
+    moraleModifier = 2;
+  }
+
+  const pctStr = (averageFreedom * 100).toFixed(1);
+  const formulaSummary = `F = ${formatCompactNumber(W)} / ${formatCompactNumber(weightedDenominator)} (${pctStr}%) -> +${moraleModifier} morale`;
+
+  return {
+    totalFamilies: N,
+    counts: clean,
+    weightedNumerator: W,
+    weightedDenominator,
+    averageFreedom,
+    moraleModifier,
+    formulaSummary,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Church / Ecclesiastical Estates (RULES.md §3.7)
+// ---------------------------------------------------------------------------
+
+/**
+ * Applies a configurable rounding mode while snapping values within 1e-9 of an
+ * exact integer to prevent IEEE-754 boundary drift (e.g. 100 * 0.14 = 14.000000000000002).
+ */
+export function applyRoundingMode(value: number, mode: RoundingMode): number {
+  if (!Number.isFinite(value)) return 0;
+  const nearest = Math.round(value);
+  if (Math.abs(value - nearest) < EPS) {
+    return normalizeZero(nearest);
+  }
+  switch (mode) {
+    case 'round':
+      return normalizeZero(Math.round(value));
+    case 'floor':
+      return normalizeZero(Math.floor(value));
+    case 'ceil':
+      return normalizeZero(Math.ceil(value));
+  }
+}
+
+/**
+ * Resolves secular-lord vs. church-estate peasant splits and serfdom distributions
+ * without double counting (RULES.md §3.7).
+ */
+export function resolveChurchSplit(
+  profile: RuralDemographicProfile,
+  roundingMode: RoundingMode = 'round',
+): ChurchSplitResult {
+  const ruralFamilies = Number.isFinite(profile.ruralFamilies)
+    ? Math.max(0, Math.round(profile.ruralFamilies))
+    : 0;
+
+  let churchFamilies: number;
+  if (profile.churchMode === 'families') {
+    const rawChurch = Number.isFinite(profile.churchFamilies)
+      ? Math.round(profile.churchFamilies)
+      : 0;
+    churchFamilies = clamp(rawChurch, 0, ruralFamilies);
+  } else {
+    const sharePct = clamp(profile.churchSharePct, 0, 100);
+    const rawChurch = applyRoundingMode((ruralFamilies * sharePct) / 100, roundingMode);
+    churchFamilies = clamp(rawChurch, 0, ruralFamilies);
+  }
+
+  const secularFamilies = ruralFamilies - churchFamilies;
+  const effectiveChurchSharePct =
+    ruralFamilies > 0 ? (churchFamilies / ruralFamilies) * 100 : 0;
+
+  const secularSerfdom = normalizeSerfdomCounts(profile.secularSerfdom, secularFamilies);
+  const churchSerfdom = normalizeSerfdomCounts(profile.churchSerfdom, churchFamilies);
+  const pooledSerfdom = addSerfdomCounts(secularSerfdom, churchSerfdom);
+
+  const effectiveSecularTaxSerfdom: SerfdomCounts = {
+    full_serf: secularSerfdom.full_serf,
+    two_thirds_serf: secularSerfdom.two_thirds_serf,
+    one_third_serf: secularSerfdom.one_third_serf,
+    freeholder: secularSerfdom.freeholder + churchFamilies,
+  };
+
+  return {
+    ruralFamilies,
+    churchFamilies,
+    secularFamilies,
+    effectiveChurchSharePct,
+    secularSerfdom,
+    churchSerfdom,
+    pooledSerfdom,
+    secularRevenueView: {
+      secularLordSerfdom: secularSerfdom,
+      churchAsSecularFreeholders: churchFamilies,
+      effectiveSecularTaxSerfdom,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Races / Ancestry Composition (RULES.md §3.6)
+// ---------------------------------------------------------------------------
+
+function slugifyRaceId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+/**
+ * Normalizes a partial racial composition: clamps negatives/NaNs, cleans & dedupes
+ * `other` entries by lowercase id (filtering 0% entries), and scales to exact sum === 100
+ * (defaulting to 100% Human when total <= 0).
+ */
+export function normalizeRaceComposition(
+  comp: Partial<RaceComposition> | null | undefined,
+): RaceComposition {
+  if (!comp) {
+    return createDefaultRaceComposition();
+  }
+
+  let humans = safeNonNeg(comp.humans);
+  let elves = safeNonNeg(comp.elves);
+  let dwarves = safeNonNeg(comp.dwarves);
+  let halflings = safeNonNeg(comp.halflings);
+
+  const otherMap = new Map<string, CustomRaceShare>();
+  if (Array.isArray(comp.other)) {
+    for (const item of comp.other) {
+      if (!item) continue;
+      const pct = safeNonNeg(item.pct);
+      if (pct <= EPS) continue;
+      const rawId = typeof item.id === 'string' ? item.id.trim().toLowerCase() : '';
+      const rawLabel = typeof item.label === 'string' ? item.label.trim() : '';
+      const id = rawId || slugifyRaceId(rawLabel);
+      if (!id) continue;
+      const label = rawLabel || id;
+
+      const existing = otherMap.get(id);
+      if (existing) {
+        existing.pct += pct;
+        if (!existing.label && label) existing.label = label;
+      } else {
+        otherMap.set(id, { id, label, pct });
+      }
+    }
+  }
+
+  const otherList = Array.from(otherMap.values()).filter((o) => o.pct > EPS);
+  const otherSum = otherList.reduce((acc, o) => acc + o.pct, 0);
+  const total = humans + elves + dwarves + halflings + otherSum;
+
+  if (total <= EPS) {
+    return createDefaultRaceComposition();
+  }
+
+  const scale = 100 / total;
+  humans *= scale;
+  elves *= scale;
+  dwarves *= scale;
+  halflings *= scale;
+  const scaledOther: CustomRaceShare[] = otherList
+    .map((o) => ({ id: o.id, label: o.label, pct: o.pct * scale }))
+    .filter((o) => o.pct > EPS);
+
+  // Enforce exact sum === 100 by correcting floating-point dust on the largest share
+  const currentSum =
+    humans + elves + dwarves + halflings + scaledOther.reduce((acc, o) => acc + o.pct, 0);
+  const diff = 100 - currentSum;
+  if (diff !== 0) {
+    const candidates: Array<{ value: number; apply: (delta: number) => void }> = [
+      { value: humans, apply: (d) => { humans = Math.max(0, humans + d); } },
+      { value: elves, apply: (d) => { elves = Math.max(0, elves + d); } },
+      { value: dwarves, apply: (d) => { dwarves = Math.max(0, dwarves + d); } },
+      { value: halflings, apply: (d) => { halflings = Math.max(0, halflings + d); } },
+      ...scaledOther.map((o) => ({
+        value: o.pct,
+        apply: (d: number) => { o.pct = Math.max(0, o.pct + d); },
+      })),
+    ];
+    let best = candidates[0];
+    for (let i = 1; i < candidates.length; i++) {
+      if (candidates[i].value > best.value) {
+        best = candidates[i];
+      }
+    }
+    best.apply(diff);
+  }
+
+  const result: RaceComposition = {
+    humans: normalizeZero(humans),
+    elves: normalizeZero(elves),
+    dwarves: normalizeZero(dwarves),
+    halflings: normalizeZero(halflings),
+  };
+  if (scaledOther.length > 0) {
+    result.other = scaledOther;
+  }
+  return result;
+}
+
+/**
+ * Merges multiple racial compositions weighted by positive weights (e.g. family counts).
+ * Defaults to 100% Human if total positive weight is 0.
+ */
+export function mergeWeightedRaceCompositions(
+  entries: ReadonlyArray<{ weight: number; composition: RaceComposition | null | undefined }>,
+): RaceComposition {
+  let humans = 0;
+  let elves = 0;
+  let dwarves = 0;
+  let halflings = 0;
+  let totalWeight = 0;
+  const otherMap = new Map<string, CustomRaceShare>();
+
+  for (const entry of entries) {
+    const w = safeNonNeg(entry.weight);
+    if (w <= EPS) continue;
+    const norm = normalizeRaceComposition(entry.composition);
+    totalWeight += w;
+    humans += w * norm.humans;
+    elves += w * norm.elves;
+    dwarves += w * norm.dwarves;
+    halflings += w * norm.halflings;
+    if (norm.other) {
+      for (const o of norm.other) {
+        const key = o.id.toLowerCase();
+        const existing = otherMap.get(key);
+        if (existing) {
+          existing.pct += w * o.pct;
+        } else {
+          otherMap.set(key, { id: key, label: o.label, pct: w * o.pct });
+        }
+      }
+    }
+  }
+
+  if (totalWeight <= EPS) {
+    return createDefaultRaceComposition();
+  }
+
+  return normalizeRaceComposition({
+    humans,
+    elves,
+    dwarves,
+    halflings,
+    other: Array.from(otherMap.values()),
+  });
+}
+
+/**
+ * Converts a racial percentage composition into deterministic integer family counts
+ * summing to `totalFamilies` via Hamilton largest-remainder apportionment.
+ */
+export function raceCountsFromComposition(
+  comp: RaceComposition | null | undefined,
+  totalFamilies: number,
+): {
+  humans: number;
+  elves: number;
+  dwarves: number;
+  halflings: number;
+  other: Array<{ id: string; label: string; count: number }>;
+} {
+  const target = Number.isFinite(totalFamilies) ? Math.max(0, Math.round(totalFamilies)) : 0;
+  const norm = normalizeRaceComposition(comp);
+  const otherMeta = norm.other ?? [];
+
+  if (target === 0) {
+    return {
+      humans: 0,
+      elves: 0,
+      dwarves: 0,
+      halflings: 0,
+      other: otherMeta.map((o) => ({ id: o.id, label: o.label, count: 0 })),
+    };
+  }
+
+  const weights = [
+    norm.humans,
+    norm.elves,
+    norm.dwarves,
+    norm.halflings,
+    ...otherMeta.map((o) => o.pct),
+  ];
+  const counts = apportionHamilton(weights, target);
+
+  return {
+    humans: counts[0],
+    elves: counts[1],
+    dwarves: counts[2],
+    halflings: counts[3],
+    other: otherMeta.map((o, idx) => ({
+      id: o.id,
+      label: o.label,
+      count: counts[4 + idx],
+    })),
+  };
+}
+
+/**
+ * Converts racial family counts into a normalized `RaceComposition` summing to 100%.
+ */
+export function raceCompositionFromCounts(counts: {
+  humans: number;
+  elves: number;
+  dwarves: number;
+  halflings: number;
+  other?: Array<{ id: string; label: string; count: number }>;
+}): RaceComposition {
+  return normalizeRaceComposition({
+    humans: counts.humans,
+    elves: counts.elves,
+    dwarves: counts.dwarves,
+    halflings: counts.halflings,
+    other: counts.other?.map((o) => ({
+      id: o.id,
+      label: o.label,
+      pct: o.count,
+    })),
+  });
+}
+
+/**
+ * Returns the total non-human percentage share in [0, 100].
+ */
+export function getNonHumanSharePct(comp: RaceComposition | null | undefined): number {
+  const norm = normalizeRaceComposition(comp);
+  const nonHuman = 100 - norm.humans;
+  return nonHuman <= EPS ? 0 : clamp(nonHuman, 0, 100);
+}
+
+/**
+ * Formats a concise human-readable racial mix summary (e.g. "100% Humans",
+ * "80% Humans, 20% Elves").
+ */
+export function formatRaceMixShort(comp: RaceComposition | null | undefined): string {
+  const norm = normalizeRaceComposition(comp);
+  if (isDefaultHumanRaceComposition(norm)) {
+    return '100% Humans';
+  }
+
+  const items: Array<{ label: string; pct: number; order: number }> = [];
+  CORE_RACE_CATALOG.forEach((meta, idx) => {
+    const pct = norm[meta.id];
+    if (pct >= 0.05) {
+      items.push({ label: meta.label, pct, order: idx });
+    }
+  });
+  (norm.other ?? []).forEach((o, idx) => {
+    if (o.pct >= 0.05) {
+      items.push({ label: o.label, pct: o.pct, order: CORE_RACE_CATALOG.length + idx });
+    }
+  });
+
+  if (items.length === 0) {
+    return '100% Humans';
+  }
+
+  items.sort((a, b) => {
+    if (Math.abs(b.pct - a.pct) > 1e-6) {
+      return b.pct - a.pct;
+    }
+    return a.order - b.order;
+  });
+
+  return items
+    .map((item) => {
+      const pctText =
+        Math.abs(item.pct - Math.round(item.pct)) < 0.05
+          ? `${Math.round(item.pct)}%`
+          : `${item.pct.toFixed(1)}%`;
+      return `${pctText} ${item.label}`;
+    })
+    .join(', ');
+}
+
+// ---------------------------------------------------------------------------
+// 4. Half-Hex Split, Merge & Profile Resize Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Splits integer serfdom counts summing to `total` into two integer vectors
+ * summing to `targetA` and `total - targetA`, such that `a[cat] + b[cat] === totalCounts[cat]`
+ * for every category with zero loss or duplication.
+ */
+function splitSerfdomCountsExact(
+  totalCounts: SerfdomCounts,
+  targetA: number,
+): { a: SerfdomCounts; b: SerfdomCounts } {
+  const clean = SERFDOM_CATEGORIES.map((cat) => Math.max(0, Math.round(safeNonNeg(totalCounts[cat]))));
+  const total = clean.reduce((acc, v) => acc + v, 0);
+  const clampedA = clamp(Math.round(targetA), 0, total);
+
+  if (total === 0) {
+    return { a: createZeroSerfdomCounts(), b: createZeroSerfdomCounts() };
+  }
+
+  const aArr = apportionHamilton(clean, clampedA);
+  const bArr = clean.map((v, idx) => v - aArr[idx]);
+
+  return {
+    a: {
+      full_serf: aArr[0],
+      two_thirds_serf: aArr[1],
+      one_third_serf: aArr[2],
+      freeholder: aArr[3],
+    },
+    b: {
+      full_serf: bArr[0],
+      two_thirds_serf: bArr[1],
+      one_third_serf: bArr[2],
+      freeholder: bArr[3],
+    },
+  };
+}
+
+/**
+ * Splits a whole-hex rural demographic profile cleanly into `negative` and `positive`
+ * halves along `axis` with ZERO loss or duplication across rural families, church
+ * families, secular serfdom, and church serfdom.
+ */
+export function splitWholeDemographicsToHalves(
+  whole: RuralDemographicProfile,
+  axis: HexSplitAxis,
+  roundingMode: RoundingMode = 'round',
+): HalfHexDemographicsOverride {
+  const split = resolveChurchSplit(whole, roundingMode);
+  const wholeRural = split.ruralFamilies;
+  const wholeChurch = split.churchFamilies;
+
+  const negRural = Math.ceil(wholeRural / 2);
+  const posRural = wholeRural - negRural;
+
+  const negChurch = clamp(Math.ceil(wholeChurch / 2), 0, negRural);
+  const posChurch = wholeChurch - negChurch;
+
+  const negSecular = negRural - negChurch;
+  const { a: negSecularSerfdom, b: posSecularSerfdom } = splitSerfdomCountsExact(
+    split.secularSerfdom,
+    negSecular,
+  );
+  const { a: negChurchSerfdom, b: posChurchSerfdom } = splitSerfdomCountsExact(
+    split.churchSerfdom,
+    negChurch,
+  );
+
+  const raceNorm = normalizeRaceComposition(whole.raceComposition);
+  const cloneRace = (): RaceComposition => ({
+    ...raceNorm,
+    ...(raceNorm.other ? { other: raceNorm.other.map((o) => ({ ...o })) } : {}),
+  });
+
+  // Preserve exact integer church counts across any rounding mode when churchFamilies > 0
+  const halfChurchMode = wholeChurch > 0 ? 'families' : whole.churchMode;
+
+  const negative: RuralDemographicProfile = {
+    ruralFamilies: negRural,
+    churchMode: halfChurchMode,
+    churchSharePct: negRural > 0 ? (negChurch / negRural) * 100 : 0,
+    churchFamilies: negChurch,
+    secularSerfdom: negSecularSerfdom,
+    churchSerfdom: negChurchSerfdom,
+    raceComposition: cloneRace(),
+  };
+
+  const positive: RuralDemographicProfile = {
+    ruralFamilies: posRural,
+    churchMode: halfChurchMode,
+    churchSharePct: posRural > 0 ? (posChurch / posRural) * 100 : 0,
+    churchFamilies: posChurch,
+    secularSerfdom: posSecularSerfdom,
+    churchSerfdom: posChurchSerfdom,
+    raceComposition: cloneRace(),
+  };
+
+  return { axis, negative, positive };
+}
+
+/**
+ * Losslessly coalesces two customized half-hex profiles back into a single
+ * whole-hex rural demographic profile.
+ */
+export function mergeHalfDemographicsIntoWhole(
+  halfOverrides: HalfHexDemographicsOverride,
+  roundingMode: RoundingMode = 'round',
+): RuralDemographicProfile {
+  const negSplit = resolveChurchSplit(halfOverrides.negative, roundingMode);
+  const posSplit = resolveChurchSplit(halfOverrides.positive, roundingMode);
+
+  const ruralFamilies = negSplit.ruralFamilies + posSplit.ruralFamilies;
+  const churchFamilies = negSplit.churchFamilies + posSplit.churchFamilies;
+  const secularSerfdom = addSerfdomCounts(negSplit.secularSerfdom, posSplit.secularSerfdom);
+  const churchSerfdom = addSerfdomCounts(negSplit.churchSerfdom, posSplit.churchSerfdom);
+
+  const raceComposition =
+    ruralFamilies > 0
+      ? mergeWeightedRaceCompositions([
+          { weight: negSplit.ruralFamilies, composition: halfOverrides.negative.raceComposition },
+          { weight: posSplit.ruralFamilies, composition: halfOverrides.positive.raceComposition },
+        ])
+      : mergeWeightedRaceCompositions([
+          { weight: 1, composition: halfOverrides.negative.raceComposition },
+          { weight: 1, composition: halfOverrides.positive.raceComposition },
+        ]);
+
+  const churchSharePct = ruralFamilies > 0 ? (churchFamilies / ruralFamilies) * 100 : 0;
+
+  return {
+    ruralFamilies,
+    churchMode: churchFamilies > 0 ? 'families' : 'percent',
+    churchSharePct,
+    churchFamilies,
+    secularSerfdom,
+    churchSerfdom,
+    raceComposition,
+  };
+}
+
+/**
+ * Resizes a rural profile's `ruralFamilies`, updating/clamping `churchFamilies`
+ * and proportionally normalizing `secularSerfdom` and `churchSerfdom`.
+ */
+export function updateProfileRuralFamilies(
+  profile: RuralDemographicProfile,
+  nextRuralFamilies: number,
+  roundingMode: RoundingMode = 'round',
+): RuralDemographicProfile {
+  const nextRural = Number.isFinite(nextRuralFamilies)
+    ? Math.max(0, Math.round(nextRuralFamilies))
+    : 0;
+
+  let nextChurch: number;
+  let nextChurchSharePct: number;
+
+  if (profile.churchMode === 'families') {
+    const rawChurch = Number.isFinite(profile.churchFamilies)
+      ? Math.max(0, Math.round(profile.churchFamilies))
+      : 0;
+    nextChurch = clamp(rawChurch, 0, nextRural);
+    nextChurchSharePct = nextRural > 0 ? (nextChurch / nextRural) * 100 : 0;
+  } else {
+    nextChurchSharePct = clamp(profile.churchSharePct, 0, 100);
+    nextChurch = clamp(
+      applyRoundingMode((nextRural * nextChurchSharePct) / 100, roundingMode),
+      0,
+      nextRural,
+    );
+  }
+
+  const nextSecular = nextRural - nextChurch;
+  const secularSerfdom = normalizeSerfdomCounts(profile.secularSerfdom, nextSecular);
+  const churchSerfdom = normalizeSerfdomCounts(profile.churchSerfdom, nextChurch);
+
+  return {
+    ...profile,
+    ruralFamilies: nextRural,
+    churchFamilies: nextChurch,
+    churchSharePct: nextChurchSharePct,
+    secularSerfdom,
+    churchSerfdom,
+    raceComposition: normalizeRaceComposition(profile.raceComposition),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Carrying Capacity & Littoral Bonus (RULES.md §3.4–3.5; RR p. 340)
+// ---------------------------------------------------------------------------
+
+const AXIAL_DIRECTIONS: readonly AxialCoord[] = [
+  { q: 1, r: 0 },
+  { q: 1, r: -1 },
+  { q: 0, r: -1 },
+  { q: -1, r: 0 },
+  { q: -1, r: 1 },
+  { q: 0, r: 1 },
+] as const;
+
+export function getAxialNeighbors(coord: AxialCoord): AxialCoord[] {
+  const q = normalizeZero(coord.q);
+  const r = normalizeZero(coord.r);
+  return AXIAL_DIRECTIONS.map((d) => ({
+    q: normalizeZero(q + d.q),
+    r: normalizeZero(r + d.r),
+  }));
+}
+
+/**
+ * Counts how many of the 6 immediate axial neighbor hexes at `resolution`
+ * resolve to `terrain === 'water'` (for RR p. 340 littoral growth-limit bonus).
+ */
+export function countAdjacentFishableWaterHexes(
+  coord: AxialCoord,
+  resolution: HexResolutionMiles,
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+): number {
+  let count = 0;
+  for (const neighbor of getAxialNeighbors(coord)) {
+    const resolved = resolveOverlayRecordFast(
+      neighbor,
+      resolution,
+      hexLayers,
+      baseConfig,
+      calibration,
+    );
+    if (resolved?.record.terrain === 'water') {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Computes inspectable agricultural carrying capacity (maximum rural families)
+ * for a single hex at 6-mi, 3-mi, or 1-mi resolution.
+ */
+export function computeHexCarryingCapacity(params: {
+  coord: AxialCoord;
+  resolution: HexResolutionMiles;
+  hexRecord: HexRecord;
+  hexLayers: MultiscaleHexLayers;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  rules: DemographicRulesConfig;
+}): HexCapBreakdown {
+  const {
+    coord,
+    resolution,
+    hexRecord,
+    hexLayers,
+    domains,
+    territories,
+    baseConfig,
+    calibration,
+    rules,
+  } = params;
+
+  const q = normalizeZero(coord.q);
+  const r = normalizeZero(coord.r);
+  const domainById = new Map(domains.map((d) => [d.id, d]));
+
+  let classification: DomainClassification;
+  let classificationSource: 'hex_override' | 'domain' | 'civilized_default';
+  let baseCapPer6Mi: number;
+
+  if (hexRecord.demographics?.classificationOverride != null) {
+    classification = hexRecord.demographics.classificationOverride;
+    classificationSource = 'hex_override';
+    baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+  } else {
+    const directPieces = territories.filter(
+      (p) =>
+        p.resolution === resolution &&
+        p.q === q &&
+        p.r === r &&
+        domainById.has(p.domainId),
+    );
+
+    if (directPieces.length >= 2) {
+      // Sort deterministically: negative side first
+      const sorted = directPieces.slice().sort((a, b) => {
+        const aSide = a.part.kind === 'half' ? (a.part.side === 'negative' ? 0 : 1) : 2;
+        const bSide = b.part.kind === 'half' ? (b.part.side === 'negative' ? 0 : 1) : 2;
+        if (aSide !== bSide) return aSide - bSide;
+        return a.id.localeCompare(b.id);
+      });
+      const domA = domainById.get(sorted[0].domainId)!;
+      const domB = domainById.get(sorted[1].domainId)!;
+      const capA = safeNonNeg(rules.growthLimitsPer6Mi[domA.classification]);
+      const capB = safeNonNeg(rules.growthLimitsPer6Mi[domB.classification]);
+      classification = domA.classification;
+      classificationSource = 'domain';
+      baseCapPer6Mi = (capA + capB) / 2;
+    } else if (directPieces.length === 1) {
+      const dom = domainById.get(directPieces[0].domainId)!;
+      classification = dom.classification;
+      classificationSource = 'domain';
+      baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+    } else {
+      // For finer resolutions without a direct piece, check coarser enclosing domain
+      let enclosingDomain: DomainRecord | null = null;
+      if (resolution < 6 && territories.length > 0) {
+        const coarserTerritories = territories.filter((p) => p.resolution > resolution);
+        if (coarserTerritories.length > 0) {
+          const cfg = gridConfigForResolution(baseConfig, resolution);
+          const center = hexToImagePoint({ q, r }, cfg, calibration);
+          const hit = findDirectDomainAtPoint(center, coarserTerritories, baseConfig, calibration);
+          if (hit) {
+            enclosingDomain = domainById.get(hit.domainId) ?? null;
+          }
+        }
+      }
+
+      if (enclosingDomain) {
+        classification = enclosingDomain.classification;
+        classificationSource = 'domain';
+        baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+      } else {
+        classification = hexRecord.civilized ? 'civilized' : 'outlands';
+        classificationSource = 'civilized_default';
+        baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+      }
+    }
+  }
+
+  const areaScaleFactor = (resolution / 6) ** 2;
+  const isWaterHex = hexRecord.terrain === 'water';
+  const adjacentWaterHexCount = isWaterHex
+    ? 0
+    : countAdjacentFishableWaterHexes(
+        { q, r },
+        resolution,
+        hexLayers,
+        baseConfig,
+        calibration,
+      );
+  const littoralBonusHexUnits =
+    !isWaterHex && rules.enableLittoralWaterBonus ? adjacentWaterHexCount : 0;
+
+  const hasRiver = Boolean(hexRecord.hasRiver);
+  const riverMultiplier = hasRiver
+    ? Math.max(0, Number.isFinite(rules.majorRiverCapMultiplier) ? rules.majorRiverCapMultiplier : 1)
+    : 1;
+
+  const minerFamiliesDeducted = safeNonNeg(hexRecord.demographics?.minerFamilies);
+
+  const computedMaxRuralFamilies = isWaterHex
+    ? 0
+    : roundToTwo(
+        Math.max(
+          0,
+          baseCapPer6Mi *
+            areaScaleFactor *
+            (1 + littoralBonusHexUnits) *
+            riverMultiplier -
+            minerFamiliesDeducted,
+        ),
+      );
+
+  const rawOverride = hexRecord.demographics?.maxRuralFamiliesOverride;
+  const isOverridden =
+    rawOverride !== null && rawOverride !== undefined && Number.isFinite(rawOverride);
+  const effectiveMaxRuralFamilies = isOverridden
+    ? roundToTwo(Math.max(0, rawOverride))
+    : computedMaxRuralFamilies;
+
+  const parts: string[] = [];
+  if (isWaterHex) {
+    parts.push('Water hex -> 0 computed cap');
+  } else {
+    parts.push(`${formatCompactNumber(baseCapPer6Mi)} (${classification})`);
+    if (resolution !== 6) {
+      parts.push(`× 1/${Math.round(1 / areaScaleFactor)} (${resolution}-mi)`);
+    }
+    if (littoralBonusHexUnits > 0) {
+      parts.push(`× ${1 + littoralBonusHexUnits} (+${littoralBonusHexUnits} littoral)`);
+    }
+    if (hasRiver && Math.abs(riverMultiplier - 1) > EPS) {
+      parts.push(`× ${formatCompactNumber(riverMultiplier)} (river)`);
+    }
+    if (minerFamiliesDeducted > 0) {
+      parts.push(`− ${formatCompactNumber(minerFamiliesDeducted)} miners`);
+    }
+    parts.push(`= ${formatCompactNumber(computedMaxRuralFamilies)}`);
+  }
+  if (isOverridden) {
+    parts.push(`[GM override: ${formatCompactNumber(effectiveMaxRuralFamilies)}]`);
+  }
+
+  return {
+    classification,
+    classificationSource,
+    baseCapPer6Mi,
+    areaScaleFactor,
+    isWaterHex,
+    adjacentWaterHexCount,
+    littoralBonusHexUnits,
+    hasRiver,
+    riverMultiplier,
+    minerFamiliesDeducted,
+    computedMaxRuralFamilies,
+    effectiveMaxRuralFamilies,
+    isOverridden,
+    formulaSummary: parts.join(' '),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 6. Internal Spatial Partition & Exact Inclusion-Exclusion Helpers
+// ---------------------------------------------------------------------------
+
+interface PolyEntry {
+  polygon: Point[];
+  box: BoundingBox;
+  areaPx2: number;
+}
+
+interface DemographicAtom extends PolyEntry {
+  resolution: HexResolutionMiles;
+  cellKey: string;
+  ruralFamilies: number;
+  churchFamilies: number;
+  secularFamilies: number;
+  secularSerfdom: SerfdomCounts;
+  churchSerfdom: SerfdomCounts;
+  pooledSerfdom: SerfdomCounts;
+  raceComposition: RaceComposition;
+}
+
+interface CapacityAtom extends PolyEntry {
+  resolution: HexResolutionMiles;
+  cellKey: string;
+  carryingCapacity: number;
+}
+
+interface TerritoryPolyEntry extends PolyEntry {
+  piece: DomainTerritoryPiece;
+}
+
+function makePolyEntry(polygon: Point[]): PolyEntry | null {
+  if (polygon.length < 3) return null;
+  const areaPx2 = polygonArea(polygon);
+  if (areaPx2 <= AREA_EPS) return null;
+  return {
+    polygon,
+    box: polygonBoundingBox(polygon),
+    areaPx2,
+  };
+}
+
+/**
+ * Computes Area(subject \ (U(carve3) ∪ U(carve1))) where polygons inside `carve3`
+ * are mutually disjoint and polygons inside `carve1` are mutually disjoint.
+ * Exact 2-level inclusion-exclusion on convex polygons guarantees zero double-subtraction.
+ */
+function computeUncarvedAreaPx2(
+  subject: PolyEntry,
+  carve3: readonly PolyEntry[],
+  carve1: readonly PolyEntry[],
+): number {
+  let carvedPx2 = 0;
+  const overlapping3: PolyEntry[] = [];
+
+  for (const p3 of carve3) {
+    if (!boxesOverlap(subject.box, p3.box)) continue;
+    const area3 = polygonIntersectionArea(subject.polygon, p3.polygon);
+    if (area3 > AREA_EPS) {
+      carvedPx2 += area3;
+      overlapping3.push(p3);
+    }
+  }
+
+  for (const p1 of carve1) {
+    if (!boxesOverlap(subject.box, p1.box)) continue;
+    const sAnd1 = clipConvexPolygon(subject.polygon, p1.polygon);
+    const area1 = polygonArea(sAnd1);
+    if (area1 <= AREA_EPS) continue;
+
+    let alreadyCoveredBy3 = 0;
+    if (overlapping3.length > 0) {
+      const box1 = polygonBoundingBox(sAnd1);
+      for (const p3 of overlapping3) {
+        if (!boxesOverlap(box1, p3.box)) continue;
+        alreadyCoveredBy3 += polygonIntersectionArea(sAnd1, p3.polygon);
+      }
+    }
+    carvedPx2 += Math.max(0, area1 - alreadyCoveredBy3);
+  }
+
+  return Math.max(0, subject.areaPx2 - carvedPx2);
+}
+
+/**
+ * Builds mutually disjoint convex carving polygons at a single resolution from
+ * optional full-hex override cells (which cover 100% of their hex) plus optional
+ * territory pieces at that resolution.
+ */
+function buildDisjointCarvingAtResolution(
+  resolution: HexResolutionMiles,
+  fullCellKeys: ReadonlySet<string>,
+  territoryPieces: readonly TerritoryPolyEntry[],
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+): PolyEntry[] {
+  const result: PolyEntry[] = [];
+  const cfg = gridConfigForResolution(baseConfig, resolution);
+
+  for (const key of fullCellKeys) {
+    const coord = parseHexKey(key);
+    if (!coord) continue;
+    const entry = makePolyEntry(getHexVertices(coord, cfg, calibration));
+    if (entry) result.push(entry);
+  }
+
+  for (const tEntry of territoryPieces) {
+    const key = hexKey({ q: tEntry.piece.q, r: tEntry.piece.r });
+    // If this cell is already covered 100% by a full cell entry, skip to keep set disjoint
+    if (fullCellKeys.has(key)) continue;
+    result.push(tEntry);
+  }
+
+  return result;
+}
+
+/**
+ * Builds demographic atoms across 6-mi, 3-mi, and 1-mi layers from all hex records
+ * that have explicit `demographics != null`.
+ */
+function buildDemographicAtoms(
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+  roundingMode: RoundingMode,
+): {
+  byRes: Record<HexResolutionMiles, DemographicAtom[]>;
+  cellKeysByRes: Record<HexResolutionMiles, Set<string>>;
+} {
+  const byRes: Record<HexResolutionMiles, DemographicAtom[]> = { 6: [], 3: [], 1: [] };
+  const cellKeysByRes: Record<HexResolutionMiles, Set<string>> = {
+    6: new Set(),
+    3: new Set(),
+    1: new Set(),
+  };
+
+  for (const res of [6, 3, 1] as const) {
+    const layer = getLayerForResolution(hexLayers, res);
+    const cfg = gridConfigForResolution(baseConfig, res);
+
+    for (const [key, rec] of Object.entries(layer)) {
+      if (!rec || rec.demographics == null) continue;
+      const coord = parseHexKey(key);
+      if (!coord) continue;
+
+      const fullVerts = getHexVertices(coord, cfg, calibration);
+      const demo = rec.demographics;
+      cellKeysByRes[res].add(key);
+
+      if (demo.halfOverrides) {
+        const center = hexToImagePoint(coord, cfg, calibration);
+        const { axis, negative, positive } = demo.halfOverrides;
+        const sides: Array<{ side: HexHalfSide; profile: RuralDemographicProfile }> = [
+          { side: 'negative', profile: negative },
+          { side: 'positive', profile: positive },
+        ];
+        for (const item of sides) {
+          const halfPoly = getHexPartPolygon(fullVerts, center, {
+            kind: 'half',
+            axis,
+            side: item.side,
+          });
+          const entry = makePolyEntry(halfPoly);
+          if (!entry) continue;
+          const split = resolveChurchSplit(item.profile, roundingMode);
+          byRes[res].push({
+            ...entry,
+            resolution: res,
+            cellKey: key,
+            ruralFamilies: split.ruralFamilies,
+            churchFamilies: split.churchFamilies,
+            secularFamilies: split.secularFamilies,
+            secularSerfdom: split.secularSerfdom,
+            churchSerfdom: split.churchSerfdom,
+            pooledSerfdom: split.pooledSerfdom,
+            raceComposition: normalizeRaceComposition(item.profile.raceComposition),
+          });
+        }
+      } else {
+        const entry = makePolyEntry(fullVerts);
+        if (!entry) continue;
+        const split = resolveChurchSplit(demo.whole, roundingMode);
+        byRes[res].push({
+          ...entry,
+          resolution: res,
+          cellKey: key,
+          ruralFamilies: split.ruralFamilies,
+          churchFamilies: split.churchFamilies,
+          secularFamilies: split.secularFamilies,
+          secularSerfdom: split.secularSerfdom,
+          churchSerfdom: split.churchSerfdom,
+          pooledSerfdom: split.pooledSerfdom,
+          raceComposition: normalizeRaceComposition(demo.whole.raceComposition),
+        });
+      }
+    }
+  }
+
+  return { byRes, cellKeysByRes };
+}
+
+/**
+ * Resolves the effective HexRecord for carrying-capacity evaluation of a cell
+ * `(resolution, coord)`, properly scaling inherited parent `minerFamilies` and
+ * `maxRuralFamiliesOverride` when no direct HexRecord exists at `resolution`.
+ */
+function resolveHexRecordForCap(
+  coord: AxialCoord,
+  resolution: HexResolutionMiles,
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+): HexRecord {
+  const key = hexKey(coord);
+  const direct = getLayerForResolution(hexLayers, resolution)[key];
+  if (direct) return direct;
+
+  if (resolution === 6) {
+    return createDefaultHexRecord(coord);
+  }
+
+  const activeCfg = gridConfigForResolution(baseConfig, resolution);
+  const center = hexToImagePoint(coord, activeCfg, calibration);
+
+  let parentRec: HexRecord | null = null;
+  let parentRes: HexResolutionMiles = 6;
+
+  if (resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0) {
+    const cfg3 = gridConfigForResolution(baseConfig, 3);
+    const p3 = imagePointToHex(center, cfg3, calibration);
+    const rec3 = hexLayers.hexes3mi[hexKey(p3)];
+    if (rec3) {
+      parentRec = rec3;
+      parentRes = 3;
+    }
+  }
+
+  if (!parentRec && Object.keys(hexLayers.hexes6mi).length > 0) {
+    const cfg6 = gridConfigForResolution(baseConfig, 6);
+    const p6 = imagePointToHex(center, cfg6, calibration);
+    const rec6 = hexLayers.hexes6mi[hexKey(p6)];
+    if (rec6) {
+      parentRec = rec6;
+      parentRes = 6;
+    }
+  }
+
+  if (!parentRec) {
+    return createDefaultHexRecord(coord);
+  }
+
+  const scale = (resolution / parentRes) ** 2;
+  const parentDemo = parentRec.demographics;
+
+  return {
+    ...parentRec,
+    id: key,
+    q: normalizeZero(coord.q),
+    r: normalizeZero(coord.r),
+    demographics: parentDemo
+      ? {
+          ...parentDemo,
+          minerFamilies:
+            parentDemo.minerFamilies != null ? parentDemo.minerFamilies * scale : 0,
+          maxRuralFamiliesOverride:
+            parentDemo.maxRuralFamiliesOverride != null
+              ? parentDemo.maxRuralFamiliesOverride * scale
+              : null,
+        }
+      : null,
+  };
+}
+
+/**
+ * Builds carrying-capacity atoms across 6-mi, 3-mi, and 1-mi for all cells that
+ * either have explicit rural demographics or direct territory pieces.
+ * Handles split half-hexes owned by domains of differing classifications by emitting
+ * two half-atoms whose capacities sum cleanly to the whole-hex cap.
+ */
+function buildCapacityAtoms(
+  hexLayers: MultiscaleHexLayers,
+  domains: readonly DomainRecord[],
+  territories: readonly DomainTerritoryPiece[],
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+  rules: DemographicRulesConfig,
+): {
+  byRes: Record<HexResolutionMiles, CapacityAtom[]>;
+  cellKeysByRes: Record<HexResolutionMiles, Set<string>>;
+} {
+  const byRes: Record<HexResolutionMiles, CapacityAtom[]> = { 6: [], 3: [], 1: [] };
+  const cellKeysByRes: Record<HexResolutionMiles, Set<string>> = {
+    6: new Set(),
+    3: new Set(),
+    1: new Set(),
+  };
+
+  const domainById = new Map(domains.map((d) => [d.id, d]));
+  const piecesByResAndCell: Record<HexResolutionMiles, Map<string, DomainTerritoryPiece[]>> = {
+    6: new Map(),
+    3: new Map(),
+    1: new Map(),
+  };
+
+  for (const piece of territories) {
+    const key = hexKey({ q: piece.q, r: piece.r });
+    cellKeysByRes[piece.resolution].add(key);
+    const map = piecesByResAndCell[piece.resolution];
+    const list = map.get(key);
+    if (list) list.push(piece);
+    else map.set(key, [piece]);
+  }
+
+  for (const res of [6, 3, 1] as const) {
+    const layer = getLayerForResolution(hexLayers, res);
+    for (const [key, rec] of Object.entries(layer)) {
+      if (rec && rec.demographics != null) {
+        cellKeysByRes[res].add(key);
+      }
+    }
+  }
+
+  for (const res of [6, 3, 1] as const) {
+    const cfg = gridConfigForResolution(baseConfig, res);
+    const cellPieceMap = piecesByResAndCell[res];
+
+    for (const key of cellKeysByRes[res]) {
+      const coord = parseHexKey(key);
+      if (!coord) continue;
+
+      const hexRecord = resolveHexRecordForCap(coord, res, hexLayers, baseConfig, calibration);
+      const fullVerts = getHexVertices(coord, cfg, calibration);
+      const directPieces = (cellPieceMap.get(key) ?? []).filter((p) =>
+        domainById.has(p.domainId),
+      );
+
+      // If two half-owners have different classifications and no hex-level classification/cap override,
+      // give each half its own owning domain's classification cap / 2 (whose sum === whole hex cap).
+      const hasDistinctHalfClassifications =
+        directPieces.length === 2 &&
+        directPieces[0].part.kind === 'half' &&
+        directPieces[1].part.kind === 'half' &&
+        directPieces[0].part.axis === directPieces[1].part.axis &&
+        hexRecord.demographics?.classificationOverride == null &&
+        hexRecord.demographics?.maxRuralFamiliesOverride == null &&
+        domainById.get(directPieces[0].domainId)!.classification !==
+          domainById.get(directPieces[1].domainId)!.classification;
+
+      if (hasDistinctHalfClassifications) {
+        const center = hexToImagePoint(coord, cfg, calibration);
+        for (const piece of directPieces) {
+          const halfPoly = getHexPartPolygon(fullVerts, center, piece.part);
+          const entry = makePolyEntry(halfPoly);
+          if (!entry) continue;
+          const cap = computeHexCarryingCapacity({
+            coord,
+            resolution: res,
+            hexRecord,
+            hexLayers,
+            domains,
+            territories: [piece],
+            baseConfig,
+            calibration,
+            rules,
+          });
+          byRes[res].push({
+            ...entry,
+            resolution: res,
+            cellKey: key,
+            carryingCapacity: cap.effectiveMaxRuralFamilies / 2,
+          });
+        }
+      } else {
+        const entry = makePolyEntry(fullVerts);
+        if (!entry) continue;
+        const cap = computeHexCarryingCapacity({
+          coord,
+          resolution: res,
+          hexRecord,
+          hexLayers,
+          domains,
+          territories,
+          baseConfig,
+          calibration,
+          rules,
+        });
+        byRes[res].push({
+          ...entry,
+          resolution: res,
+          cellKey: key,
+          carryingCapacity: cap.effectiveMaxRuralFamilies,
+        });
+      }
+    }
+  }
+
+  return { byRes, cellKeysByRes };
+}
+
+/**
+ * Evaluates exact area-weighted rural demographics from coarser layers (`res > targetResolution`)
+ * clipped to an arbitrary convex query polygon `queryPoly`.
+ */
+function sampleCoarserDemographicsInPolygon(
+  queryPoly: PolyEntry,
+  targetResolution: HexResolutionMiles,
+  demoAtoms: {
+    byRes: Record<HexResolutionMiles, DemographicAtom[]>;
+    cellKeysByRes: Record<HexResolutionMiles, Set<string>>;
+  },
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+): {
+  ruralFamilies: number;
+  churchFamilies: number;
+  secularFamilies: number;
+  secularSerfdom: SerfdomCounts;
+  churchSerfdom: SerfdomCounts;
+  pooledSerfdom: SerfdomCounts;
+  raceComposition: RaceComposition;
+} {
+  let ruralFamilies = 0;
+  let churchFamilies = 0;
+  let secularFamilies = 0;
+  let secularSerfdom = createZeroSerfdomCounts();
+  let churchSerfdom = createZeroSerfdomCounts();
+  let pooledSerfdom = createZeroSerfdomCounts();
+  const raceEntries: Array<{ weight: number; composition: RaceComposition }> = [];
+  const fallbackRaceEntries: Array<{ weight: number; composition: RaceComposition }> = [];
+
+  const coarserResolutions: HexResolutionMiles[] =
+    targetResolution === 1 ? [3, 6] : targetResolution === 3 ? [6] : [];
+
+  const carve3For6 =
+    targetResolution === 1
+      ? buildDisjointCarvingAtResolution(3, demoAtoms.cellKeysByRes[3], [], baseConfig, calibration)
+      : [];
+
+  for (const res of coarserResolutions) {
+    const carve3 = res === 6 ? carve3For6 : [];
+    for (const atom of demoAtoms.byRes[res]) {
+      if (!boxesOverlap(queryPoly.box, atom.box)) continue;
+      const clipped = clipConvexPolygon(queryPoly.polygon, atom.polygon);
+      const interEntry = makePolyEntry(clipped);
+      if (!interEntry) continue;
+
+      const effAreaPx2 =
+        carve3.length > 0 ? computeUncarvedAreaPx2(interEntry, carve3, []) : interEntry.areaPx2;
+      if (effAreaPx2 <= AREA_EPS) continue;
+
+      const fraction = effAreaPx2 / atom.areaPx2;
+      const contribRural = atom.ruralFamilies * fraction;
+      ruralFamilies += contribRural;
+      churchFamilies += atom.churchFamilies * fraction;
+      secularFamilies += atom.secularFamilies * fraction;
+      secularSerfdom = addSerfdomCounts(
+        secularSerfdom,
+        scaleSerfdomCounts(atom.secularSerfdom, fraction),
+      );
+      churchSerfdom = addSerfdomCounts(
+        churchSerfdom,
+        scaleSerfdomCounts(atom.churchSerfdom, fraction),
+      );
+      pooledSerfdom = addSerfdomCounts(
+        pooledSerfdom,
+        scaleSerfdomCounts(atom.pooledSerfdom, fraction),
+      );
+
+      if (contribRural > EPS) {
+        raceEntries.push({ weight: contribRural, composition: atom.raceComposition });
+      }
+      fallbackRaceEntries.push({ weight: effAreaPx2, composition: atom.raceComposition });
+    }
+  }
+
+  const raceComposition =
+    raceEntries.length > 0
+      ? mergeWeightedRaceCompositions(raceEntries)
+      : mergeWeightedRaceCompositions(fallbackRaceEntries);
+
+  return {
+    ruralFamilies: normalizeZero(ruralFamilies),
+    churchFamilies: normalizeZero(churchFamilies),
+    secularFamilies: normalizeZero(secularFamilies),
+    secularSerfdom,
+    churchSerfdom,
+    pooledSerfdom,
+    raceComposition,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Hex Inspection, Domain Aggregation, Regional Summary & Fast Overlay
+// ---------------------------------------------------------------------------
+
+/**
+ * Inspects complete rural demographics, carrying capacity, church split, freedom
+ * morale, racial mix, per-half breakdown, and warnings for a single hex at
+ * 6-mi, 3-mi, or 1-mi resolution.
+ */
+export function inspectHexDemographics(params: {
+  coord: AxialCoord;
+  resolution: HexResolutionMiles;
+  hexLayers: MultiscaleHexLayers;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  rules: DemographicRulesConfig;
+}): HexDemographicsInspection {
+  const {
+    coord,
+    resolution,
+    hexLayers,
+    domains,
+    territories,
+    baseConfig,
+    calibration,
+    rules,
+  } = params;
+
+  const q = normalizeZero(coord.q);
+  const r = normalizeZero(coord.r);
+  const personsPerFamily =
+    Number.isFinite(rules.personsPerFamily) && rules.personsPerFamily > 0
+      ? rules.personsPerFamily
+      : 5;
+  const roundingMode = rules.churchRoundingMode;
+
+  const resolved = resolveHexAtResolution({ q, r }, resolution, hexLayers, baseConfig, calibration);
+  const capHexRecord =
+    resolved.provenance === 'direct'
+      ? resolved.record
+      : resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
+
+  const cap = computeHexCarryingCapacity({
+    coord: { q, r },
+    resolution,
+    hexRecord: capHexRecord,
+    hexLayers,
+    domains,
+    territories,
+    baseConfig,
+    calibration,
+    rules,
+  });
+
+  // Case 1: Direct demographic record at this resolution (or 6-mi base hex)
+  if (
+    (resolved.provenance === 'direct' && resolved.record.demographics != null) ||
+    resolution === 6
+  ) {
+    const demo =
+      (resolved.provenance === 'direct' ? resolved.record.demographics : null) ??
+      createDefaultHexDemographics(0);
+
+    if (demo.halfOverrides) {
+      const { axis, negative, positive } = demo.halfOverrides;
+      const domainById = new Map(domains.map((d) => [d.id, d]));
+
+      const directPieces = territories.filter(
+        (p) => p.resolution === resolution && p.q === q && p.r === r,
+      );
+      const findHalfDomainId = (side: HexHalfSide): string | null => {
+        const exactHalf = directPieces.find(
+          (p) => p.part.kind === 'half' && p.part.axis === axis && p.part.side === side,
+        );
+        if (exactHalf) return exactHalf.domainId;
+        const fullPiece = directPieces.find((p) => p.part.kind === 'full');
+        if (fullPiece) return fullPiece.domainId;
+        if (resolution < 6 && territories.length > 0) {
+          const cfg = gridConfigForResolution(baseConfig, resolution);
+          const fullVerts = getHexVertices({ q, r }, cfg, calibration);
+          const center = hexToImagePoint({ q, r }, cfg, calibration);
+          const halfPoly = getHexPartPolygon(fullVerts, center, { kind: 'half', axis, side });
+          if (halfPoly.length >= 3) {
+            let cx = 0;
+            let cy = 0;
+            for (const pt of halfPoly) {
+              cx += pt.x;
+              cy += pt.y;
+            }
+            const hit = findDirectDomainAtPoint(
+              { x: cx / halfPoly.length, y: cy / halfPoly.length },
+              territories.filter((p) => p.resolution > resolution),
+              baseConfig,
+              calibration,
+            );
+            if (hit) return hit.domainId;
+          }
+        }
+        return null;
+      };
+
+      const negDomainId = findHalfDomainId('negative');
+      const posDomainId = findHalfDomainId('positive');
+
+      const computeHalfMaxForSide = (domainId: string | null): number => {
+        if (
+          demo.classificationOverride != null ||
+          demo.maxRuralFamiliesOverride != null ||
+          cap.isWaterHex
+        ) {
+          return cap.effectiveMaxRuralFamilies / 2;
+        }
+        const dom = domainId ? domainById.get(domainId) : undefined;
+        const sideClass: DomainClassification = dom
+          ? dom.classification
+          : capHexRecord.civilized
+            ? 'civilized'
+            : 'outlands';
+        const sideBaseCap = safeNonNeg(rules.growthLimitsPer6Mi[sideClass]);
+        const littoralFactor = 1 + cap.littoralBonusHexUnits;
+        const halfGross =
+          sideBaseCap * cap.areaScaleFactor * littoralFactor * cap.riverMultiplier * 0.5;
+        return Math.max(0, roundToTwo(halfGross - cap.minerFamiliesDeducted * 0.5));
+      };
+
+      const buildHalfInspection = (
+        side: HexHalfSide,
+        domainId: string | null,
+        profile: RuralDemographicProfile,
+      ): HalfHexDemographicInspection => {
+        const halfMaxRuralFamilies = computeHalfMaxForSide(domainId);
+        const split = resolveChurchSplit(profile, roundingMode);
+        const morale = computeFreedomMorale(split.pooledSerfdom);
+        const capUtilizationPct =
+          halfMaxRuralFamilies > 0 ? (split.ruralFamilies / halfMaxRuralFamilies) * 100 : null;
+        const exceedsHalfCap = split.ruralFamilies > halfMaxRuralFamilies + EPS;
+        return {
+          side,
+          domainId,
+          profile,
+          halfMaxRuralFamilies,
+          capUtilizationPct,
+          exceedsHalfCap,
+          churchSplit: split,
+          freedomMorale: morale,
+          estimatedPersons: Math.round(split.ruralFamilies * personsPerFamily),
+        };
+      };
+
+      const negInspect = buildHalfInspection('negative', negDomainId, negative);
+      const posInspect = buildHalfInspection('positive', posDomainId, positive);
+
+      const totalRuralFamilies =
+        negInspect.churchSplit.ruralFamilies + posInspect.churchSplit.ruralFamilies;
+      const totalChurchFamilies =
+        negInspect.churchSplit.churchFamilies + posInspect.churchSplit.churchFamilies;
+      const totalSecularFamilies =
+        negInspect.churchSplit.secularFamilies + posInspect.churchSplit.secularFamilies;
+      const secularSerfdom = addSerfdomCounts(
+        negInspect.churchSplit.secularSerfdom,
+        posInspect.churchSplit.secularSerfdom,
+      );
+      const churchSerfdom = addSerfdomCounts(
+        negInspect.churchSplit.churchSerfdom,
+        posInspect.churchSplit.churchSerfdom,
+      );
+      const pooledSerfdom = addSerfdomCounts(secularSerfdom, churchSerfdom);
+
+      const pooledChurchSplit: ChurchSplitResult = {
+        ruralFamilies: totalRuralFamilies,
+        churchFamilies: totalChurchFamilies,
+        secularFamilies: totalSecularFamilies,
+        effectiveChurchSharePct:
+          totalRuralFamilies > 0 ? (totalChurchFamilies / totalRuralFamilies) * 100 : 0,
+        secularSerfdom,
+        churchSerfdom,
+        pooledSerfdom,
+        secularRevenueView: {
+          secularLordSerfdom: secularSerfdom,
+          churchAsSecularFreeholders: totalChurchFamilies,
+          effectiveSecularTaxSerfdom: {
+            ...secularSerfdom,
+            freeholder: secularSerfdom.freeholder + totalChurchFamilies,
+          },
+        },
+      };
+
+      const freedomMorale = computeFreedomMorale(pooledSerfdom);
+      const raceComposition =
+        totalRuralFamilies > 0
+          ? mergeWeightedRaceCompositions([
+              {
+                weight: negInspect.churchSplit.ruralFamilies,
+                composition: negative.raceComposition,
+              },
+              {
+                weight: posInspect.churchSplit.ruralFamilies,
+                composition: positive.raceComposition,
+              },
+            ])
+          : mergeWeightedRaceCompositions([
+              { weight: 1, composition: negative.raceComposition },
+              { weight: 1, composition: positive.raceComposition },
+            ]);
+
+      const combinedExceedsHexCap = totalRuralFamilies > cap.effectiveMaxRuralFamilies + EPS;
+      const warnings: string[] = [];
+      if (negInspect.exceedsHalfCap) {
+        const label = formatHexPartLabel({ kind: 'half', axis, side: 'negative' });
+        warnings.push(
+          `${label} exceeds half-hex cap (${formatCompactNumber(negInspect.churchSplit.ruralFamilies)} / ${formatCompactNumber(negInspect.halfMaxRuralFamilies)} fam)`,
+        );
+      }
+      if (posInspect.exceedsHalfCap) {
+        const label = formatHexPartLabel({ kind: 'half', axis, side: 'positive' });
+        warnings.push(
+          `${label} exceeds half-hex cap (${formatCompactNumber(posInspect.churchSplit.ruralFamilies)} / ${formatCompactNumber(posInspect.halfMaxRuralFamilies)} fam)`,
+        );
+      }
+      if (combinedExceedsHexCap) {
+        warnings.push(
+          `Combined rural families (${formatCompactNumber(totalRuralFamilies)}) exceed hex cap (${formatCompactNumber(cap.effectiveMaxRuralFamilies)} fam)`,
+        );
+      }
+
+      return {
+        resolution,
+        cap,
+        isHalfCustomized: true,
+        totalRuralFamilies,
+        estimatedRuralPersons: Math.round(totalRuralFamilies * personsPerFamily),
+        capUtilizationPct:
+          cap.effectiveMaxRuralFamilies > 0
+            ? (totalRuralFamilies / cap.effectiveMaxRuralFamilies) * 100
+            : null,
+        exceedsHexCap: combinedExceedsHexCap,
+        churchSplit: pooledChurchSplit,
+        freedomMorale,
+        raceComposition,
+        halves: {
+          axis,
+          negative: negInspect,
+          positive: posInspect,
+          combinedExceedsHexCap,
+        },
+        warnings,
+      };
+    }
+
+    // Whole-hex direct record
+    const churchSplit = resolveChurchSplit(demo.whole, roundingMode);
+    const totalRuralFamilies = churchSplit.ruralFamilies;
+    const freedomMorale = computeFreedomMorale(churchSplit.pooledSerfdom);
+    const raceComposition = normalizeRaceComposition(demo.whole.raceComposition);
+    const exceedsHexCap = totalRuralFamilies > cap.effectiveMaxRuralFamilies + EPS;
+    const warnings: string[] = [];
+    if (exceedsHexCap) {
+      warnings.push(
+        `Rural families (${formatCompactNumber(totalRuralFamilies)}) exceed hex cap (${formatCompactNumber(cap.effectiveMaxRuralFamilies)} fam)`,
+      );
+    }
+
+    return {
+      resolution,
+      cap,
+      isHalfCustomized: false,
+      totalRuralFamilies,
+      estimatedRuralPersons: Math.round(totalRuralFamilies * personsPerFamily),
+      capUtilizationPct:
+        cap.effectiveMaxRuralFamilies > 0
+          ? (totalRuralFamilies / cap.effectiveMaxRuralFamilies) * 100
+          : null,
+      exceedsHexCap,
+      churchSplit,
+      freedomMorale,
+      raceComposition,
+      halves: null,
+      warnings,
+    };
+  }
+
+  // Case 2: Inherited demographics from coarser layer(s) — exact area-weighted derivation
+  if (resolution < 6) {
+    const cfg = gridConfigForResolution(baseConfig, resolution);
+    const hexPoly = makePolyEntry(getHexVertices({ q, r }, cfg, calibration));
+    if (hexPoly) {
+      const demoAtoms = buildDemographicAtoms(hexLayers, baseConfig, calibration, roundingMode);
+      const sampled = sampleCoarserDemographicsInPolygon(
+        hexPoly,
+        resolution,
+        demoAtoms,
+        baseConfig,
+        calibration,
+      );
+
+      const churchSplit: ChurchSplitResult = {
+        ruralFamilies: sampled.ruralFamilies,
+        churchFamilies: sampled.churchFamilies,
+        secularFamilies: sampled.secularFamilies,
+        effectiveChurchSharePct:
+          sampled.ruralFamilies > EPS ? (sampled.churchFamilies / sampled.ruralFamilies) * 100 : 0,
+        secularSerfdom: sampled.secularSerfdom,
+        churchSerfdom: sampled.churchSerfdom,
+        pooledSerfdom: sampled.pooledSerfdom,
+        secularRevenueView: {
+          secularLordSerfdom: sampled.secularSerfdom,
+          churchAsSecularFreeholders: sampled.churchFamilies,
+          effectiveSecularTaxSerfdom: {
+            ...sampled.secularSerfdom,
+            freeholder: sampled.secularSerfdom.freeholder + sampled.churchFamilies,
+          },
+        },
+      };
+
+      const freedomMorale = computeFreedomMorale(sampled.pooledSerfdom);
+      const exceedsHexCap = sampled.ruralFamilies > cap.effectiveMaxRuralFamilies + EPS;
+      const warnings: string[] = [];
+      if (exceedsHexCap) {
+        warnings.push(
+          `Inherited rural families (${formatCompactNumber(sampled.ruralFamilies)}) exceed hex cap (${formatCompactNumber(cap.effectiveMaxRuralFamilies)} fam)`,
+        );
+      }
+
+      return {
+        resolution,
+        cap,
+        isHalfCustomized: false,
+        totalRuralFamilies: sampled.ruralFamilies,
+        estimatedRuralPersons: Math.round(sampled.ruralFamilies * personsPerFamily),
+        capUtilizationPct:
+          cap.effectiveMaxRuralFamilies > 0
+            ? (sampled.ruralFamilies / cap.effectiveMaxRuralFamilies) * 100
+            : null,
+        exceedsHexCap,
+        churchSplit,
+        freedomMorale,
+        raceComposition: sampled.raceComposition,
+        halves: null,
+        warnings,
+      };
+    }
+  }
+
+  // Case 3: Empty unedited hex
+  const zeroSplit = resolveChurchSplit(createDefaultHexDemographics(0).whole, roundingMode);
+  return {
+    resolution,
+    cap,
+    isHalfCustomized: false,
+    totalRuralFamilies: 0,
+    estimatedRuralPersons: 0,
+    capUtilizationPct: cap.effectiveMaxRuralFamilies > 0 ? 0 : null,
+    exceedsHexCap: false,
+    churchSplit: zeroSplit,
+    freedomMorale: computeFreedomMorale(zeroSplit.pooledSerfdom),
+    raceComposition: createDefaultRaceComposition(),
+    halves: null,
+    warnings: [],
+  };
+}
+
+/**
+ * Computes exact, non-overlapping demographic summaries for every domain across
+ * 6-mi, 3-mi, and 1-mi territory pieces, half-hex splits (50/50 or customized),
+ * finer territory enclaves, finer rural demographic overrides, and direct settlements.
+ */
+export function computeDomainDemographics(
+  domains: readonly DomainRecord[],
+  territories: readonly DomainTerritoryPiece[],
+  settlements: readonly SettlementRecord[],
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+  rules: DemographicRulesConfig,
+): Map<string, DomainDemographicSummary> {
+  const result = new Map<string, DomainDemographicSummary>();
+  if (domains.length === 0) return result;
+
+  const personsPerFamily =
+    Number.isFinite(rules.personsPerFamily) && rules.personsPerFamily > 0
+      ? rules.personsPerFamily
+      : 5;
+  const roundingMode = rules.churchRoundingMode;
+  const validDomainIds = new Set(domains.map((d) => d.id));
+
+  interface DomainAccumulator {
+    ruralFamilies: number;
+    urbanFamilies: number;
+    ruralCarryingCapacity: number;
+    churchFamilies: number;
+    secularFamilies: number;
+    pooledSerfdom: SerfdomCounts;
+    secularSerfdom: SerfdomCounts;
+    churchSerfdom: SerfdomCounts;
+    ruralRaceEntries: Array<{ weight: number; composition: RaceComposition }>;
+    urbanRaceEntries: Array<{ weight: number; composition: RaceComposition | null | undefined }>;
+    warnings: string[];
+  }
+
+  const accByDomain = new Map<string, DomainAccumulator>();
+  for (const dom of domains) {
+    accByDomain.set(dom.id, {
+      ruralFamilies: 0,
+      urbanFamilies: 0,
+      ruralCarryingCapacity: 0,
+      churchFamilies: 0,
+      secularFamilies: 0,
+      pooledSerfdom: createZeroSerfdomCounts(),
+      secularSerfdom: createZeroSerfdomCounts(),
+      churchSerfdom: createZeroSerfdomCounts(),
+      ruralRaceEntries: [],
+      urbanRaceEntries: [],
+      warnings: [],
+    });
+  }
+
+  // Prepare territory polygon entries by resolution
+  const territoryByRes: Record<HexResolutionMiles, TerritoryPolyEntry[]> = {
+    6: [],
+    3: [],
+    1: [],
+  };
+  for (const piece of territories) {
+    if (!validDomainIds.has(piece.domainId)) continue;
+    const entry = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
+    if (!entry) continue;
+    territoryByRes[piece.resolution].push({ ...entry, piece });
+  }
+
+  // Build demographic & carrying-capacity atoms across all resolutions
+  const demoAtoms = buildDemographicAtoms(hexLayers, baseConfig, calibration, roundingMode);
+  const capAtoms = buildCapacityAtoms(
+    hexLayers,
+    domains,
+    territories,
+    baseConfig,
+    calibration,
+    rules,
+  );
+
+  // Precompute mutually disjoint carving polygon sets for all (R_t, R_d) combinations
+  const emptySet = new Set<string>();
+  const demoCarve3Both = buildDisjointCarvingAtResolution(
+    3,
+    demoAtoms.cellKeysByRes[3],
+    territoryByRes[3],
+    baseConfig,
+    calibration,
+  );
+  const demoCarve3OnlyT = buildDisjointCarvingAtResolution(
+    3,
+    emptySet,
+    territoryByRes[3],
+    baseConfig,
+    calibration,
+  );
+  const demoCarve3OnlyD = buildDisjointCarvingAtResolution(
+    3,
+    demoAtoms.cellKeysByRes[3],
+    [],
+    baseConfig,
+    calibration,
+  );
+
+  const demoCarve1Both = buildDisjointCarvingAtResolution(
+    1,
+    demoAtoms.cellKeysByRes[1],
+    territoryByRes[1],
+    baseConfig,
+    calibration,
+  );
+  const demoCarve1OnlyT = buildDisjointCarvingAtResolution(
+    1,
+    emptySet,
+    territoryByRes[1],
+    baseConfig,
+    calibration,
+  );
+  const demoCarve1OnlyD = buildDisjointCarvingAtResolution(
+    1,
+    demoAtoms.cellKeysByRes[1],
+    [],
+    baseConfig,
+    calibration,
+  );
+
+  const pickDemoCarve = (
+    resT: HexResolutionMiles,
+    resD: HexResolutionMiles,
+  ): { carve3: readonly PolyEntry[]; carve1: readonly PolyEntry[] } => {
+    const tNeeds3 = resT === 6;
+    const dNeeds3 = resD === 6;
+    const carve3 =
+      tNeeds3 && dNeeds3
+        ? demoCarve3Both
+        : tNeeds3
+          ? demoCarve3OnlyT
+          : dNeeds3
+            ? demoCarve3OnlyD
+            : [];
+
+    const tNeeds1 = resT > 1;
+    const dNeeds1 = resD > 1;
+    const carve1 =
+      tNeeds1 && dNeeds1
+        ? demoCarve1Both
+        : tNeeds1
+          ? demoCarve1OnlyT
+          : dNeeds1
+            ? demoCarve1OnlyD
+            : [];
+
+    return { carve3, carve1 };
+  };
+
+  // 1. Exact rural population, church, serfdom, and racial mix aggregation
+  for (const resT of [6, 3, 1] as const) {
+    const tList = territoryByRes[resT];
+    if (tList.length === 0) continue;
+
+    for (const resD of [6, 3, 1] as const) {
+      const aList = demoAtoms.byRes[resD];
+      if (aList.length === 0) continue;
+      const { carve3, carve1 } = pickDemoCarve(resT, resD);
+
+      for (const tEntry of tList) {
+        const acc = accByDomain.get(tEntry.piece.domainId)!;
+        for (const atom of aList) {
+          if (!boxesOverlap(tEntry.box, atom.box)) continue;
+          const clipped = clipConvexPolygon(tEntry.polygon, atom.polygon);
+          const interEntry = makePolyEntry(clipped);
+          if (!interEntry) continue;
+
+          const effAreaPx2 =
+            carve3.length > 0 || carve1.length > 0
+              ? computeUncarvedAreaPx2(interEntry, carve3, carve1)
+              : interEntry.areaPx2;
+          if (effAreaPx2 <= AREA_EPS) continue;
+
+          const fraction = effAreaPx2 / atom.areaPx2;
+          const contribRural = atom.ruralFamilies * fraction;
+          acc.ruralFamilies += contribRural;
+          acc.churchFamilies += atom.churchFamilies * fraction;
+          acc.secularFamilies += atom.secularFamilies * fraction;
+          acc.secularSerfdom = addSerfdomCounts(
+            acc.secularSerfdom,
+            scaleSerfdomCounts(atom.secularSerfdom, fraction),
+          );
+          acc.churchSerfdom = addSerfdomCounts(
+            acc.churchSerfdom,
+            scaleSerfdomCounts(atom.churchSerfdom, fraction),
+          );
+          acc.pooledSerfdom = addSerfdomCounts(
+            acc.pooledSerfdom,
+            scaleSerfdomCounts(atom.pooledSerfdom, fraction),
+          );
+          if (contribRural > EPS) {
+            acc.ruralRaceEntries.push({
+              weight: contribRural,
+              composition: atom.raceComposition,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Exact carrying capacity aggregation (using CapacityAtoms)
+  const capCarve3Both = buildDisjointCarvingAtResolution(
+    3,
+    capAtoms.cellKeysByRes[3],
+    territoryByRes[3],
+    baseConfig,
+    calibration,
+  );
+  const capCarve3OnlyK = buildDisjointCarvingAtResolution(
+    3,
+    capAtoms.cellKeysByRes[3],
+    [],
+    baseConfig,
+    calibration,
+  );
+  const capCarve1Both = buildDisjointCarvingAtResolution(
+    1,
+    capAtoms.cellKeysByRes[1],
+    territoryByRes[1],
+    baseConfig,
+    calibration,
+  );
+  const capCarve1OnlyK = buildDisjointCarvingAtResolution(
+    1,
+    capAtoms.cellKeysByRes[1],
+    [],
+    baseConfig,
+    calibration,
+  );
+
+  const pickCapCarve = (
+    resT: HexResolutionMiles,
+    resK: HexResolutionMiles,
+  ): { carve3: readonly PolyEntry[]; carve1: readonly PolyEntry[] } => {
+    const tNeeds3 = resT === 6;
+    const kNeeds3 = resK === 6;
+    const carve3 =
+      tNeeds3 && kNeeds3
+        ? capCarve3Both
+        : tNeeds3
+          ? demoCarve3OnlyT
+          : kNeeds3
+            ? capCarve3OnlyK
+            : [];
+
+    const tNeeds1 = resT > 1;
+    const kNeeds1 = resK > 1;
+    const carve1 =
+      tNeeds1 && kNeeds1
+        ? capCarve1Both
+        : tNeeds1
+          ? demoCarve1OnlyT
+          : kNeeds1
+            ? capCarve1OnlyK
+            : [];
+
+    return { carve3, carve1 };
+  };
+
+  for (const resT of [6, 3, 1] as const) {
+    const tList = territoryByRes[resT];
+    if (tList.length === 0) continue;
+
+    for (const resK of [6, 3, 1] as const) {
+      const kList = capAtoms.byRes[resK];
+      if (kList.length === 0) continue;
+      const { carve3, carve1 } = pickCapCarve(resT, resK);
+
+      for (const tEntry of tList) {
+        const acc = accByDomain.get(tEntry.piece.domainId)!;
+        for (const kAtom of kList) {
+          if (!boxesOverlap(tEntry.box, kAtom.box)) continue;
+          const clipped = clipConvexPolygon(tEntry.polygon, kAtom.polygon);
+          const interEntry = makePolyEntry(clipped);
+          if (!interEntry) continue;
+
+          const effAreaPx2 =
+            carve3.length > 0 || carve1.length > 0
+              ? computeUncarvedAreaPx2(interEntry, carve3, carve1)
+              : interEntry.areaPx2;
+          if (effAreaPx2 <= AREA_EPS) continue;
+
+          const fraction = effAreaPx2 / kAtom.areaPx2;
+          acc.ruralCarryingCapacity += kAtom.carryingCapacity * fraction;
+        }
+      }
+    }
+  }
+
+  // 3. Direct settlements (urban families & urban racial mix kept strictly separate from rural)
+  for (const settlement of settlements) {
+    const { domainId } = getSettlementDirectDomain(
+      settlement,
+      territories,
+      validDomainIds,
+      baseConfig,
+      calibration,
+    );
+    if (!domainId) continue;
+    const acc = accByDomain.get(domainId);
+    if (!acc) continue;
+
+    const urbanFam = Number.isFinite(settlement.urbanFamilies)
+      ? Math.max(0, Math.floor(settlement.urbanFamilies))
+      : 0;
+    acc.urbanFamilies += urbanFam;
+    if (urbanFam > 0) {
+      acc.urbanRaceEntries.push({
+        weight: urbanFam,
+        composition: settlement.raceComposition,
+      });
+    }
+  }
+
+  // 4. Inspectable per-piece cap warnings (e.g., individual customized half-hexes exceeding cap)
+  const inspectedCellsPerDomain = new Map<string, Set<string>>();
+  for (const piece of territories) {
+    const acc = accByDomain.get(piece.domainId);
+    if (!acc) continue;
+    const rec = getLayerForResolution(hexLayers, piece.resolution)[
+      hexKey({ q: piece.q, r: piece.r })
+    ];
+    if (!rec?.demographics) continue;
+
+    const cellId = `${piece.resolution}:${piece.q},${piece.r}`;
+    let seen = inspectedCellsPerDomain.get(piece.domainId);
+    if (!seen) {
+      seen = new Set();
+      inspectedCellsPerDomain.set(piece.domainId, seen);
+    }
+    if (seen.has(cellId)) continue;
+    seen.add(cellId);
+
+    const inspection = inspectHexDemographics({
+      coord: { q: piece.q, r: piece.r },
+      resolution: piece.resolution,
+      hexLayers,
+      domains,
+      territories,
+      baseConfig,
+      calibration,
+      rules,
+    });
+
+    if (inspection.halves && piece.part.kind === 'half' && piece.part.axis === inspection.halves.axis) {
+      const sideInspect =
+        piece.part.side === 'negative' ? inspection.halves.negative : inspection.halves.positive;
+      if (sideInspect.exceedsHalfCap) {
+        acc.warnings.push(
+          `Hex (${piece.q},${piece.r}) ${formatHexPartLabel(piece.part)} exceeds half-hex cap (${formatCompactNumber(sideInspect.churchSplit.ruralFamilies)} / ${formatCompactNumber(sideInspect.halfMaxRuralFamilies)} fam)`,
+        );
+      }
+    } else if (inspection.exceedsHexCap) {
+      acc.warnings.push(
+        `Hex (${piece.q},${piece.r}) at ${piece.resolution}-mi exceeds cap (${formatCompactNumber(inspection.totalRuralFamilies)} / ${formatCompactNumber(inspection.cap.effectiveMaxRuralFamilies)} fam)`,
+      );
+    }
+  }
+
+  // 5. Finalize DomainDemographicSummary objects
+  for (const dom of domains) {
+    const acc = accByDomain.get(dom.id)!;
+    const ruralFamilies = acc.ruralFamilies <= EPS ? 0 : normalizeZero(acc.ruralFamilies);
+    const urbanFamilies = acc.urbanFamilies;
+    const totalFamilies = ruralFamilies + urbanFamilies;
+    const churchFamilies = acc.churchFamilies <= EPS ? 0 : normalizeZero(acc.churchFamilies);
+    const secularFamilies = acc.secularFamilies <= EPS ? 0 : normalizeZero(acc.secularFamilies);
+    const ruralCarryingCapacity =
+      acc.ruralCarryingCapacity <= EPS ? 0 : normalizeZero(acc.ruralCarryingCapacity);
+
+    const capUtilizationPct =
+      ruralCarryingCapacity > EPS ? (ruralFamilies / ruralCarryingCapacity) * 100 : null;
+    const exceedsCap = ruralFamilies > ruralCarryingCapacity + EPS;
+
+    const warnings = acc.warnings.slice();
+    if (exceedsCap) {
+      warnings.unshift(
+        `Domain rural families (${formatCompactNumber(ruralFamilies)}) exceed carrying capacity (${formatCompactNumber(ruralCarryingCapacity)} fam)`,
+      );
+    }
+
+    const ruralRaceComposition = mergeWeightedRaceCompositions(acc.ruralRaceEntries);
+    const urbanRaceComposition = mergeWeightedRaceCompositions(acc.urbanRaceEntries);
+    const totalRaceComposition = mergeWeightedRaceCompositions([
+      { weight: ruralFamilies, composition: ruralRaceComposition },
+      { weight: urbanFamilies, composition: urbanRaceComposition },
+    ]);
+
+    const secularRevenueFreeholderEquiv: SerfdomCounts = {
+      full_serf: acc.secularSerfdom.full_serf,
+      two_thirds_serf: acc.secularSerfdom.two_thirds_serf,
+      one_third_serf: acc.secularSerfdom.one_third_serf,
+      freeholder: acc.secularSerfdom.freeholder + churchFamilies,
+    };
+
+    result.set(dom.id, {
+      domainId: dom.id,
+      ruralFamilies,
+      urbanFamilies,
+      totalFamilies,
+      estimatedRuralPersons: Math.round(ruralFamilies * personsPerFamily),
+      estimatedUrbanPersons: Math.round(urbanFamilies * personsPerFamily),
+      estimatedTotalPersons: Math.round(totalFamilies * personsPerFamily),
+      ruralCarryingCapacity,
+      capUtilizationPct,
+      exceedsCap,
+      churchFamilies,
+      secularFamilies,
+      churchSharePct: ruralFamilies > EPS ? (churchFamilies / ruralFamilies) * 100 : 0,
+      pooledSerfdom: acc.pooledSerfdom,
+      secularSerfdom: acc.secularSerfdom,
+      churchSerfdom: acc.churchSerfdom,
+      secularRevenueFreeholderEquiv,
+      freedomMorale: computeFreedomMorale(acc.pooledSerfdom),
+      ruralRaceComposition,
+      urbanRaceComposition,
+      totalRaceComposition,
+      warnings,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Computes exact regional demographic totals across all rural hexes (6-mi / 3-mi / 1-mi
+ * with exact inclusion-exclusion carving of finer rural overrides) plus all urban settlements.
+ */
+export function computeRegionalDemographicsSummary(
+  domains: readonly DomainRecord[],
+  territories: readonly DomainTerritoryPiece[],
+  settlements: readonly SettlementRecord[],
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+  rules: DemographicRulesConfig,
+): RegionalDemographicsSummary {
+  const personsPerFamily =
+    Number.isFinite(rules.personsPerFamily) && rules.personsPerFamily > 0
+      ? rules.personsPerFamily
+      : 5;
+  const roundingMode = rules.churchRoundingMode;
+
+  const demoAtoms = buildDemographicAtoms(hexLayers, baseConfig, calibration, roundingMode);
+  const capAtoms = buildCapacityAtoms(
+    hexLayers,
+    domains,
+    territories,
+    baseConfig,
+    calibration,
+    rules,
+  );
+
+  const demoCarve3 = buildDisjointCarvingAtResolution(
+    3,
+    demoAtoms.cellKeysByRes[3],
+    [],
+    baseConfig,
+    calibration,
+  );
+  const demoCarve1 = buildDisjointCarvingAtResolution(
+    1,
+    demoAtoms.cellKeysByRes[1],
+    [],
+    baseConfig,
+    calibration,
+  );
+
+  let ruralFamilies = 0;
+  let churchFamilies = 0;
+  let pooledSerfdom = createZeroSerfdomCounts();
+  const raceEntries: Array<{ weight: number; composition: RaceComposition | null | undefined }> = [];
+
+  for (const res of [6, 3, 1] as const) {
+    const carve3 = res === 6 ? demoCarve3 : [];
+    const carve1 = res > 1 ? demoCarve1 : [];
+    for (const atom of demoAtoms.byRes[res]) {
+      const effAreaPx2 =
+        carve3.length > 0 || carve1.length > 0
+          ? computeUncarvedAreaPx2(atom, carve3, carve1)
+          : atom.areaPx2;
+      if (effAreaPx2 <= AREA_EPS) continue;
+
+      const fraction = effAreaPx2 / atom.areaPx2;
+      const contribRural = atom.ruralFamilies * fraction;
+      ruralFamilies += contribRural;
+      churchFamilies += atom.churchFamilies * fraction;
+      pooledSerfdom = addSerfdomCounts(
+        pooledSerfdom,
+        scaleSerfdomCounts(atom.pooledSerfdom, fraction),
+      );
+      if (contribRural > EPS) {
+        raceEntries.push({ weight: contribRural, composition: atom.raceComposition });
+      }
+    }
+  }
+
+  const capCarve3 = buildDisjointCarvingAtResolution(
+    3,
+    capAtoms.cellKeysByRes[3],
+    [],
+    baseConfig,
+    calibration,
+  );
+  const capCarve1 = buildDisjointCarvingAtResolution(
+    1,
+    capAtoms.cellKeysByRes[1],
+    [],
+    baseConfig,
+    calibration,
+  );
+
+  let ruralCarryingCapacity = 0;
+  for (const res of [6, 3, 1] as const) {
+    const carve3 = res === 6 ? capCarve3 : [];
+    const carve1 = res > 1 ? capCarve1 : [];
+    for (const kAtom of capAtoms.byRes[res]) {
+      const effAreaPx2 =
+        carve3.length > 0 || carve1.length > 0
+          ? computeUncarvedAreaPx2(kAtom, carve3, carve1)
+          : kAtom.areaPx2;
+      if (effAreaPx2 <= AREA_EPS) continue;
+
+      const fraction = effAreaPx2 / kAtom.areaPx2;
+      ruralCarryingCapacity += kAtom.carryingCapacity * fraction;
+    }
+  }
+
+  let urbanFamilies = 0;
+  for (const settlement of settlements) {
+    const uFam = Number.isFinite(settlement.urbanFamilies)
+      ? Math.max(0, Math.floor(settlement.urbanFamilies))
+      : 0;
+    urbanFamilies += uFam;
+    if (uFam > 0) {
+      raceEntries.push({ weight: uFam, composition: settlement.raceComposition });
+    }
+  }
+
+  ruralFamilies = ruralFamilies <= EPS ? 0 : normalizeZero(ruralFamilies);
+  churchFamilies = churchFamilies <= EPS ? 0 : normalizeZero(churchFamilies);
+  ruralCarryingCapacity = ruralCarryingCapacity <= EPS ? 0 : normalizeZero(ruralCarryingCapacity);
+  const totalFamilies = ruralFamilies + urbanFamilies;
+
+  return {
+    ruralFamilies,
+    urbanFamilies,
+    totalFamilies,
+    estimatedTotalPersons: Math.round(totalFamilies * personsPerFamily),
+    ruralCarryingCapacity,
+    capUtilizationPct:
+      ruralCarryingCapacity > EPS ? (ruralFamilies / ruralCarryingCapacity) * 100 : null,
+    churchFamilies,
+    churchSharePct: ruralFamilies > EPS ? (churchFamilies / ruralFamilies) * 100 : 0,
+    freedomMorale: computeFreedomMorale(pooledSerfdom),
+    totalRaceComposition: mergeWeightedRaceCompositions(raceEntries),
+  };
+}
+
+function buildOverlaySample(
+  ruralFamilies: number,
+  maxRuralFamilies: number,
+  pooledSerfdom: SerfdomCounts,
+  churchSharePct: number,
+): HexOverlayDemographicSample {
+  const morale = computeFreedomMorale(pooledSerfdom);
+  return {
+    ruralFamilies: ruralFamilies <= EPS ? 0 : normalizeZero(ruralFamilies),
+    maxRuralFamilies: maxRuralFamilies <= EPS ? 0 : normalizeZero(maxRuralFamilies),
+    capUtilizationPct:
+      maxRuralFamilies > EPS ? (ruralFamilies / maxRuralFamilies) * 100 : null,
+    averageFreedom: morale.averageFreedom,
+    moraleModifier: morale.moraleModifier,
+    churchSharePct: ruralFamilies > EPS ? churchSharePct : 0,
+  };
+}
+
+/**
+ * Fast O(1) demographic sampler for Canvas 2D thematic overlays (`pop_density`,
+ * `freedom`, `church_share`) across 6-mi, 3-mi, and 1-mi zoom levels.
+ */
+export function evaluateHexOverlayDemographicsFast(
+  coord: AxialCoord,
+  resolution: HexResolutionMiles,
+  hexLayers: MultiscaleHexLayers,
+  domains: readonly DomainRecord[],
+  territories: readonly DomainTerritoryPiece[],
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+  rules: DemographicRulesConfig,
+): {
+  whole: HexOverlayDemographicSample;
+  halfSplit?: {
+    axis: HexSplitAxis;
+    negative: HexOverlayDemographicSample;
+    positive: HexOverlayDemographicSample;
+  };
+} | null {
+  const q = normalizeZero(coord.q);
+  const r = normalizeZero(coord.r);
+  const activeCfg = gridConfigForResolution(baseConfig, resolution);
+  const center = hexToImagePoint({ q, r }, activeCfg, calibration);
+
+  // Locate the nearest record (direct -> 3-mi -> 6-mi) that actually owns demographics
+  let demoRecord: HexRecord | null = null;
+  let isDirectDemo = false;
+  let parentRes: HexResolutionMiles = resolution;
+  let parentCoord: AxialCoord = { q, r };
+
+  const direct = getLayerForResolution(hexLayers, resolution)[hexKey({ q, r })];
+  if (direct?.demographics) {
+    demoRecord = direct;
+    isDirectDemo = true;
+  } else if (resolution < 6) {
+    if (resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0) {
+      const cfg3 = gridConfigForResolution(baseConfig, 3);
+      const p3 = imagePointToHex(center, cfg3, calibration);
+      const rec3 = hexLayers.hexes3mi[hexKey(p3)];
+      if (rec3?.demographics) {
+        demoRecord = rec3;
+        parentRes = 3;
+        parentCoord = p3;
+      }
+    }
+    if (!demoRecord && Object.keys(hexLayers.hexes6mi).length > 0) {
+      const cfg6 = gridConfigForResolution(baseConfig, 6);
+      const p6 = imagePointToHex(center, cfg6, calibration);
+      const rec6 = hexLayers.hexes6mi[hexKey(p6)];
+      if (rec6?.demographics) {
+        demoRecord = rec6;
+        parentRes = 6;
+        parentCoord = p6;
+      }
+    }
+  }
+
+  if (!demoRecord?.demographics) {
+    return null;
+  }
+
+  const demo = demoRecord.demographics;
+  const roundingMode = rules.churchRoundingMode;
+  const capHexRecord = direct ?? resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
+  const cap = computeHexCarryingCapacity({
+    coord: { q, r },
+    resolution,
+    hexRecord: capHexRecord,
+    hexLayers,
+    domains,
+    territories,
+    baseConfig,
+    calibration,
+    rules,
+  });
+
+  if (isDirectDemo) {
+    if (demo.halfOverrides) {
+      const { axis } = demo.halfOverrides;
+      const domainById = new Map(domains.map((d) => [d.id, d]));
+      const directPieces = territories.filter(
+        (p) => p.resolution === resolution && p.q === q && p.r === r,
+      );
+      const computeHalfMax = (side: HexHalfSide): number => {
+        if (
+          demo.classificationOverride != null ||
+          demo.maxRuralFamiliesOverride != null ||
+          cap.isWaterHex
+        ) {
+          return cap.effectiveMaxRuralFamilies / 2;
+        }
+        const piece =
+          directPieces.find(
+            (p) => p.part.kind === 'half' && p.part.axis === axis && p.part.side === side,
+          ) ?? directPieces.find((p) => p.part.kind === 'full');
+        const dom = piece ? domainById.get(piece.domainId) : undefined;
+        const sideClass: DomainClassification = dom
+          ? dom.classification
+          : capHexRecord.civilized
+            ? 'civilized'
+            : 'outlands';
+        const sideBaseCap = safeNonNeg(rules.growthLimitsPer6Mi[sideClass]);
+        const littoralFactor = 1 + cap.littoralBonusHexUnits;
+        const halfGross =
+          sideBaseCap * cap.areaScaleFactor * littoralFactor * cap.riverMultiplier * 0.5;
+        return Math.max(0, roundToTwo(halfGross - cap.minerFamiliesDeducted * 0.5));
+      };
+
+      const negHalfMax = computeHalfMax('negative');
+      const posHalfMax = computeHalfMax('positive');
+      const negSplit = resolveChurchSplit(demo.halfOverrides.negative, roundingMode);
+      const posSplit = resolveChurchSplit(demo.halfOverrides.positive, roundingMode);
+
+      const totalRural = negSplit.ruralFamilies + posSplit.ruralFamilies;
+      const totalChurch = negSplit.churchFamilies + posSplit.churchFamilies;
+      const pooledSerfdom = addSerfdomCounts(negSplit.pooledSerfdom, posSplit.pooledSerfdom);
+
+      return {
+        whole: buildOverlaySample(
+          totalRural,
+          cap.effectiveMaxRuralFamilies,
+          pooledSerfdom,
+          totalRural > 0 ? (totalChurch / totalRural) * 100 : 0,
+        ),
+        halfSplit: {
+          axis,
+          negative: buildOverlaySample(
+            negSplit.ruralFamilies,
+            negHalfMax,
+            negSplit.pooledSerfdom,
+            negSplit.effectiveChurchSharePct,
+          ),
+          positive: buildOverlaySample(
+            posSplit.ruralFamilies,
+            posHalfMax,
+            posSplit.pooledSerfdom,
+            posSplit.effectiveChurchSharePct,
+          ),
+        },
+      };
+    }
+
+    const split = resolveChurchSplit(demo.whole, roundingMode);
+    return {
+      whole: buildOverlaySample(
+        split.ruralFamilies,
+        cap.effectiveMaxRuralFamilies,
+        split.pooledSerfdom,
+        split.effectiveChurchSharePct,
+      ),
+    };
+  }
+
+  // Inherited at 3-mi or 1-mi: scale parent demographic record in O(1) without polygon clipping
+  const areaScale = (resolution / parentRes) ** 2;
+  let sourceProfile: RuralDemographicProfile = demo.whole;
+  let profileScale = areaScale;
+
+  if (demo.halfOverrides) {
+    const parentCfg = gridConfigForResolution(baseConfig, parentRes);
+    const parentCenter = hexToImagePoint(parentCoord, parentCfg, calibration);
+    const side = resolveHalfSideForPoint(center, parentCenter, demo.halfOverrides.axis);
+    sourceProfile =
+      side === 'negative' ? demo.halfOverrides.negative : demo.halfOverrides.positive;
+    profileScale = areaScale * 2;
+  }
+
+  const split = resolveChurchSplit(sourceProfile, roundingMode);
+  const scaledRural = split.ruralFamilies * profileScale;
+  const scaledSerfdom = scaleSerfdomCounts(split.pooledSerfdom, profileScale);
+
+  return {
+    whole: buildOverlaySample(
+      scaledRural,
+      cap.effectiveMaxRuralFamilies,
+      scaledSerfdom,
+      split.effectiveChurchSharePct,
+    ),
+  };
+}

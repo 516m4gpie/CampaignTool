@@ -37,6 +37,15 @@ import {
   type DomainTerritoryPiece,
   type TerritoryTarget,
 } from '../politics/domains';
+import type {
+  DemographicRulesConfig,
+  RegionalDemographicsSummary,
+} from '../simulation/demographicTypes';
+import { formatRaceMixShort } from '../simulation/demographics';
+import {
+  DemographicRulesSection,
+  HexDemographicsSection,
+} from './DemographicControls';
 import type { MapInteractionMode } from './MapViewport';
 import {
   HexSettlementsAndFeaturesSection,
@@ -53,6 +62,8 @@ interface HexInspectorPanelProps {
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   domains: readonly DomainRecord[];
   domainTerritories: readonly DomainTerritoryPiece[];
+  demographicRules: DemographicRulesConfig;
+  regionalDemographics: RegionalDemographicsSummary;
   activeDomainId: string | null;
   showSettlements: boolean;
   showFeatures: boolean;
@@ -65,6 +76,7 @@ interface HexInspectorPanelProps {
   canUndo: boolean;
   canRedo: boolean;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
+  onChangeDemographicRules: (next: DemographicRulesConfig) => void;
   onAssignDomainTargets: (
     domainId: string,
     targets: TerritoryTarget[],
@@ -126,6 +138,8 @@ export function HexInspectorPanel({
   customFeatureTemplates,
   domains,
   domainTerritories,
+  demographicRules,
+  regionalDemographics,
   activeDomainId,
   showSettlements,
   showFeatures,
@@ -138,6 +152,7 @@ export function HexInspectorPanel({
   canUndo,
   canRedo,
   onUpdateSelectedHexes,
+  onChangeDemographicRules,
   onAssignDomainTargets,
   onUnassignDomainTargets,
   onOpenDomainsDrawer,
@@ -177,10 +192,16 @@ export function HexInspectorPanel({
   useEffect(() => {
     if (activeDomainId && domains.some((d) => d.id === activeDomainId)) {
       setAssignDomainId(activeDomainId);
-    } else if (!domains.some((d) => d.id === assignDomainId)) {
-      setAssignDomainId(domains[0]?.id ?? '');
     }
-  }, [activeDomainId, domains, assignDomainId]);
+  }, [activeDomainId, domains]);
+
+  useEffect(() => {
+    if (assignDomainId && !domains.some((d) => d.id === assignDomainId)) {
+      setAssignDomainId(domains[0]?.id ?? '');
+    } else if (!assignDomainId && domains.length > 0) {
+      setAssignDomainId(activeDomainId ?? domains[0].id);
+    }
+  }, [domains, assignDomainId, activeDomainId]);
 
   const domainById = useMemo(
     () => new Map(domains.map((d) => [d.id, d])),
@@ -383,6 +404,72 @@ export function HexInspectorPanel({
               onAddCustomTemplate={onAddCustomTemplate}
               onUpdateCustomTemplate={onUpdateCustomTemplate}
               onDeleteCustomTemplate={onDeleteCustomTemplate}
+            />
+
+            <section id="regional-demographics-section" className="drawer-section">
+              <h3 className="section-heading">Regional Demographics Summary</h3>
+              <dl className="summary-dl">
+                <div className="summary-dl-row">
+                  <dt>Rural Families</dt>
+                  <dd id="regional-rural-fam">
+                    {Math.round(regionalDemographics.ruralFamilies).toLocaleString()}
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Urban Families</dt>
+                  <dd id="regional-urban-fam">
+                    {Math.round(regionalDemographics.urbanFamilies).toLocaleString()}
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Total Families</dt>
+                  <dd id="regional-total-fam">
+                    <strong>{Math.round(regionalDemographics.totalFamilies).toLocaleString()}</strong>
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Estimated Persons (×{demographicRules.personsPerFamily})</dt>
+                  <dd id="regional-total-persons">
+                    ~{Math.round(regionalDemographics.estimatedTotalPersons).toLocaleString()}
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Rural Cap Utilization</dt>
+                  <dd>
+                    {regionalDemographics.capUtilizationPct !== null
+                      ? `${Math.round(regionalDemographics.capUtilizationPct)}% (${Math.round(
+                          regionalDemographics.ruralCarryingCapacity,
+                        ).toLocaleString()} cap)`
+                      : '—'}
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Church Share (rural)</dt>
+                  <dd>
+                    {Math.round(regionalDemographics.churchFamilies).toLocaleString()} fam (
+                    {regionalDemographics.churchSharePct.toFixed(1)}%)
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Freedom Morale (pooled)</dt>
+                  <dd>
+                    {regionalDemographics.freedomMorale.moraleModifier === null
+                      ? 'N/A (0 rural fam)'
+                      : `+${regionalDemographics.freedomMorale.moraleModifier} (${(
+                          (regionalDemographics.freedomMorale.averageFreedom ?? 0) * 100
+                        ).toFixed(1)}%)`}
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Racial Mix</dt>
+                  <dd>{formatRaceMixShort(regionalDemographics.totalRaceComposition)}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <DemographicRulesSection
+              rules={demographicRules}
+              onChangeRules={onChangeDemographicRules}
             />
 
             <section className="drawer-section">
@@ -918,6 +1005,19 @@ export function HexInspectorPanel({
               )}
             </section>
 
+            {/* Stage 8: Demographics, Rural/Urban Pops, Serfdom, Church & Races */}
+            <HexDemographicsSection
+              activeResolution={activeResolution}
+              selectedCoords={selectedCoords}
+              hexLayers={hexLayers}
+              domains={domains}
+              domainTerritories={domainTerritories}
+              hexGridConfig={hexGridConfig}
+              calibration={calibration}
+              demographicRules={demographicRules}
+              onUpdateSelectedHexes={onUpdateSelectedHexes}
+            />
+
             {/* Settlements & Geographical Features on Single Selected Hex */}
             {isSingle && singleView && (
               <HexSettlementsAndFeaturesSection
@@ -926,6 +1026,7 @@ export function HexInspectorPanel({
                 hexFeatures={singleHexFeatures}
                 customFeatureTemplates={customFeatureTemplates}
                 domains={domains}
+                demographicRules={demographicRules}
                 resolveSettlementDomainName={(stl) => {
                   const hit = findDirectDomainAtPoint(
                     { x: stl.x, y: stl.y },
@@ -1090,7 +1191,7 @@ export function HexInspectorPanel({
           </div>
 
           <p className="field-hint">
-            Auto-saves in this browser (v3 multiscale + settlements/features format). Export JSON
+            Auto-saves in this browser (v5 multiscale + domains + demographics format). Export JSON
             for portable backups independent of map images.
           </p>
 

@@ -32,6 +32,12 @@ import {
 } from '../geometry/hexGrid';
 import type { WorldEntityRef } from '../map/canvasRenderer';
 import type { DomainRecord } from '../politics/domains';
+import {
+  DEFAULT_DEMOGRAPHIC_RULES,
+  isDefaultHumanRaceComposition,
+  type DemographicRulesConfig,
+} from '../simulation/demographicTypes';
+import { RaceMixEditor } from './DemographicControls';
 import type { MapInteractionMode } from './MapViewport';
 
 // ---------------------------------------------------------------------------
@@ -43,6 +49,7 @@ interface SettlementCardProps {
   isHighlighted: boolean;
   domains?: readonly DomainRecord[];
   derivedDomainName?: string | null;
+  demographicRules?: DemographicRulesConfig;
   onUpdate: (id: string, patch: Partial<SettlementRecord>) => void;
   onDelete: (id: string) => void;
   onFocus: (settlement: SettlementRecord) => void;
@@ -53,6 +60,7 @@ function SettlementEditorCard({
   isHighlighted,
   domains = [],
   derivedDomainName = null,
+  demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
   onUpdate,
   onDelete,
   onFocus,
@@ -60,7 +68,7 @@ function SettlementEditorCard({
   const [tagDraft, setTagDraft] = useState('');
   const typeMeta = SETTLEMENT_TYPE_BY_ID[settlement.settlementType];
   const suggestedType = classifySettlementByFamilies(settlement.urbanFamilies);
-  const revenue = computeSettlementUrbanRevenue(settlement);
+  const revenue = computeSettlementUrbanRevenue(settlement, undefined, demographicRules);
 
   const handleAddTags = () => {
     const parsed = parseTagInput(tagDraft);
@@ -239,11 +247,100 @@ function SettlementEditorCard({
         </div>
       )}
 
+      {/* Urban Racial / Ancestry Composition & Verified RULES.md §3.6 Bonuses */}
+      <div className="demo-subbox">
+        <RaceMixEditor
+          idPrefix={`stl-${settlement.id}`}
+          composition={settlement.raceComposition}
+          totalFamilies={settlement.urbanFamilies}
+          compact
+          onChange={(nextRace) =>
+            onUpdate(settlement.id, {
+              raceComposition: isDefaultHumanRaceComposition(nextRace) ? null : nextRace,
+            })
+          }
+        />
+
+        <div className="two-col-inputs">
+          <div className="field-block">
+            <label htmlFor={`stl-div-ov-${settlement.id}`}>Diversity (+{demographicRules.nonHumanDiversityBonusGp.toFixed(1)} gp)</label>
+            <select
+              id={`stl-div-ov-${settlement.id}`}
+              className="select-input select-input--compact"
+              value={
+                settlement.diversityBonusOverride === true
+                  ? 'on'
+                  : settlement.diversityBonusOverride === false
+                    ? 'off'
+                    : 'auto'
+              }
+              onChange={(e) => {
+                const v = e.target.value;
+                onUpdate(settlement.id, {
+                  diversityBonusOverride: v === 'auto' ? null : v === 'on',
+                });
+              }}
+            >
+              <option value="auto">
+                Auto ({revenue.autoDiversityBonusActive ? 'Active' : 'Off'})
+              </option>
+              <option value="on">Force On</option>
+              <option value="off">Force Off</option>
+            </select>
+          </div>
+          <div className="field-block">
+            <label htmlFor={`stl-mast-ov-${settlement.id}`}>Elf/Dwarf (+{demographicRules.elvenDwarvenMasteryBonusGp.toFixed(1)} gp)</label>
+            <select
+              id={`stl-mast-ov-${settlement.id}`}
+              className="select-input select-input--compact"
+              value={
+                settlement.racialMasteryOverride === true
+                  ? 'on'
+                  : settlement.racialMasteryOverride === false
+                    ? 'off'
+                    : 'auto'
+              }
+              onChange={(e) => {
+                const v = e.target.value;
+                onUpdate(settlement.id, {
+                  racialMasteryOverride: v === 'auto' ? null : v === 'on',
+                });
+              }}
+            >
+              <option value="auto">
+                Auto ({revenue.autoMasteryBonusActive ? 'Active' : 'Off'})
+              </option>
+              <option value="on">Force On</option>
+              <option value="off">Force Off</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
       <div className="revenue-summary-box" aria-label="ACKS II urban revenue summary">
+        <div className="revenue-summary-row">
+          <span>Est. urban persons</span>
+          <strong className="mono-value">
+            ~{revenue.estimatedPersons.toLocaleString()} pers
+          </strong>
+        </div>
         <div className="revenue-summary-row">
           <span>Trade rate ({revenue.effectiveMarketClass})</span>
           <strong className="mono-value">
             {revenue.tradeRatePerFamilyGp.toFixed(1)} gp/fam
+            {(revenue.diversityBonusPerFamilyGp > 0 || revenue.masteryBonusPerFamilyGp > 0) && (
+              <span className="muted-inline">
+                {' '}
+                (base {revenue.baseTradeRatePerFamilyGp.toFixed(1)}
+                {revenue.diversityBonusPerFamilyGp > 0
+                  ? ` +${revenue.diversityBonusPerFamilyGp.toFixed(1)} div`
+                  : ''}
+                {revenue.masteryBonusPerFamilyGp > 0
+                  ? ` +${revenue.masteryBonusPerFamilyGp.toFixed(1)} mast`
+                  : ''}
+                )
+              </span>
+            )}
           </strong>
         </div>
         <div className="revenue-summary-row">
@@ -258,6 +355,12 @@ function SettlementEditorCard({
             {revenue.netMonthlyGp.toLocaleString()} gp/mo
           </strong>
         </div>
+        {revenue.culturalDiversityMoralePenalty < 0 && (
+          <div className="revenue-summary-row">
+            <span>Cultural diversity morale (JJ p. 404)</span>
+            <strong className="mono-value">{revenue.culturalDiversityMoralePenalty}</strong>
+          </div>
+        )}
         <div className="revenue-formula">
           {revenue.formulaSummary} · {revenue.sourceRef}
         </div>
@@ -537,6 +640,7 @@ export interface HexSettlementsAndFeaturesSectionProps {
   hexFeatures: readonly GeoFeatureRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   domains?: readonly DomainRecord[];
+  demographicRules?: DemographicRulesConfig;
   resolveSettlementDomainName?: (settlement: SettlementRecord) => string | null;
   selectedEntity: WorldEntityRef | null;
   onToggleSettlementPresence: (coord: AxialCoord, present: boolean) => void;
@@ -561,6 +665,7 @@ export function HexSettlementsAndFeaturesSection({
   hexFeatures,
   customFeatureTemplates,
   domains = [],
+  demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
   resolveSettlementDomainName,
   selectedEntity,
   onToggleSettlementPresence,
@@ -636,6 +741,7 @@ export function HexSettlementsAndFeaturesSection({
                   selectedEntity?.kind === 'settlement' && selectedEntity.id === stl.id
                 }
                 domains={domains}
+                demographicRules={demographicRules}
                 derivedDomainName={resolveSettlementDomainName?.(stl) ?? null}
                 onUpdate={onUpdateSettlement}
                 onDelete={onDeleteSettlement}
