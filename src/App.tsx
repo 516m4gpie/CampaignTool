@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { MapViewport, type MapViewportHandle } from './components/MapViewport';
+import { GridControlsPanel } from './components/GridControlsPanel';
+import {
+  MapViewport,
+  type MapInteractionMode,
+  type MapViewportHandle,
+} from './components/MapViewport';
+import {
+  ARRAT_DEFAULT_CALIBRATION,
+  ARRAT_DEFAULT_HEX_GRID,
+  clampPixelsPerMile,
+  formatHexCoord,
+  type AxialCoord,
+  type HexGridConfig,
+  type ScaleCalibration,
+} from './geometry/hexGrid';
 import {
   fetchLocalReferenceMaps,
   loadImageFromFile,
@@ -9,6 +23,66 @@ import {
 } from './map/imageLoader';
 import { createSampleCartographicMap } from './map/sampleMap';
 import type { Point } from './map/viewport';
+
+const GRID_STORAGE_KEY = 'c1028.stage2.gridConfig.v1';
+
+interface StoredGridState {
+  config: HexGridConfig;
+  calibration: ScaleCalibration;
+}
+
+function loadStoredGridState(): StoredGridState {
+  try {
+    const raw = window.localStorage.getItem(GRID_STORAGE_KEY);
+    if (!raw) {
+      return {
+        config: { ...ARRAT_DEFAULT_HEX_GRID },
+        calibration: { ...ARRAT_DEFAULT_CALIBRATION },
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<StoredGridState>;
+    const cfg = parsed.config;
+    const cal = parsed.calibration;
+    return {
+      config: {
+        ...ARRAT_DEFAULT_HEX_GRID,
+        ...(cfg && typeof cfg.visible === 'boolean' ? { visible: cfg.visible } : {}),
+        ...(cfg && (cfg.orientation === 'flat-top' || cfg.orientation === 'pointy-top')
+          ? { orientation: cfg.orientation }
+          : {}),
+        ...(cfg && typeof cfg.originX === 'number' && Number.isFinite(cfg.originX)
+          ? { originX: cfg.originX }
+          : {}),
+        ...(cfg && typeof cfg.originY === 'number' && Number.isFinite(cfg.originY)
+          ? { originY: cfg.originY }
+          : {}),
+        ...(cfg && typeof cfg.opacity === 'number' && Number.isFinite(cfg.opacity)
+          ? { opacity: Math.min(1, Math.max(0, cfg.opacity)) }
+          : {}),
+        ...(cfg && typeof cfg.color === 'string' && cfg.color.length > 0
+          ? { color: cfg.color }
+          : {}),
+        ...(cfg && typeof cfg.lineWidth === 'number' && Number.isFinite(cfg.lineWidth)
+          ? { lineWidth: Math.min(4, Math.max(0.5, cfg.lineWidth)) }
+          : {}),
+        ...(cfg && typeof cfg.showCoordinates === 'boolean'
+          ? { showCoordinates: cfg.showCoordinates }
+          : {}),
+      },
+      calibration: {
+        pixelsPerMile:
+          cal && typeof cal.pixelsPerMile === 'number'
+            ? clampPixelsPerMile(cal.pixelsPerMile)
+            : ARRAT_DEFAULT_CALIBRATION.pixelsPerMile,
+      },
+    };
+  } catch {
+    return {
+      config: { ...ARRAT_DEFAULT_HEX_GRID },
+      calibration: { ...ARRAT_DEFAULT_CALIBRATION },
+    };
+  }
+}
 
 function formatZoomPercent(scale: number): string {
   const pct = scale * 100;
@@ -37,6 +111,16 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
+  const [initialGrid] = useState<StoredGridState>(() => loadStoredGridState());
+  const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>(initialGrid.config);
+  const [calibration, setCalibration] = useState<ScaleCalibration>(initialGrid.calibration);
+  const [gridPanelOpen, setGridPanelOpen] = useState<boolean>(false);
+  const [interactionMode, setInteractionMode] = useState<MapInteractionMode>('pan');
+  const [calibrationPoints, setCalibrationPoints] = useState<{
+    pointA: Point | null;
+    pointB: Point | null;
+  }>({ pointA: null, pointB: null });
+
   const [mapImage, setMapImage] = useState<LoadedMapImage>(() =>
     createSampleCartographicMap(),
   );
@@ -44,10 +128,24 @@ export function App() {
   const [selectedLocalUrl, setSelectedLocalUrl] = useState<string>('');
   const [scale, setScale] = useState<number>(1);
   const [cursorPoint, setCursorPoint] = useState<Point | null>(null);
+  const [hoveredHex, setHoveredHex] = useState<AxialCoord | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sampleNoticeDismissed, setSampleNoticeDismissed] = useState<boolean>(false);
+
+  // Persist Stage 2 grid and calibration settings locally across reloads
+  useEffect(() => {
+    try {
+      const payload: StoredGridState = {
+        config: hexGridConfig,
+        calibration: { pixelsPerMile: calibration.pixelsPerMile },
+      };
+      window.localStorage.setItem(GRID_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  }, [hexGridConfig, calibration.pixelsPerMile]);
 
   const replaceMapImage = useCallback((next: LoadedMapImage) => {
     setMapImage((previous) => {
@@ -56,6 +154,7 @@ export function App() {
     });
     setErrorMessage(null);
     setCursorPoint(null);
+    setHoveredHex(null);
   }, []);
 
   // Revoke any object URL on unmount
@@ -123,7 +222,6 @@ export function App() {
     if (file) {
       void handleOpenFile(file);
     }
-    // Reset input so re-selecting the same filename triggers onChange
     event.target.value = '';
   };
 
@@ -145,6 +243,59 @@ export function App() {
       setIsLoading(false);
     }
   };
+
+  const handleUpdateGridConfig = useCallback((patch: Partial<HexGridConfig>) => {
+    setHexGridConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleToggleGrid = useCallback(() => {
+    setHexGridConfig((prev) => ({ ...prev, visible: !prev.visible }));
+  }, []);
+
+  const handleCancelInteractionMode = useCallback(() => {
+    setInteractionMode('pan');
+    setCalibrationPoints({ pointA: null, pointB: null });
+  }, []);
+
+  const handleResetArratPreset = useCallback(() => {
+    setHexGridConfig({ ...ARRAT_DEFAULT_HEX_GRID });
+    setCalibration({ ...ARRAT_DEFAULT_CALIBRATION });
+    setInteractionMode('pan');
+    setCalibrationPoints({ pointA: null, pointB: null });
+  }, []);
+
+  const handleCursorChange = useCallback(
+    (point: Point | null, hex: AxialCoord | null) => {
+      setCursorPoint(point);
+      setHoveredHex(hex);
+    },
+    [],
+  );
+
+  const handleMapClick = useCallback(
+    (imagePoint: Point) => {
+      if (interactionMode === 'pick-origin') {
+        setHexGridConfig((prev) => ({
+          ...prev,
+          visible: true,
+          originX: Number(imagePoint.x.toFixed(1)),
+          originY: Number(imagePoint.y.toFixed(1)),
+        }));
+        setInteractionMode('pan');
+        return;
+      }
+
+      if (interactionMode === 'calibrate-scale') {
+        setCalibrationPoints((prev) => {
+          if (!prev.pointA || (prev.pointA && prev.pointB)) {
+            return { pointA: imagePoint, pointB: null };
+          }
+          return { pointA: prev.pointA, pointB: imagePoint };
+        });
+      }
+    },
+    [interactionMode],
+  );
 
   const handleDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
     if (!event.dataTransfer.types.includes('Files')) return;
@@ -241,6 +392,31 @@ export function App() {
 
           <span className="topbar-divider" aria-hidden="true" />
 
+          <button
+            id="toggle-grid-btn"
+            type="button"
+            className={`btn${hexGridConfig.visible ? ' btn-toggled' : ''}`}
+            aria-pressed={hexGridConfig.visible}
+            title="Toggle 6-mile hex grid (G)"
+            onClick={handleToggleGrid}
+          >
+            6-mi Grid
+          </button>
+
+          <button
+            id="open-grid-panel-btn"
+            type="button"
+            className={`btn${gridPanelOpen ? ' btn-toggled' : ''}`}
+            aria-expanded={gridPanelOpen}
+            aria-controls="grid-controls-panel"
+            title="Configure scale calibration and hex grid alignment"
+            onClick={() => setGridPanelOpen((open) => !open)}
+          >
+            Grid &amp; Scale
+          </button>
+
+          <span className="topbar-divider" aria-hidden="true" />
+
           <div className="control-group" role="group" aria-label="Zoom controls">
             <button
               id="zoom-out-btn"
@@ -292,11 +468,39 @@ export function App() {
         <MapViewport
           ref={viewportRef}
           mapImage={mapImage}
+          hexGridConfig={hexGridConfig}
+          calibration={calibration}
+          interactionMode={interactionMode}
+          calibrationPoints={calibrationPoints}
           onScaleChange={setScale}
-          onCursorChange={setCursorPoint}
+          onCursorChange={handleCursorChange}
+          onMapClick={handleMapClick}
+          onToggleGridShortcut={handleToggleGrid}
+          onCancelModeShortcut={handleCancelInteractionMode}
         />
 
-        {mapImage.source === 'sample' && !sampleNoticeDismissed && (
+        {interactionMode !== 'pan' && (
+          <div id="mode-banner" className="mode-banner" role="status" aria-live="polite">
+            <span>
+              {interactionMode === 'pick-origin'
+                ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
+                : !calibrationPoints.pointA
+                  ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
+                  : !calibrationPoints.pointB
+                    ? 'Scale Calibration: Click Point B of the known distance.'
+                    : 'Scale Calibration: Enter known miles in the Grid & Scale panel and click Apply.'}
+            </span>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={handleCancelInteractionMode}
+            >
+              Cancel (Esc)
+            </button>
+          </div>
+        )}
+
+        {mapImage.source === 'sample' && !sampleNoticeDismissed && interactionMode === 'pan' && (
           <aside
             id="sample-map-notice"
             className="floating-notice"
@@ -336,17 +540,50 @@ export function App() {
           </div>
         )}
 
+        {gridPanelOpen && (
+          <GridControlsPanel
+            config={hexGridConfig}
+            calibration={calibration}
+            interactionMode={interactionMode}
+            calibrationPoints={calibrationPoints}
+            onChangeConfig={handleUpdateGridConfig}
+            onChangeCalibration={setCalibration}
+            onChangeInteractionMode={setInteractionMode}
+            onResetCalibrationPoints={() =>
+              setCalibrationPoints({ pointA: null, pointB: null })
+            }
+            onResetArratPreset={handleResetArratPreset}
+            onClose={() => setGridPanelOpen(false)}
+          />
+        )}
+
         <footer className="status-hud" aria-label="Map coordinates and controls">
           <span id="cursor-coords-readout" className="hud-coords">
             {cursorPoint
               ? `Image px: ${Math.round(cursorPoint.x)}, ${Math.round(cursorPoint.y)}`
               : 'Image px: —'}
           </span>
+          {hexGridConfig.visible && (
+            <>
+              <span className="hud-separator" aria-hidden="true">
+                ·
+              </span>
+              <span id="cursor-hex-readout" className="hud-hex">
+                {hoveredHex ? `Hex (6 mi): ${formatHexCoord(hoveredHex)}` : 'Hex (6 mi): —'}
+              </span>
+            </>
+          )}
+          <span className="hud-separator" aria-hidden="true">
+            ·
+          </span>
+          <span id="scale-status-readout" className="hud-scale">
+            {calibration.pixelsPerMile.toFixed(1)} px/mi
+          </span>
           <span className="hud-separator" aria-hidden="true">
             ·
           </span>
           <span className="hud-hint">
-            Drag to pan · Scroll to zoom · Double-click to zoom in · Keys: + − 0 1 Arrows
+            Drag to pan · Scroll to zoom · G: grid · 0: fit · 1: 100%
           </span>
         </footer>
 

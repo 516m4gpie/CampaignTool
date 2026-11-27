@@ -1,0 +1,427 @@
+import { useState } from 'react';
+import {
+  clampPixelsPerMile,
+  computeHexMetrics,
+  computePixelsPerMileFromSegment,
+  segmentDistancePx,
+  type HexGridConfig,
+  type HexOrientation,
+  type ScaleCalibration,
+} from '../geometry/hexGrid';
+import type { Point } from '../map/viewport';
+import type { MapInteractionMode } from './MapViewport';
+
+interface GridControlsPanelProps {
+  config: HexGridConfig;
+  calibration: ScaleCalibration;
+  interactionMode: MapInteractionMode;
+  calibrationPoints: { pointA: Point | null; pointB: Point | null };
+  onChangeConfig: (patch: Partial<HexGridConfig>) => void;
+  onChangeCalibration: (next: ScaleCalibration) => void;
+  onChangeInteractionMode: (mode: MapInteractionMode) => void;
+  onResetCalibrationPoints: () => void;
+  onResetArratPreset: () => void;
+  onClose: () => void;
+}
+
+const COLOR_SWATCHES: Array<{ label: string; value: string }> = [
+  { label: 'Cartographer Ink', value: '#1f1a14' },
+  { label: 'Antique Brass', value: '#c9a66b' },
+  { label: 'Parchment Ivory', value: '#f2ead7' },
+  { label: 'Alignment Cyan', value: '#22d3ee' },
+  { label: 'Crimson Reference', value: '#dc4c3e' },
+];
+
+export function GridControlsPanel({
+  config,
+  calibration,
+  interactionMode,
+  calibrationPoints,
+  onChangeConfig,
+  onChangeCalibration,
+  onChangeInteractionMode,
+  onResetCalibrationPoints,
+  onResetArratPreset,
+  onClose,
+}: GridControlsPanelProps) {
+  const [knownMilesInput, setKnownMilesInput] = useState<string>('60');
+  const [calibrationError, setCalibrationError] = useState<string | null>(null);
+
+  const metrics = computeHexMetrics(config.hexMiles, calibration.pixelsPerMile);
+  const measuredPx =
+    calibrationPoints.pointA && calibrationPoints.pointB
+      ? segmentDistancePx(calibrationPoints.pointA, calibrationPoints.pointB)
+      : null;
+
+  const handlePixelsPerMileChange = (raw: string) => {
+    const parsed = Number.parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      onChangeCalibration({
+        ...calibration,
+        pixelsPerMile: clampPixelsPerMile(parsed),
+      });
+    }
+  };
+
+  const handleHexHeightPxChange = (raw: string) => {
+    const parsed = Number.parseFloat(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      onChangeCalibration({
+        ...calibration,
+        pixelsPerMile: clampPixelsPerMile(parsed / config.hexMiles),
+      });
+    }
+  };
+
+  const handleOriginChange = (axis: 'originX' | 'originY', raw: string) => {
+    const parsed = Number.parseFloat(raw);
+    if (Number.isFinite(parsed)) {
+      onChangeConfig({ [axis]: parsed });
+    }
+  };
+
+  const nudgeOrigin = (dx: number, dy: number) => {
+    onChangeConfig({
+      originX: Number((config.originX + dx).toFixed(2)),
+      originY: Number((config.originY + dy).toFixed(2)),
+    });
+  };
+
+  const handleOrientationChange = (orientation: HexOrientation) => {
+    onChangeConfig({ orientation });
+  };
+
+  const handleStartCalibration = () => {
+    setCalibrationError(null);
+    if (interactionMode === 'calibrate-scale') {
+      onChangeInteractionMode('pan');
+      onResetCalibrationPoints();
+    } else {
+      onResetCalibrationPoints();
+      onChangeInteractionMode('calibrate-scale');
+    }
+  };
+
+  const handleApplySegmentCalibration = () => {
+    setCalibrationError(null);
+    if (!calibrationPoints.pointA || !calibrationPoints.pointB) {
+      setCalibrationError('Click two points on the map first.');
+      return;
+    }
+    const miles = Number.parseFloat(knownMilesInput);
+    try {
+      const nextPpm = computePixelsPerMileFromSegment(
+        calibrationPoints.pointA,
+        calibrationPoints.pointB,
+        miles,
+      );
+      onChangeCalibration({
+        pixelsPerMile: Number(nextPpm.toFixed(4)),
+        referenceSegment: {
+          pointA: calibrationPoints.pointA,
+          pointB: calibrationPoints.pointB,
+          knownMiles: miles,
+        },
+      });
+      onChangeInteractionMode('pan');
+    } catch (err) {
+      setCalibrationError(
+        err instanceof Error ? err.message : 'Invalid calibration measurement.',
+      );
+    }
+  };
+
+  return (
+    <aside
+      id="grid-controls-panel"
+      className="controls-drawer"
+      aria-label="Scale calibration and 6-mile hex grid settings"
+    >
+      <div className="drawer-header">
+        <div>
+          <h2 className="drawer-title">6-Mile Hex Grid &amp; Scale</h2>
+          <p className="drawer-subtitle">
+            Non-destructive overlay anchored to map pixels
+          </p>
+        </div>
+        <button
+          id="close-grid-panel-btn"
+          type="button"
+          className="btn-dismiss"
+          aria-label="Close Grid and Scale panel"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+
+      <div className="drawer-body">
+        <section className="drawer-section">
+          <h3 className="section-heading">Visibility &amp; Style</h3>
+
+          <label className="toggle-row" htmlFor="grid-visible-checkbox">
+            <span>Show 6-mile hex grid (G)</span>
+            <input
+              id="grid-visible-checkbox"
+              type="checkbox"
+              checked={config.visible}
+              onChange={(e) => onChangeConfig({ visible: e.target.checked })}
+            />
+          </label>
+
+          <label className="toggle-row" htmlFor="grid-coords-checkbox">
+            <span>Show axial coordinates (q, r)</span>
+            <input
+              id="grid-coords-checkbox"
+              type="checkbox"
+              checked={config.showCoordinates}
+              onChange={(e) => onChangeConfig({ showCoordinates: e.target.checked })}
+            />
+          </label>
+
+          <div className="field-block">
+            <div className="field-label-row">
+              <label htmlFor="grid-opacity-slider">Opacity</label>
+              <span id="grid-opacity-value" className="mono-value">
+                {Math.round(config.opacity * 100)}%
+              </span>
+            </div>
+            <input
+              id="grid-opacity-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(config.opacity * 100)}
+              onChange={(e) =>
+                onChangeConfig({ opacity: Number(e.target.value) / 100 })
+              }
+            />
+          </div>
+
+          <div className="field-block">
+            <div className="field-label-row">
+              <label htmlFor="grid-linewidth-slider">Line width</label>
+              <span className="mono-value">{config.lineWidth.toFixed(2)} px</span>
+            </div>
+            <input
+              id="grid-linewidth-slider"
+              type="range"
+              min={0.5}
+              max={3}
+              step={0.25}
+              value={config.lineWidth}
+              onChange={(e) =>
+                onChangeConfig({ lineWidth: Number(e.target.value) })
+              }
+            />
+          </div>
+
+          <div className="field-block">
+            <span className="field-label">Line color</span>
+            <div className="swatch-row" role="radiogroup" aria-label="Grid line color">
+              {COLOR_SWATCHES.map((swatch) => {
+                const active = config.color.toLowerCase() === swatch.value.toLowerCase();
+                return (
+                  <button
+                    key={swatch.value}
+                    type="button"
+                    className={`color-swatch${active ? ' is-active' : ''}`}
+                    style={{ backgroundColor: swatch.value }}
+                    title={swatch.label}
+                    aria-label={swatch.label}
+                    aria-checked={active}
+                    role="radio"
+                    onClick={() => onChangeConfig({ color: swatch.value })}
+                  />
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        <section className="drawer-section">
+          <h3 className="section-heading">Orientation &amp; Origin</h3>
+
+          <div className="segmented-control" role="group" aria-label="Hex orientation">
+            <button
+              id="orientation-flat-btn"
+              type="button"
+              className={`seg-btn${config.orientation === 'flat-top' ? ' is-active' : ''}`}
+              onClick={() => handleOrientationChange('flat-top')}
+            >
+              Flat-top
+            </button>
+            <button
+              id="orientation-pointy-btn"
+              type="button"
+              className={`seg-btn${config.orientation === 'pointy-top' ? ' is-active' : ''}`}
+              onClick={() => handleOrientationChange('pointy-top')}
+            >
+              Pointy-top
+            </button>
+          </div>
+
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label htmlFor="grid-origin-x-input">Origin X (px)</label>
+              <input
+                id="grid-origin-x-input"
+                type="number"
+                step={0.1}
+                className="num-input"
+                value={config.originX}
+                onChange={(e) => handleOriginChange('originX', e.target.value)}
+              />
+            </div>
+            <div className="field-block">
+              <label htmlFor="grid-origin-y-input">Origin Y (px)</label>
+              <input
+                id="grid-origin-y-input"
+                type="number"
+                step={0.1}
+                className="num-input"
+                value={config.originY}
+                onChange={(e) => handleOriginChange('originY', e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="nudge-row" aria-label="Fine origin nudge">
+            <button type="button" className="btn btn-xs" onClick={() => nudgeOrigin(-1, 0)}>
+              ← 1px
+            </button>
+            <button type="button" className="btn btn-xs" onClick={() => nudgeOrigin(1, 0)}>
+              → 1px
+            </button>
+            <button type="button" className="btn btn-xs" onClick={() => nudgeOrigin(0, -1)}>
+              ↑ 1px
+            </button>
+            <button type="button" className="btn btn-xs" onClick={() => nudgeOrigin(0, 1)}>
+              ↓ 1px
+            </button>
+          </div>
+
+          <button
+            id="pick-origin-btn"
+            type="button"
+            className={`btn btn-full${interactionMode === 'pick-origin' ? ' btn-active-tool' : ''}`}
+            onClick={() =>
+              onChangeInteractionMode(
+                interactionMode === 'pick-origin' ? 'pan' : 'pick-origin',
+              )
+            }
+          >
+            {interactionMode === 'pick-origin'
+              ? 'Click a hex center on map… (Cancel)'
+              : 'Pick Origin on Map'}
+          </button>
+        </section>
+
+        <section className="drawer-section">
+          <h3 className="section-heading">Scale Calibration</h3>
+
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label htmlFor="scale-ppm-input">Pixels / mile</label>
+              <input
+                id="scale-ppm-input"
+                type="number"
+                min={0.5}
+                max={1000}
+                step={0.1}
+                className="num-input"
+                value={Number(calibration.pixelsPerMile.toFixed(4))}
+                onChange={(e) => handlePixelsPerMileChange(e.target.value)}
+              />
+            </div>
+            <div className="field-block">
+              <label htmlFor="scale-hex-px-input">6-mi flat-to-flat (px)</label>
+              <input
+                id="scale-hex-px-input"
+                type="number"
+                min={3}
+                max={6000}
+                step={0.5}
+                className="num-input"
+                value={Number(metrics.flatToFlatPx.toFixed(2))}
+                onChange={(e) => handleHexHeightPxChange(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="metrics-summary">
+            <span>Circumradius: {metrics.radiusPx.toFixed(2)} px</span>
+            <span>Vertex-to-vertex: {metrics.pointToPointPx.toFixed(2)} px</span>
+          </div>
+
+          <button
+            id="measure-distance-btn"
+            type="button"
+            className={`btn btn-full${interactionMode === 'calibrate-scale' ? ' btn-active-tool' : ''}`}
+            onClick={handleStartCalibration}
+          >
+            {interactionMode === 'calibrate-scale'
+              ? 'Cancel Distance Measurement'
+              : 'Calibrate by 2-Point Distance'}
+          </button>
+
+          {(interactionMode === 'calibrate-scale' || measuredPx !== null) && (
+            <div id="calibration-tool-box" className="calibration-box">
+              <p className="calibration-status">
+                {!calibrationPoints.pointA
+                  ? '1. Click Point A on the map.'
+                  : !calibrationPoints.pointB
+                    ? '2. Click Point B on the map.'
+                    : `Measured: ${measuredPx!.toFixed(2)} px`}
+              </p>
+
+              <div className="calibration-apply-row">
+                <label htmlFor="known-miles-input" className="visually-hidden">
+                  Known distance in miles
+                </label>
+                <input
+                  id="known-miles-input"
+                  type="number"
+                  min={0.1}
+                  step={1}
+                  className="num-input"
+                  value={knownMilesInput}
+                  onChange={(e) => setKnownMilesInput(e.target.value)}
+                  placeholder="Miles"
+                />
+                <span className="unit-suffix">miles</span>
+                <button
+                  id="apply-calibration-btn"
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={measuredPx === null}
+                  onClick={handleApplySegmentCalibration}
+                >
+                  Apply
+                </button>
+              </div>
+
+              {calibrationError && (
+                <p className="calibration-error" role="alert">
+                  {calibrationError}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section className="drawer-section drawer-footer-section">
+          <button
+            id="reset-arrat-preset-btn"
+            type="button"
+            className="btn btn-full"
+            onClick={onResetArratPreset}
+          >
+            Reset to Arrat 6-mi Preset (24 px/mi)
+          </button>
+        </section>
+      </div>
+    </aside>
+  );
+}

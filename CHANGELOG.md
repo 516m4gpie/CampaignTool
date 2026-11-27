@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — 2026-11-27 (Stage 2: Scale Calibration & 6-Mile Hex Grid)
+
+- Added pure axial hex grid and scale calibration geometry module (`src/geometry/hexGrid.ts`) supporting `flat-top` and `pointy-top` orientations, 2-point distance calibration, visible hex culling, and verified Arrat 6-mile preset (`24.0 px/mi` = `144.0 px` flat-to-flat, origin `(54.3, 122.0)`).
+- Added non-destructive layered 6-mile hex grid rendering (`src/map/canvasRenderer.ts`) clipped to the map sheet, with hovered hex highlight, optional axial `(q, r)` labels, origin crosshair marker, and live 2-point distance measurement line.
+- Added collapsible **Grid & Scale** drawer (`src/components/GridControlsPanel.tsx`) for toggling visibility (`G`), opacity, line width/color, orientation, origin inputs/nudges/map-click picking, direct scale or 2-point distance calibration, and resetting to the Arrat preset (saved locally in `localStorage`).
+- Preserved pan/zoom viewport when switching between same-dimension reference maps (e.g., `hexless map.webp` and `map with hexes.webp`).
+- Added deterministic hex geometry and calibration unit tests (`tests/hexGrid.test.ts`).
+
 ## 0.1.0 — 2026-11-27 (Stages 0–1: Initialization & Interactive Map Viewer)
 
 - Initialized TypeScript + Vite + React + HTML5 Canvas 2D application runnable locally on Windows (without WSL), Linux, and macOS.

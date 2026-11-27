@@ -6,7 +6,17 @@ import {
   useRef,
   useState,
 } from 'react';
-import { renderMapViewport } from '../map/canvasRenderer';
+import {
+  hexCoordEquals,
+  imagePointToHex,
+  type AxialCoord,
+  type HexGridConfig,
+  type ScaleCalibration,
+} from '../geometry/hexGrid';
+import {
+  renderMapViewport,
+  type CalibrationMeasureOverlay,
+} from '../map/canvasRenderer';
 import type { LoadedMapImage } from '../map/imageLoader';
 import {
   ZOOM_BUTTON_FACTOR,
@@ -23,6 +33,8 @@ import {
   type ViewportState,
 } from '../map/viewport';
 
+export type MapInteractionMode = 'pan' | 'pick-origin' | 'calibrate-scale';
+
 export interface MapViewportHandle {
   fitToView: () => void;
   resetActualSize: () => void;
@@ -32,14 +44,22 @@ export interface MapViewportHandle {
 
 interface MapViewportProps {
   mapImage: LoadedMapImage;
+  hexGridConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  interactionMode: MapInteractionMode;
+  calibrationPoints: { pointA: Point | null; pointB: Point | null };
   onScaleChange: (scale: number) => void;
-  onCursorChange: (point: Point | null) => void;
+  onCursorChange: (point: Point | null, hex: AxialCoord | null) => void;
+  onMapClick?: (imagePoint: Point) => void;
+  onToggleGridShortcut?: () => void;
+  onCancelModeShortcut?: () => void;
 }
 
 const WHEEL_SENSITIVITY = 0.0018;
 const PINCH_WHEEL_SENSITIVITY = 0.008;
 const KEYBOARD_PAN_STEP = 64;
 const KEYBOARD_PAN_FAST_STEP = 192;
+const CLICK_DRAG_THRESHOLD_PX = 5;
 
 function normalizeWheelDeltaY(event: WheelEvent): number {
   if (event.deltaMode === 1) {
@@ -52,19 +72,48 @@ function normalizeWheelDeltaY(event: WheelEvent): number {
 }
 
 export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
-  function MapViewport({ mapImage, onScaleChange, onCursorChange }, ref) {
+  function MapViewport(
+    {
+      mapImage,
+      hexGridConfig,
+      calibration,
+      interactionMode,
+      calibrationPoints,
+      onScaleChange,
+      onCursorChange,
+      onMapClick,
+      onToggleGridShortcut,
+      onCancelModeShortcut,
+    },
+    ref,
+  ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
     const viewportRef = useRef<ViewportState>({ offsetX: 0, offsetY: 0, scale: 1 });
     const sizeRef = useRef<Size>({ width: 0, height: 0 });
     const imageRef = useRef<LoadedMapImage>(mapImage);
+    const prevImageDimsRef = useRef<Size | null>(null);
+    const hexConfigRef = useRef<HexGridConfig>(hexGridConfig);
+    const calibrationRef = useRef<ScaleCalibration>(calibration);
+    const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
+    const calibrationPointsRef = useRef(calibrationPoints);
+
+    const hoveredHexRef = useRef<AxialCoord | null>(null);
+    const cursorImagePointRef = useRef<Point | null>(null);
     const rafIdRef = useRef<number | null>(null);
     const activePointersRef = useRef<Map<number, Point>>(new Map());
+    const pointerDownOriginRef = useRef<{ id: number; point: Point; moved: boolean } | null>(
+      null,
+    );
     const lastPinchDistRef = useRef<number | null>(null);
     const [isPanning, setIsPanning] = useState(false);
 
     imageRef.current = mapImage;
+    hexConfigRef.current = hexGridConfig;
+    calibrationRef.current = calibration;
+    interactionModeRef.current = interactionMode;
+    calibrationPointsRef.current = calibrationPoints;
 
     const getImageSize = useCallback((): Size => {
       return { width: imageRef.current.width, height: imageRef.current.height };
@@ -89,6 +138,21 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      const mode = interactionModeRef.current;
+      const calPts = calibrationPointsRef.current;
+      let calibrationOverlay: CalibrationMeasureOverlay | null = null;
+      if (mode === 'calibrate-scale' || calPts.pointA) {
+        calibrationOverlay = {
+          pointA: calPts.pointA,
+          pointB: calPts.pointB,
+          previewPoint:
+            mode === 'calibrate-scale' && calPts.pointA && !calPts.pointB
+              ? cursorImagePointRef.current
+              : null,
+          pixelsPerMile: calibrationRef.current.pixelsPerMile,
+        };
+      }
+
       renderMapViewport({
         ctx,
         viewportSize: size,
@@ -96,6 +160,14 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         image: imageRef.current.element,
         imageSize: getImageSize(),
         viewport: viewportRef.current,
+        hexGrid: {
+          config: hexConfigRef.current,
+          calibration: calibrationRef.current,
+          hoveredHex:
+            hexConfigRef.current.visible && mode === 'pan' ? hoveredHexRef.current : null,
+          highlightOrigin: mode === 'pick-origin',
+        },
+        calibrationOverlay,
       });
     }, [getImageSize]);
 
@@ -162,12 +234,73 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       [fitToView, resetActualSize, zoomByCenter],
     );
 
-    // Fit whenever the loaded map image changes
+    // Refit when loading a map of different dimensions; preserve pan/zoom when comparing same-size maps
     useEffect(() => {
+      const prev = prevImageDimsRef.current;
+      const sameDims =
+        prev !== null && prev.width === mapImage.width && prev.height === mapImage.height;
+      prevImageDimsRef.current = { width: mapImage.width, height: mapImage.height };
+
       if (sizeRef.current.width > 0 && sizeRef.current.height > 0) {
-        fitToView();
+        if (sameDims) {
+          scheduleRender();
+        } else {
+          fitToView();
+        }
       }
-    }, [mapImage.id, fitToView]);
+    }, [mapImage.id, mapImage.width, mapImage.height, fitToView, scheduleRender]);
+
+    // Re-render whenever hex grid, scale calibration, or interactive overlay state changes
+    useEffect(() => {
+      scheduleRender();
+    }, [hexGridConfig, calibration, interactionMode, calibrationPoints, scheduleRender]);
+
+    const updateCursorTracking = useCallback(
+      (localPoint: Point | null) => {
+        if (!localPoint) {
+          const hadHover = hoveredHexRef.current !== null || cursorImagePointRef.current !== null;
+          cursorImagePointRef.current = null;
+          hoveredHexRef.current = null;
+          onCursorChange(null, null);
+          if (hadHover) {
+            scheduleRender();
+          }
+          return;
+        }
+
+        const imagePoint = screenToImage(localPoint, viewportRef.current);
+        const imageSize = getImageSize();
+        if (!isPointInsideImage(imagePoint, imageSize)) {
+          const hadHover = hoveredHexRef.current !== null || cursorImagePointRef.current !== null;
+          cursorImagePointRef.current = null;
+          hoveredHexRef.current = null;
+          onCursorChange(null, null);
+          if (hadHover) {
+            scheduleRender();
+          }
+          return;
+        }
+
+        cursorImagePointRef.current = imagePoint;
+        const nextHex = hexConfigRef.current.visible
+          ? imagePointToHex(imagePoint, hexConfigRef.current, calibrationRef.current)
+          : null;
+
+        const hexChanged = !hexCoordEquals(hoveredHexRef.current, nextHex);
+        hoveredHexRef.current = nextHex;
+        onCursorChange(imagePoint, nextHex);
+
+        if (
+          hexChanged ||
+          (interactionModeRef.current === 'calibrate-scale' &&
+            calibrationPointsRef.current.pointA &&
+            !calibrationPointsRef.current.pointB)
+        ) {
+          scheduleRender();
+        }
+      },
+      [getImageSize, onCursorChange, scheduleRender],
+    );
 
     // Observe container resize and preserve map framing
     useEffect(() => {
@@ -241,18 +374,16 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           imageSize,
         );
         applyViewport(next);
-
-        const imagePoint = screenToImage(anchor, next);
-        onCursorChange(isPointInsideImage(imagePoint, imageSize) ? imagePoint : null);
+        updateCursorTracking(anchor);
       };
 
       canvas.addEventListener('wheel', handleWheel, { passive: false });
       return () => {
         canvas.removeEventListener('wheel', handleWheel);
       };
-    }, [applyViewport, getImageSize, onCursorChange]);
+    }, [applyViewport, getImageSize, updateCursorTracking]);
 
-    // Keyboard shortcuts: +, -, 0 (fit), 1 (100%), Arrow keys (pan)
+    // Keyboard shortcuts: +, -, 0/F (fit), 1 (100%), G (toggle grid), Esc (cancel tool), Arrows (pan)
     useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
         const target = event.target as HTMLElement | null;
@@ -291,6 +422,14 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             event.preventDefault();
             resetActualSize();
             break;
+          case 'g':
+          case 'G':
+            event.preventDefault();
+            onToggleGridShortcut?.();
+            break;
+          case 'Escape':
+            onCancelModeShortcut?.();
+            break;
           case 'ArrowLeft':
             event.preventDefault();
             applyViewport(
@@ -322,9 +461,21 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
       window.addEventListener('keydown', handleKeyDown);
       return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [applyViewport, fitToView, getImageSize, resetActualSize, zoomByCenter]);
+    }, [
+      applyViewport,
+      fitToView,
+      getImageSize,
+      onCancelModeShortcut,
+      onToggleGridShortcut,
+      resetActualSize,
+      zoomByCenter,
+    ]);
 
-    const getLocalPoint = (event: React.PointerEvent<HTMLCanvasElement> | React.MouseEvent<HTMLCanvasElement>): Point => {
+    const getLocalPoint = (
+      event:
+        | React.PointerEvent<HTMLCanvasElement>
+        | React.MouseEvent<HTMLCanvasElement>,
+    ): Point => {
       const rect = event.currentTarget.getBoundingClientRect();
       return {
         x: event.clientX - rect.left,
@@ -333,7 +484,6 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     };
 
     const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-      // Allow primary button (left click / touch) or middle mouse button for panning
       if (event.pointerType === 'mouse' && event.button !== 0 && event.button !== 1) {
         return;
       }
@@ -343,6 +493,16 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       const local = getLocalPoint(event);
       activePointersRef.current.set(event.pointerId, local);
 
+      if (activePointersRef.current.size === 1) {
+        pointerDownOriginRef.current = {
+          id: event.pointerId,
+          point: local,
+          moved: false,
+        };
+      } else {
+        pointerDownOriginRef.current = null;
+      }
+
       if (activePointersRef.current.size === 2) {
         const pts = Array.from(activePointersRef.current.values());
         lastPinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -350,7 +510,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         lastPinchDistRef.current = null;
       }
 
-      setIsPanning(true);
+      if (interactionModeRef.current === 'pan' || event.button === 1) {
+        setIsPanning(true);
+      }
     };
 
     const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -362,11 +524,25 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         pointers.set(event.pointerId, local);
 
         if (pointers.size === 1) {
-          const dx = local.x - prev.x;
-          const dy = local.y - prev.y;
-          applyViewport(
-            panViewport(viewportRef.current, dx, dy, sizeRef.current, getImageSize()),
-          );
+          const origin = pointerDownOriginRef.current;
+          if (origin && origin.id === event.pointerId && !origin.moved) {
+            const distFromStart = Math.hypot(
+              local.x - origin.point.x,
+              local.y - origin.point.y,
+            );
+            if (distFromStart >= CLICK_DRAG_THRESHOLD_PX) {
+              origin.moved = true;
+              setIsPanning(true);
+            }
+          }
+
+          if (!origin || origin.moved || interactionModeRef.current === 'pan') {
+            const dx = local.x - prev.x;
+            const dy = local.y - prev.y;
+            applyViewport(
+              panViewport(viewportRef.current, dx, dy, sizeRef.current, getImageSize()),
+            );
+          }
         } else if (pointers.size === 2) {
           const pts = Array.from(pointers.values());
           const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -395,28 +571,48 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         }
       }
 
-      const imagePoint = screenToImage(local, viewportRef.current);
-      const imageSize = getImageSize();
-      onCursorChange(isPointInsideImage(imagePoint, imageSize) ? imagePoint : null);
+      updateCursorTracking(local);
     };
 
     const releasePointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
+      const origin = pointerDownOriginRef.current;
+      const wasCleanClick =
+        event.type === 'pointerup' &&
+        origin !== null &&
+        origin.id === event.pointerId &&
+        !origin.moved &&
+        (event.pointerType !== 'mouse' || event.button === 0);
+
       activePointersRef.current.delete(event.pointerId);
+      if (origin && origin.id === event.pointerId) {
+        pointerDownOriginRef.current = null;
+      }
       if (activePointersRef.current.size < 2) {
         lastPinchDistRef.current = null;
       }
       if (activePointersRef.current.size === 0) {
         setIsPanning(false);
       }
+
+      if (wasCleanClick && interactionModeRef.current !== 'pan' && onMapClick) {
+        const local = getLocalPoint(event);
+        const imagePoint = screenToImage(local, viewportRef.current);
+        if (isPointInsideImage(imagePoint, getImageSize())) {
+          onMapClick(imagePoint);
+        }
+      }
     };
 
     const handlePointerLeave = () => {
       if (activePointersRef.current.size === 0) {
-        onCursorChange(null);
+        updateCursorTracking(null);
       }
     };
 
     const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
+      if (interactionModeRef.current !== 'pan') {
+        return;
+      }
       const local = getLocalPoint(event);
       const size = sizeRef.current;
       const imageSize = getImageSize();
@@ -427,12 +623,16 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       );
     };
 
+    const containerClass = [
+      'map-viewport-container',
+      isPanning ? 'is-panning' : '',
+      !isPanning && interactionMode !== 'pan' ? 'is-crosshair' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
     return (
-      <div
-        ref={containerRef}
-        id="map-viewport-container"
-        className={`map-viewport-container${isPanning ? ' is-panning' : ''}`}
-      >
+      <div ref={containerRef} id="map-viewport-container" className={containerClass}>
         <canvas
           ref={canvasRef}
           id="map-canvas"
