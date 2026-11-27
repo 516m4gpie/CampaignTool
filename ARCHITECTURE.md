@@ -17,7 +17,7 @@
 4. **Optional native desktop packaging later without rewrite:**
    - If a standalone Windows `.exe` wrapper is ever wanted, Tauri or Electron can wrap this exact web frontend with minimal glue, without imposing heavy native build prerequisites today.
 
-## Immediate Architectural Boundaries (Stages 1–2)
+## Immediate Architectural Boundaries (Stages 1–3)
 
 Key boundaries are separated so spatial, political, and simulation stages can evolve independently:
 
@@ -28,20 +28,23 @@ Key boundaries are separated so spatial, political, and simulation stages can ev
   - Pure, deterministic TypeScript module defining `ScaleCalibration` (`pixelsPerMile`, optionally derived from a 2-point image-pixel distance measurement) and `HexGridConfig` (`hexMiles`, `orientation`, `originX`, `originY`, visibility/style).
   - Uses standard axial `(q, r)` coordinates with cube rounding (`axialRound`) and supports both `flat-top` and `pointy-top` regular hexagons.
   - Because scale calibration is anchored directly to original image pixels (`24.00 px/mile` → `144.00 px` flat-to-flat 6-mile hexes, origin `(54.3, 122.0)` on the `5800 × 6200 px` Arrat map pair), future Stage 4 non-nesting 3-mile and 1-mile grids and Stage 5 settlement coordinates will share the exact same authoritative spatial reference without duplicating or mutating campaign data.
+- **Hex geographic & civilization data (`src/campaign/hexData.ts`):**
+  - Pure sparse `HexRecord` model keyed by canonical 6-mile axial identifier `"${q},${r}"` (`name`, `civilized`, `domainsEnabledOverride`, `terrain`, `tags`, `notes`), plus bulk update helpers, selection summaries, and a bounded 50-step immutable undo/redo stack.
+  - Enforces the domain-eligibility invariant: `isHexDomainsEnabled(hex) = hex.domainsEnabledOverride ?? hex.civilized` (civilized hexes enable domains by default and default unset terrain to `'farmland'`; non-civilized hexes disable domains by default but accept explicit GM opt-in for orc/beastmen realms).
+- **Versioned campaign persistence (`src/persistence/campaignFile.ts`):**
+  - Independent of the original map image (`schemaVersion: 1`, `app: "C1028"`, `mapReference` metadata only, `calibration`, `grid`, and sparse sorted `hexes6mi`).
+  - Supports deterministic JSON export/import with schema validation, browser `localStorage` autosave (`c1028.campaign.v1`), and transparent migration from Stage 2's `c1028.stage2.gridConfig.v1` settings.
 - **Map & overlay rendering (`src/map/canvasRenderer.ts`):**
-  - Stateless `renderMapViewport(...)` function taking a 2D canvas context, viewport transform, map source, and optional `hexGrid` / `calibrationOverlay` layers.
-  - Uses visible source-rectangle clipping (`computeVisibleImageRect` + 9-argument `drawImage`) and visible-hex culling (`getVisibleHexes` + single batched `stroke()` clipped to the map sheet) so `5800 × 6200 px` maps and ~2,000+ hexes pan and zoom smoothly.
+  - Stateless `renderMapViewport(...)` function rendering the clipped raster map, optional Stage 3 thematic overlays (`Terrain` and `Civilized / Domain Eligibility`), batched 6-mile hex edges, single/multi-hex selection highlights, hover highlight, and calibration tools.
 - **Read-only image loading (`src/map/imageLoader.ts` & `vite.config.ts`):**
   - Original map images are never mutated or copied into version control.
-  - A read-only Vite middleware (`/__local-maps/`) discovers image files placed in the gitignored local `references/` directory (with path-traversal validation) so the GM can drop their drawn map there once and auto-load it on startup.
-  - Standard browser file picking and drag-and-drop (`File` -> `ObjectURL`, revoked on swap/unmount) allow viewing any image anywhere on disk without needing backend storage.
-- **UI shell (`src/App.tsx`, `src/components/MapViewport.tsx`, `src/components/GridControlsPanel.tsx`):**
-  - Thin interactive shell managing pointer/wheel/keyboard input, `requestAnimationFrame` coalescing, viewport preservation when switching same-dimension reference maps, and collapsible grid/scale controls (persisted locally via versioned `localStorage` key `c1028.stage2.gridConfig.v1`).
+  - Read-only Vite middleware (`/__local-maps/`) discovers image files placed in the gitignored `references/` directory (with path-traversal validation); standard file picking and drag-and-drop handle arbitrary local map images and `.json` campaign files.
+- **UI shell (`src/App.tsx`, `src/components/MapViewport.tsx`, `src/components/GridControlsPanel.tsx`, `src/components/HexInspectorPanel.tsx`):**
+  - Thin interactive shell managing pointer/wheel/keyboard input (including interpolated draw-over brush hex selection), `requestAnimationFrame` coalescing, viewport preservation across same-dimension reference maps, and collapsible **Scale** and **Inspector** drawers.
 
 ## Future Module Layout (Not Yet Implemented)
 
 When later stages are authorized, new concerns will live in sibling domain directories outside `src/components/`:
-- `src/geometry/` extensions — Stage 4 non-nesting 3-mile and 1-mile hex resolutions and spatial intersection/aggregation
+- `src/geometry/` extensions — Stage 2b automatic grid detection and Stage 4 non-nesting 3-mile / 1-mile hex resolutions & spatial intersection/aggregation
 - `src/politics/` — domains, titles, rulers, vassalage, holdings
 - `src/simulation/` — ACKS II + homebrew demographic, morale, and fiscal calculations
-- `src/persistence/` — versioned local save/load, migration, backup, export

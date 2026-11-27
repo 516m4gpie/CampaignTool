@@ -6,7 +6,9 @@ import {
   useRef,
   useState,
 } from 'react';
+import { hexKey, type HexRecord } from '../campaign/hexData';
 import {
+  computeHexMetrics,
   hexCoordEquals,
   imagePointToHex,
   type AxialCoord,
@@ -16,6 +18,7 @@ import {
 import {
   renderMapViewport,
   type CalibrationMeasureOverlay,
+  type HexOverlayMode,
 } from '../map/canvasRenderer';
 import type { LoadedMapImage } from '../map/imageLoader';
 import {
@@ -33,7 +36,12 @@ import {
   type ViewportState,
 } from '../map/viewport';
 
-export type MapInteractionMode = 'pan' | 'pick-origin' | 'calibrate-scale';
+export type MapInteractionMode =
+  | 'select'
+  | 'paint-select'
+  | 'paint-deselect'
+  | 'pick-origin'
+  | 'calibrate-scale';
 
 export interface MapViewportHandle {
   fitToView: () => void;
@@ -46,13 +54,23 @@ interface MapViewportProps {
   mapImage: LoadedMapImage;
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
+  overlayMode: HexOverlayMode;
+  hexRecords: Readonly<Record<string, HexRecord>>;
+  selectedHexKeys: ReadonlySet<string>;
   interactionMode: MapInteractionMode;
   calibrationPoints: { pointA: Point | null; pointB: Point | null };
   onScaleChange: (scale: number) => void;
   onCursorChange: (point: Point | null, hex: AxialCoord | null) => void;
-  onMapClick?: (imagePoint: Point) => void;
-  onToggleGridShortcut?: () => void;
-  onCancelModeShortcut?: () => void;
+  onHexClick: (coord: AxialCoord, additive: boolean) => void;
+  onPaintHexes: (coords: AxialCoord[], action: 'add' | 'remove') => void;
+  onClearSelection: () => void;
+  onMapClick: (imagePoint: Point) => void;
+  onToggleGridShortcut: () => void;
+  onModeShortcut: (mode: MapInteractionMode) => void;
+  onToggleInspectorShortcut: () => void;
+  onUndoShortcut: () => void;
+  onRedoShortcut: () => void;
+  onEscapeShortcut: () => void;
 }
 
 const WHEEL_SENSITIVITY = 0.0018;
@@ -62,13 +80,44 @@ const KEYBOARD_PAN_FAST_STEP = 192;
 const CLICK_DRAG_THRESHOLD_PX = 5;
 
 function normalizeWheelDeltaY(event: WheelEvent): number {
-  if (event.deltaMode === 1) {
-    return event.deltaY * 16;
-  }
-  if (event.deltaMode === 2) {
-    return event.deltaY * 400;
-  }
+  if (event.deltaMode === 1) return event.deltaY * 16;
+  if (event.deltaMode === 2) return event.deltaY * 400;
   return event.deltaY;
+}
+
+/**
+ * Samples hexes along a stroke segment in image pixel coordinates so rapid
+ * draw-over selection strokes never skip intermediate hexes.
+ */
+function sampleHexesAlongSegment(
+  fromImage: Point,
+  toImage: Point,
+  imageSize: Size,
+  config: HexGridConfig,
+  calibration: ScaleCalibration,
+): AxialCoord[] {
+  const { radiusPx } = computeHexMetrics(config.hexMiles, calibration.pixelsPerMile);
+  const stepPx = Math.max(4, radiusPx * 0.35);
+  const dist = Math.hypot(toImage.x - fromImage.x, toImage.y - fromImage.y);
+  const steps = Math.max(1, Math.ceil(dist / stepPx));
+
+  const seen = new Set<string>();
+  const coords: AxialCoord[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const pt: Point = {
+      x: fromImage.x + (toImage.x - fromImage.x) * t,
+      y: fromImage.y + (toImage.y - fromImage.y) * t,
+    };
+    if (!isPointInsideImage(pt, imageSize)) continue;
+    const coord = imagePointToHex(pt, config, calibration);
+    const key = hexKey(coord);
+    if (!seen.has(key)) {
+      seen.add(key);
+      coords.push(coord);
+    }
+  }
+  return coords;
 }
 
 export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
@@ -77,13 +126,23 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       mapImage,
       hexGridConfig,
       calibration,
+      overlayMode,
+      hexRecords,
+      selectedHexKeys,
       interactionMode,
       calibrationPoints,
       onScaleChange,
       onCursorChange,
+      onHexClick,
+      onPaintHexes,
+      onClearSelection,
       onMapClick,
       onToggleGridShortcut,
-      onCancelModeShortcut,
+      onModeShortcut,
+      onToggleInspectorShortcut,
+      onUndoShortcut,
+      onRedoShortcut,
+      onEscapeShortcut,
     },
     ref,
   ) {
@@ -96,6 +155,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const prevImageDimsRef = useRef<Size | null>(null);
     const hexConfigRef = useRef<HexGridConfig>(hexGridConfig);
     const calibrationRef = useRef<ScaleCalibration>(calibration);
+    const overlayModeRef = useRef<HexOverlayMode>(overlayMode);
+    const hexRecordsRef = useRef<Readonly<Record<string, HexRecord>>>(hexRecords);
+    const selectedHexKeysRef = useRef<ReadonlySet<string>>(selectedHexKeys);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
     const calibrationPointsRef = useRef(calibrationPoints);
 
@@ -103,15 +165,25 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const cursorImagePointRef = useRef<Point | null>(null);
     const rafIdRef = useRef<number | null>(null);
     const activePointersRef = useRef<Map<number, Point>>(new Map());
-    const pointerDownOriginRef = useRef<{ id: number; point: Point; moved: boolean } | null>(
-      null,
-    );
+    const spaceHeldRef = useRef<boolean>(false);
+    const pointerDownOriginRef = useRef<{
+      id: number;
+      point: Point;
+      moved: boolean;
+      button: number;
+      isBrushStroke: boolean;
+      brushAction: 'add' | 'remove';
+      lastBrushImagePoint: Point | null;
+    } | null>(null);
     const lastPinchDistRef = useRef<number | null>(null);
     const [isPanning, setIsPanning] = useState(false);
 
     imageRef.current = mapImage;
     hexConfigRef.current = hexGridConfig;
     calibrationRef.current = calibration;
+    overlayModeRef.current = overlayMode;
+    hexRecordsRef.current = hexRecords;
+    selectedHexKeysRef.current = selectedHexKeys;
     interactionModeRef.current = interactionMode;
     calibrationPointsRef.current = calibrationPoints;
 
@@ -153,6 +225,14 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         };
       }
 
+      const showHoverHex =
+        (hexConfigRef.current.visible ||
+          mode === 'paint-select' ||
+          mode === 'paint-deselect' ||
+          selectedHexKeysRef.current.size > 0) &&
+        mode !== 'pick-origin' &&
+        mode !== 'calibrate-scale';
+
       renderMapViewport({
         ctx,
         viewportSize: size,
@@ -163,9 +243,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         hexGrid: {
           config: hexConfigRef.current,
           calibration: calibrationRef.current,
-          hoveredHex:
-            hexConfigRef.current.visible && mode === 'pan' ? hoveredHexRef.current : null,
+          hoveredHex: showHoverHex ? hoveredHexRef.current : null,
           highlightOrigin: mode === 'pick-origin',
+          overlayMode: overlayModeRef.current,
+          hexRecords: hexRecordsRef.current,
+          selectedHexKeys: selectedHexKeysRef.current,
         },
         calibrationOverlay,
       });
@@ -250,10 +332,19 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       }
     }, [mapImage.id, mapImage.width, mapImage.height, fitToView, scheduleRender]);
 
-    // Re-render whenever hex grid, scale calibration, or interactive overlay state changes
+    // Re-render whenever overlays, selection, hex records, or tools change
     useEffect(() => {
       scheduleRender();
-    }, [hexGridConfig, calibration, interactionMode, calibrationPoints, scheduleRender]);
+    }, [
+      hexGridConfig,
+      calibration,
+      overlayMode,
+      hexRecords,
+      selectedHexKeys,
+      interactionMode,
+      calibrationPoints,
+      scheduleRender,
+    ]);
 
     const updateCursorTracking = useCallback(
       (localPoint: Point | null) => {
@@ -262,9 +353,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           cursorImagePointRef.current = null;
           hoveredHexRef.current = null;
           onCursorChange(null, null);
-          if (hadHover) {
-            scheduleRender();
-          }
+          if (hadHover) scheduleRender();
           return;
         }
 
@@ -275,17 +364,16 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           cursorImagePointRef.current = null;
           hoveredHexRef.current = null;
           onCursorChange(null, null);
-          if (hadHover) {
-            scheduleRender();
-          }
+          if (hadHover) scheduleRender();
           return;
         }
 
         cursorImagePointRef.current = imagePoint;
-        const nextHex = hexConfigRef.current.visible
-          ? imagePointToHex(imagePoint, hexConfigRef.current, calibrationRef.current)
-          : null;
-
+        const nextHex = imagePointToHex(
+          imagePoint,
+          hexConfigRef.current,
+          calibrationRef.current,
+        );
         const hexChanged = !hexCoordEquals(hoveredHexRef.current, nextHex);
         hoveredHexRef.current = nextHex;
         onCursorChange(imagePoint, nextHex);
@@ -378,25 +466,40 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       };
 
       canvas.addEventListener('wheel', handleWheel, { passive: false });
-      return () => {
-        canvas.removeEventListener('wheel', handleWheel);
-      };
+      return () => canvas.removeEventListener('wheel', handleWheel);
     }, [applyViewport, getImageSize, updateCursorTracking]);
 
-    // Keyboard shortcuts: +, -, 0/F (fit), 1 (100%), G (toggle grid), Esc (cancel tool), Arrows (pan)
+    // Keyboard shortcuts including Space-pan, V/B modes, G grid, I inspector, Undo/Redo
     useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
         const target = event.target as HTMLElement | null;
-        if (
-          target &&
+        const isTyping =
+          target !== null &&
           (target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
-            target.isContentEditable)
-        ) {
+            target.isContentEditable);
+
+        if ((event.ctrlKey || event.metaKey) && !isTyping) {
+          const lower = event.key.toLowerCase();
+          if (lower === 'z' && !event.shiftKey) {
+            event.preventDefault();
+            onUndoShortcut();
+            return;
+          }
+          if (lower === 'y' || (lower === 'z' && event.shiftKey)) {
+            event.preventDefault();
+            onRedoShortcut();
+            return;
+          }
+        }
+
+        if (isTyping || event.ctrlKey || event.metaKey || event.altKey) {
           return;
         }
-        if (event.ctrlKey || event.metaKey || event.altKey) {
+
+        if (event.code === 'Space') {
+          spaceHeldRef.current = true;
           return;
         }
 
@@ -425,10 +528,25 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           case 'g':
           case 'G':
             event.preventDefault();
-            onToggleGridShortcut?.();
+            onToggleGridShortcut();
+            break;
+          case 'v':
+          case 'V':
+            event.preventDefault();
+            onModeShortcut('select');
+            break;
+          case 'b':
+          case 'B':
+            event.preventDefault();
+            onModeShortcut('paint-select');
+            break;
+          case 'i':
+          case 'I':
+            event.preventDefault();
+            onToggleInspectorShortcut();
             break;
           case 'Escape':
-            onCancelModeShortcut?.();
+            onEscapeShortcut();
             break;
           case 'ArrowLeft':
             event.preventDefault();
@@ -459,14 +577,28 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         }
       };
 
+      const handleKeyUp = (event: KeyboardEvent) => {
+        if (event.code === 'Space') {
+          spaceHeldRef.current = false;
+        }
+      };
+
       window.addEventListener('keydown', handleKeyDown);
-      return () => window.removeEventListener('keydown', handleKeyDown);
+      window.addEventListener('keyup', handleKeyUp);
+      return () => {
+        window.removeEventListener('keydown', handleKeyDown);
+        window.removeEventListener('keyup', handleKeyUp);
+      };
     }, [
       applyViewport,
       fitToView,
       getImageSize,
-      onCancelModeShortcut,
+      onEscapeShortcut,
+      onModeShortcut,
+      onRedoShortcut,
       onToggleGridShortcut,
+      onToggleInspectorShortcut,
+      onUndoShortcut,
       resetActualSize,
       zoomByCenter,
     ]);
@@ -493,12 +625,37 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       const local = getLocalPoint(event);
       activePointersRef.current.set(event.pointerId, local);
 
+      const mode = interactionModeRef.current;
+      const isMiddlePan = event.pointerType === 'mouse' && event.button === 1;
+      const isBrushMode =
+        (mode === 'paint-select' || mode === 'paint-deselect') &&
+        !isMiddlePan &&
+        !spaceHeldRef.current &&
+        activePointersRef.current.size === 1;
+
+      const brushAction: 'add' | 'remove' =
+        mode === 'paint-deselect' || event.altKey ? 'remove' : 'add';
+
       if (activePointersRef.current.size === 1) {
+        const imagePt = screenToImage(local, viewportRef.current);
         pointerDownOriginRef.current = {
           id: event.pointerId,
           point: local,
           moved: false,
+          button: event.button,
+          isBrushStroke: isBrushMode,
+          brushAction,
+          lastBrushImagePoint: isBrushMode ? imagePt : null,
         };
+
+        if (isBrushMode && isPointInsideImage(imagePt, getImageSize())) {
+          const coord = imagePointToHex(
+            imagePt,
+            hexConfigRef.current,
+            calibrationRef.current,
+          );
+          onPaintHexes([coord], brushAction);
+        }
       } else {
         pointerDownOriginRef.current = null;
       }
@@ -510,7 +667,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         lastPinchDistRef.current = null;
       }
 
-      if (interactionModeRef.current === 'pan' || event.button === 1) {
+      if (isMiddlePan || spaceHeldRef.current) {
         setIsPanning(true);
       }
     };
@@ -525,23 +682,40 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
         if (pointers.size === 1) {
           const origin = pointerDownOriginRef.current;
-          if (origin && origin.id === event.pointerId && !origin.moved) {
-            const distFromStart = Math.hypot(
-              local.x - origin.point.x,
-              local.y - origin.point.y,
+          if (origin && origin.id === event.pointerId && origin.isBrushStroke) {
+            const currentImagePt = screenToImage(local, viewportRef.current);
+            const fromImagePt = origin.lastBrushImagePoint ?? currentImagePt;
+            const touched = sampleHexesAlongSegment(
+              fromImagePt,
+              currentImagePt,
+              getImageSize(),
+              hexConfigRef.current,
+              calibrationRef.current,
             );
-            if (distFromStart >= CLICK_DRAG_THRESHOLD_PX) {
-              origin.moved = true;
-              setIsPanning(true);
+            origin.lastBrushImagePoint = currentImagePt;
+            origin.moved = true;
+            if (touched.length > 0) {
+              onPaintHexes(touched, origin.brushAction);
             }
-          }
+          } else {
+            if (origin && origin.id === event.pointerId && !origin.moved) {
+              const distFromStart = Math.hypot(
+                local.x - origin.point.x,
+                local.y - origin.point.y,
+              );
+              if (distFromStart >= CLICK_DRAG_THRESHOLD_PX) {
+                origin.moved = true;
+                setIsPanning(true);
+              }
+            }
 
-          if (!origin || origin.moved || interactionModeRef.current === 'pan') {
-            const dx = local.x - prev.x;
-            const dy = local.y - prev.y;
-            applyViewport(
-              panViewport(viewportRef.current, dx, dy, sizeRef.current, getImageSize()),
-            );
+            if (!origin || origin.moved || origin.button === 1 || spaceHeldRef.current) {
+              const dx = local.x - prev.x;
+              const dy = local.y - prev.y;
+              applyViewport(
+                panViewport(viewportRef.current, dx, dy, sizeRef.current, getImageSize()),
+              );
+            }
           }
         } else if (pointers.size === 2) {
           const pts = Array.from(pointers.values());
@@ -576,11 +750,12 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
     const releasePointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
       const origin = pointerDownOriginRef.current;
-      const wasCleanClick =
+      const wasCleanPrimaryClick =
         event.type === 'pointerup' &&
         origin !== null &&
         origin.id === event.pointerId &&
         !origin.moved &&
+        !origin.isBrushStroke &&
         (event.pointerType !== 'mouse' || event.button === 0);
 
       activePointersRef.current.delete(event.pointerId);
@@ -594,11 +769,30 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         setIsPanning(false);
       }
 
-      if (wasCleanClick && interactionModeRef.current !== 'pan' && onMapClick) {
-        const local = getLocalPoint(event);
-        const imagePoint = screenToImage(local, viewportRef.current);
-        if (isPointInsideImage(imagePoint, getImageSize())) {
+      if (!wasCleanPrimaryClick) return;
+
+      const local = getLocalPoint(event);
+      const imagePoint = screenToImage(local, viewportRef.current);
+      const inside = isPointInsideImage(imagePoint, getImageSize());
+      const mode = interactionModeRef.current;
+
+      if (mode === 'pick-origin' || mode === 'calibrate-scale') {
+        if (inside) {
           onMapClick(imagePoint);
+        }
+        return;
+      }
+
+      if (mode === 'select') {
+        if (inside) {
+          const coord = imagePointToHex(
+            imagePoint,
+            hexConfigRef.current,
+            calibrationRef.current,
+          );
+          onHexClick(coord, event.shiftKey);
+        } else if (!event.shiftKey) {
+          onClearSelection();
         }
       }
     };
@@ -610,7 +804,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     };
 
     const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
-      if (interactionModeRef.current !== 'pan') {
+      if (interactionModeRef.current !== 'select') {
         return;
       }
       const local = getLocalPoint(event);
@@ -623,10 +817,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       );
     };
 
+    const isCrosshairMode = interactionMode !== 'select';
     const containerClass = [
       'map-viewport-container',
       isPanning ? 'is-panning' : '',
-      !isPanning && interactionMode !== 'pan' ? 'is-crosshair' : '',
+      !isPanning && isCrosshairMode ? 'is-crosshair' : '',
     ]
       .filter(Boolean)
       .join(' ');

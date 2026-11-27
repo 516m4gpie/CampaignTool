@@ -1,0 +1,241 @@
+import { describe, expect, it } from 'vitest';
+import {
+  addTagsToHex,
+  createHistoryState,
+  getOrDefaultHexRecord,
+  hexKey,
+  isHexDomainsEnabled,
+  parseTagInput,
+  pushHistoryState,
+  redoHistoryState,
+  removeTagFromHex,
+  setHexCivilizedStatus,
+  summarizeHexSelection,
+  undoHistoryState,
+  updateHexRecords,
+  type HexRecord,
+} from '../src/campaign/hexData';
+import {
+  CAMPAIGN_SCHEMA_VERSION,
+  CAMPAIGN_STORAGE_KEY,
+  LEGACY_STAGE2_STORAGE_KEY,
+  buildCampaignDownloadFilename,
+  createInitialCampaignDocument,
+  loadCampaignFromStorage,
+  parseAndMigrateCampaignDocument,
+  saveCampaignToStorage,
+  serializeCampaignDocument,
+} from '../src/persistence/campaignFile';
+
+describe('Stage 3 hex data model, civilization rules, and bulk editing', () => {
+  it('enforces civilized default farmland + domains enabled while allowing terrain overrides', () => {
+    let hexes: Record<string, HexRecord> = {};
+    const coord = { q: 12, r: 7 };
+
+    // Unedited hex: non-civilized, domains disabled by default, terrain unset
+    const initial = getOrDefaultHexRecord(hexes, coord);
+    expect(initial.civilized).toBe(false);
+    expect(isHexDomainsEnabled(initial)).toBe(false);
+    expect(initial.terrain).toBeNull();
+
+    // Declaring civilized defaults terrain to farmland and enables domains
+    hexes = updateHexRecords(hexes, [coord], (rec) => setHexCivilizedStatus(rec, true));
+    const civilized = getOrDefaultHexRecord(hexes, coord);
+    expect(civilized.civilized).toBe(true);
+    expect(civilized.terrain).toBe('farmland');
+    expect(isHexDomainsEnabled(civilized)).toBe(true);
+
+    // GM can freely change a civilized hex's terrain (e.g., to forest)
+    hexes = updateHexRecords(hexes, [coord], (rec) => ({ ...rec, terrain: 'forest' }));
+    const civilizedForest = getOrDefaultHexRecord(hexes, coord);
+    expect(civilizedForest.civilized).toBe(true);
+    expect(civilizedForest.terrain).toBe('forest');
+
+    // Re-declaring civilized preserves explicit non-null terrain unless forceFarmland is passed
+    hexes = updateHexRecords(hexes, [coord], (rec) => setHexCivilizedStatus(rec, true));
+    expect(getOrDefaultHexRecord(hexes, coord).terrain).toBe('forest');
+  });
+
+  it('keeps domains disabled on non-civilized hexes by default but supports explicit opt-in (e.g. orc/beastmen domains)', () => {
+    let hexes: Record<string, HexRecord> = {};
+    const orcHex = { q: 30, r: 4 };
+
+    // Wild forest hex with no domain override
+    hexes = updateHexRecords(hexes, [orcHex], (rec) => ({ ...rec, terrain: 'dense_forest' }));
+    expect(isHexDomainsEnabled(getOrDefaultHexRecord(hexes, orcHex))).toBe(false);
+
+    // Explicitly enable domains on non-civilized hex (orc domain)
+    hexes = updateHexRecords(hexes, [orcHex], (rec) => ({
+      ...rec,
+      domainsEnabledOverride: true,
+      tags: ['orc-domain'],
+    }));
+    const updated = getOrDefaultHexRecord(hexes, orcHex);
+    expect(updated.civilized).toBe(false);
+    expect(updated.domainsEnabledOverride).toBe(true);
+    expect(isHexDomainsEnabled(updated)).toBe(true);
+    expect(updated.terrain).toBe('dense_forest');
+  });
+
+  it('supports bulk updates, case-insensitive tag deduplication, sparse pruning, and selection summary', () => {
+    const coords = [
+      { q: 10, r: 5 },
+      { q: 11, r: 5 },
+      { q: 12, r: 5 },
+    ];
+    let hexes: Record<string, HexRecord> = {};
+
+    // Bulk declare first two civilized, third remains uncivilized with orc domain override
+    hexes = updateHexRecords(hexes, coords.slice(0, 2), (rec) =>
+      setHexCivilizedStatus(rec, true),
+    );
+    hexes = updateHexRecords(hexes, [coords[2]], (rec) => ({
+      ...rec,
+      terrain: 'hills',
+      domainsEnabledOverride: true,
+    }));
+
+    // Bulk add tags with duplicates/casing variations
+    const parsed = parseTagInput(' borderland ,  Borderland, imperial-road ');
+    expect(parsed).toEqual(['borderland', 'imperial-road']);
+    hexes = updateHexRecords(hexes, coords, (rec) => addTagsToHex(rec, parsed));
+
+    const summary = summarizeHexSelection(hexes, coords);
+    expect(summary.count).toBe(3);
+    expect(summary.civilizedCount).toBe(2);
+    expect(summary.uncivilizedCount).toBe(1);
+    expect(summary.domainsEnabledCount).toBe(3);
+    expect(summary.uncivilizedDomainsCount).toBe(1);
+    expect(summary.commonTerrain).toBe('mixed');
+    expect(summary.allTags).toEqual(['borderland', 'imperial-road']);
+
+    // Removing tag and clearing all fields prunes empty records automatically
+    hexes = updateHexRecords(hexes, [coords[0]], (rec) => ({
+      ...removeTagFromHex(removeTagFromHex(rec, 'BORDERLAND'), 'imperial-road'),
+      civilized: false,
+      terrain: null,
+      notes: '',
+      name: '',
+      domainsEnabledOverride: null,
+    }));
+    expect(hexes[hexKey(coords[0])]).toBeUndefined();
+    expect(Object.keys(hexes)).toHaveLength(2);
+  });
+
+  it('supports bounded undo/redo history for hex edits', () => {
+    let history = createHistoryState<Record<string, HexRecord>>({});
+    const step1 = updateHexRecords(history.present, [{ q: 1, r: 1 }], (r) =>
+      setHexCivilizedStatus(r, true),
+    );
+    history = pushHistoryState(history, step1, 2);
+
+    const step2 = updateHexRecords(history.present, [{ q: 1, r: 1 }], (r) => ({
+      ...r,
+      terrain: 'hills',
+    }));
+    history = pushHistoryState(history, step2, 2);
+
+    expect(history.present['1,1'].terrain).toBe('hills');
+    history = undoHistoryState(history);
+    expect(history.present['1,1'].terrain).toBe('farmland');
+    history = undoHistoryState(history);
+    expect(history.present['1,1']).toBeUndefined();
+    history = redoHistoryState(history);
+    expect(history.present['1,1'].terrain).toBe('farmland');
+  });
+});
+
+describe('Stage 3 versioned campaign persistence and Stage 2 migration', () => {
+  it('round-trips campaign JSON with sorted hex keys and preserves map-independent data', () => {
+    const doc = createInitialCampaignDocument({
+      campaignName: 'Arrat Succession',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+    });
+    doc.hexes6mi = updateHexRecords(
+      doc.hexes6mi,
+      [
+        { q: 25, r: 10 },
+        { q: 5, r: 2 },
+      ],
+      (rec) => ({
+        ...setHexCivilizedStatus(rec, true),
+        tags: ['imperial-heartland'],
+        notes: 'Fertile valley.',
+      }),
+    );
+
+    const json = serializeCampaignDocument(doc);
+    const parsed = parseAndMigrateCampaignDocument(json);
+
+    expect(parsed.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(parsed.campaignName).toBe('Arrat Succession');
+    expect(parsed.mapReference).toEqual({
+      fileName: 'hexless map.webp',
+      width: 5800,
+      height: 6200,
+    });
+    expect(Object.keys(parsed.hexes6mi)).toEqual(['5,2', '25,10']);
+    expect(parsed.hexes6mi['25,10'].terrain).toBe('farmland');
+    expect(parsed.hexes6mi['25,10'].notes).toBe('Fertile valley.');
+    expect(buildCampaignDownloadFilename('Arrat Succession')).toBe(
+      'arrat-succession.c1028.json',
+    );
+  });
+
+  it('rejects malformed JSON and unsupported future schema versions', () => {
+    expect(() => parseAndMigrateCampaignDocument('{not json')).toThrow(/not valid JSON/i);
+    expect(() =>
+      parseAndMigrateCampaignDocument(
+        JSON.stringify({ app: 'C1028', schemaVersion: CAMPAIGN_SCHEMA_VERSION + 1 }),
+      ),
+    ).toThrow(/newer than supported/i);
+    expect(() =>
+      parseAndMigrateCampaignDocument(
+        JSON.stringify({ app: 'OtherApp', schemaVersion: 1 }),
+      ),
+    ).toThrow(/Unsupported campaign file/i);
+  });
+
+  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v1 campaign storage is absent', () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+
+    store.set(
+      LEGACY_STAGE2_STORAGE_KEY,
+      JSON.stringify({
+        config: {
+          visible: true,
+          orientation: 'flat-top',
+          originX: 60.5,
+          originY: 130.0,
+          opacity: 0.75,
+          color: '#22d3ee',
+          lineWidth: 2,
+          showCoordinates: true,
+        },
+        calibration: { pixelsPerMile: 25.5 },
+      }),
+    );
+
+    const migrated = loadCampaignFromStorage(fakeStorage);
+    expect(migrated.calibration.pixelsPerMile).toBe(25.5);
+    expect(migrated.grid.originX).toBe(60.5);
+    expect(migrated.grid.showCoordinates).toBe(true);
+    expect(migrated.hexes6mi).toEqual({});
+
+    // Saving v1 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
+    migrated.hexes6mi = updateHexRecords(migrated.hexes6mi, [{ q: 2, r: 3 }], (r) =>
+      setHexCivilizedStatus(r, true),
+    );
+    saveCampaignToStorage(fakeStorage, migrated);
+    expect(store.has(CAMPAIGN_STORAGE_KEY)).toBe(true);
+    const reloaded = loadCampaignFromStorage(fakeStorage);
+    expect(reloaded.hexes6mi['2,3'].civilized).toBe(true);
+    expect(reloaded.hexes6mi['2,3'].terrain).toBe('farmland');
+  });
+});

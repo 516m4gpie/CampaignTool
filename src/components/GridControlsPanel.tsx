@@ -94,7 +94,7 @@ export function GridControlsPanel({
   const handleStartCalibration = () => {
     setCalibrationError(null);
     if (interactionMode === 'calibrate-scale') {
-      onChangeInteractionMode('pan');
+      onChangeInteractionMode('select');
       onResetCalibrationPoints();
     } else {
       onResetCalibrationPoints();
@@ -123,7 +123,7 @@ export function GridControlsPanel({
           knownMiles: miles,
         },
       });
-      onChangeInteractionMode('pan');
+      onChangeInteractionMode('select');
     } catch (err) {
       setCalibrationError(
         err instanceof Error ? err.message : 'Invalid calibration measurement.',
@@ -308,7 +308,7 @@ export function GridControlsPanel({
             className={`btn btn-full${interactionMode === 'pick-origin' ? ' btn-active-tool' : ''}`}
             onClick={() =>
               onChangeInteractionMode(
-                interactionMode === 'pick-origin' ? 'pan' : 'pick-origin',
+                interactionMode === 'pick-origin' ? 'select' : 'pick-origin',
               )
             }
           >

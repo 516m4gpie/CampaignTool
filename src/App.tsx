@@ -1,5 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createHistoryState,
+  hexKey,
+  parseHexKey,
+  pushHistoryState,
+  redoHistoryState,
+  undoHistoryState,
+  updateHexRecords,
+  type HexRecord,
+  type UndoRedoState,
+} from './campaign/hexData';
 import { GridControlsPanel } from './components/GridControlsPanel';
+import { HexInspectorPanel } from './components/HexInspectorPanel';
 import {
   MapViewport,
   type MapInteractionMode,
@@ -8,12 +20,12 @@ import {
 import {
   ARRAT_DEFAULT_CALIBRATION,
   ARRAT_DEFAULT_HEX_GRID,
-  clampPixelsPerMile,
   formatHexCoord,
   type AxialCoord,
   type HexGridConfig,
   type ScaleCalibration,
 } from './geometry/hexGrid';
+import type { HexOverlayMode } from './map/canvasRenderer';
 import {
   fetchLocalReferenceMaps,
   loadImageFromFile,
@@ -23,75 +35,22 @@ import {
 } from './map/imageLoader';
 import { createSampleCartographicMap } from './map/sampleMap';
 import type { Point } from './map/viewport';
+import {
+  CAMPAIGN_SCHEMA_VERSION,
+  buildCampaignDownloadFilename,
+  loadCampaignFromStorage,
+  parseAndMigrateCampaignDocument,
+  saveCampaignToStorage,
+  serializeCampaignDocument,
+  type CampaignDocumentV1,
+} from './persistence/campaignFile';
 
-const GRID_STORAGE_KEY = 'c1028.stage2.gridConfig.v1';
-
-interface StoredGridState {
-  config: HexGridConfig;
-  calibration: ScaleCalibration;
-}
-
-function loadStoredGridState(): StoredGridState {
-  try {
-    const raw = window.localStorage.getItem(GRID_STORAGE_KEY);
-    if (!raw) {
-      return {
-        config: { ...ARRAT_DEFAULT_HEX_GRID },
-        calibration: { ...ARRAT_DEFAULT_CALIBRATION },
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<StoredGridState>;
-    const cfg = parsed.config;
-    const cal = parsed.calibration;
-    return {
-      config: {
-        ...ARRAT_DEFAULT_HEX_GRID,
-        ...(cfg && typeof cfg.visible === 'boolean' ? { visible: cfg.visible } : {}),
-        ...(cfg && (cfg.orientation === 'flat-top' || cfg.orientation === 'pointy-top')
-          ? { orientation: cfg.orientation }
-          : {}),
-        ...(cfg && typeof cfg.originX === 'number' && Number.isFinite(cfg.originX)
-          ? { originX: cfg.originX }
-          : {}),
-        ...(cfg && typeof cfg.originY === 'number' && Number.isFinite(cfg.originY)
-          ? { originY: cfg.originY }
-          : {}),
-        ...(cfg && typeof cfg.opacity === 'number' && Number.isFinite(cfg.opacity)
-          ? { opacity: Math.min(1, Math.max(0, cfg.opacity)) }
-          : {}),
-        ...(cfg && typeof cfg.color === 'string' && cfg.color.length > 0
-          ? { color: cfg.color }
-          : {}),
-        ...(cfg && typeof cfg.lineWidth === 'number' && Number.isFinite(cfg.lineWidth)
-          ? { lineWidth: Math.min(4, Math.max(0.5, cfg.lineWidth)) }
-          : {}),
-        ...(cfg && typeof cfg.showCoordinates === 'boolean'
-          ? { showCoordinates: cfg.showCoordinates }
-          : {}),
-      },
-      calibration: {
-        pixelsPerMile:
-          cal && typeof cal.pixelsPerMile === 'number'
-            ? clampPixelsPerMile(cal.pixelsPerMile)
-            : ARRAT_DEFAULT_CALIBRATION.pixelsPerMile,
-      },
-    };
-  } catch {
-    return {
-      config: { ...ARRAT_DEFAULT_HEX_GRID },
-      calibration: { ...ARRAT_DEFAULT_CALIBRATION },
-    };
-  }
-}
+type ActiveDrawer = 'none' | 'inspector' | 'grid';
 
 function formatZoomPercent(scale: number): string {
   const pct = scale * 100;
-  if (pct >= 100) {
-    return `${Math.round(pct)}%`;
-  }
-  if (pct >= 10) {
-    return `${pct.toFixed(1)}%`;
-  }
+  if (pct >= 100) return `${Math.round(pct)}%`;
+  if (pct >= 10) return `${pct.toFixed(1)}%`;
   return `${pct.toFixed(2)}%`;
 }
 
@@ -108,14 +67,26 @@ function sourceBadgeLabel(source: LoadedMapImage['source']): string {
 
 export function App() {
   const viewportRef = useRef<MapViewportHandle | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mapFileInputRef = useRef<HTMLInputElement | null>(null);
+  const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  const [initialGrid] = useState<StoredGridState>(() => loadStoredGridState());
-  const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>(initialGrid.config);
-  const [calibration, setCalibration] = useState<ScaleCalibration>(initialGrid.calibration);
-  const [gridPanelOpen, setGridPanelOpen] = useState<boolean>(false);
-  const [interactionMode, setInteractionMode] = useState<MapInteractionMode>('pan');
+  const [initialCampaign] = useState<CampaignDocumentV1>(() =>
+    loadCampaignFromStorage(window.localStorage),
+  );
+  const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
+  const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>(initialCampaign.grid);
+  const [calibration, setCalibration] = useState<ScaleCalibration>(
+    initialCampaign.calibration,
+  );
+  const [hexHistory, setHexHistory] = useState<UndoRedoState<Record<string, HexRecord>>>(
+    () => createHistoryState(initialCampaign.hexes6mi),
+  );
+
+  const [overlayMode, setOverlayMode] = useState<HexOverlayMode>('terrain');
+  const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
+  const [interactionMode, setInteractionMode] = useState<MapInteractionMode>('select');
+  const [selectedHexKeys, setSelectedHexKeys] = useState<Set<string>>(() => new Set());
   const [calibrationPoints, setCalibrationPoints] = useState<{
     pointA: Point | null;
     pointB: Point | null;
@@ -132,20 +103,48 @@ export function App() {
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [statusToast, setStatusToast] = useState<string | null>(null);
   const [sampleNoticeDismissed, setSampleNoticeDismissed] = useState<boolean>(false);
 
-  // Persist Stage 2 grid and calibration settings locally across reloads
-  useEffect(() => {
-    try {
-      const payload: StoredGridState = {
-        config: hexGridConfig,
-        calibration: { pixelsPerMile: calibration.pixelsPerMile },
-      };
-      window.localStorage.setItem(GRID_STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Ignore storage quota or private-mode restrictions
+  const hexRecords = hexHistory.present;
+
+  const selectedCoords = useMemo<AxialCoord[]>(() => {
+    const coords: AxialCoord[] = [];
+    for (const key of selectedHexKeys) {
+      const parsed = parseHexKey(key);
+      if (parsed) coords.push(parsed);
     }
-  }, [hexGridConfig, calibration.pixelsPerMile]);
+    return coords;
+  }, [selectedHexKeys]);
+
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV1 => {
+    return {
+      schemaVersion: CAMPAIGN_SCHEMA_VERSION,
+      app: 'C1028',
+      campaignName: campaignName.trim() || 'Arrat Campaign',
+      updatedAt: new Date().toISOString(),
+      mapReference: {
+        fileName: mapImage.source === 'sample' ? null : mapImage.name,
+        width: mapImage.width,
+        height: mapImage.height,
+      },
+      calibration,
+      grid: hexGridConfig,
+      hexes6mi: hexRecords,
+    };
+  }, [campaignName, mapImage.source, mapImage.name, mapImage.width, mapImage.height, calibration, hexGridConfig, hexRecords]);
+
+  // Auto-save campaign document to browser localStorage whenever data changes
+  useEffect(() => {
+    saveCampaignToStorage(window.localStorage, buildCurrentCampaignDocument());
+  }, [buildCurrentCampaignDocument]);
+
+  // Auto-dismiss transient status toast
+  useEffect(() => {
+    if (!statusToast) return;
+    const timer = window.setTimeout(() => setStatusToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [statusToast]);
 
   const replaceMapImage = useCallback((next: LoadedMapImage) => {
     setMapImage((previous) => {
@@ -157,7 +156,6 @@ export function App() {
     setHoveredHex(null);
   }, []);
 
-  // Revoke any object URL on unmount
   useEffect(() => {
     return () => {
       mapImage.revoke?.();
@@ -170,9 +168,7 @@ export function App() {
     let cancelled = false;
     async function initLocalMaps() {
       const discovered = await fetchLocalReferenceMaps();
-      if (cancelled || discovered.length === 0) {
-        return;
-      }
+      if (cancelled || discovered.length === 0) return;
       setLocalMaps(discovered);
       const first = discovered[0];
       setIsLoading(true);
@@ -189,9 +185,7 @@ export function App() {
           setErrorMessage(err instanceof Error ? err.message : 'Failed to load local map.');
         }
       } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-        }
+        if (!cancelled) setIsLoading(false);
       }
     }
     void initLocalMaps();
@@ -200,7 +194,7 @@ export function App() {
     };
   }, [replaceMapImage]);
 
-  const handleOpenFile = useCallback(
+  const handleOpenMapFile = useCallback(
     async (file: File) => {
       setIsLoading(true);
       setErrorMessage(null);
@@ -217,11 +211,59 @@ export function App() {
     [replaceMapImage],
   );
 
-  const handleFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      void handleOpenFile(file);
+  const handleLoadCampaignFile = useCallback(async (file: File) => {
+    setErrorMessage(null);
+    try {
+      const text = await file.text();
+      const loaded = parseAndMigrateCampaignDocument(text);
+      setCampaignName(loaded.campaignName);
+      setCalibration(loaded.calibration);
+      setHexGridConfig(loaded.grid);
+      setHexHistory(createHistoryState(loaded.hexes6mi));
+      setSelectedHexKeys(new Set());
+      setInteractionMode('select');
+      setCalibrationPoints({ pointA: null, pointB: null });
+      const hexCount = Object.keys(loaded.hexes6mi).length;
+      setStatusToast(`Loaded "${loaded.campaignName}" (${hexCount} edited hexes).`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Failed to load campaign JSON file.',
+      );
     }
+  }, []);
+
+  const handleSaveCampaignFile = useCallback(() => {
+    const doc = buildCurrentCampaignDocument();
+    const json = serializeCampaignDocument(doc);
+    const filename = buildCampaignDownloadFilename(doc.campaignName);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatusToast(`Saved ${filename} (${Object.keys(doc.hexes6mi).length} edited hexes).`);
+  }, [buildCurrentCampaignDocument]);
+
+  const handleResetCampaign = useCallback(() => {
+    setCampaignName('Arrat Campaign');
+    setHexHistory(createHistoryState({}));
+    setSelectedHexKeys(new Set());
+    setStatusToast('Cleared campaign hex data.');
+  }, []);
+
+  const handleMapFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) void handleOpenMapFile(file);
+    event.target.value = '';
+  };
+
+  const handleCampaignFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) void handleLoadCampaignFile(file);
     event.target.value = '';
   };
 
@@ -252,15 +294,10 @@ export function App() {
     setHexGridConfig((prev) => ({ ...prev, visible: !prev.visible }));
   }, []);
 
-  const handleCancelInteractionMode = useCallback(() => {
-    setInteractionMode('pan');
-    setCalibrationPoints({ pointA: null, pointB: null });
-  }, []);
-
   const handleResetArratPreset = useCallback(() => {
     setHexGridConfig({ ...ARRAT_DEFAULT_HEX_GRID });
     setCalibration({ ...ARRAT_DEFAULT_CALIBRATION });
-    setInteractionMode('pan');
+    setInteractionMode('select');
     setCalibrationPoints({ pointA: null, pointB: null });
   }, []);
 
@@ -272,6 +309,69 @@ export function App() {
     [],
   );
 
+  const handleHexClick = useCallback((coord: AxialCoord, additive: boolean) => {
+    const key = hexKey(coord);
+    setSelectedHexKeys((prev) => {
+      if (additive) {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      }
+      return new Set([key]);
+    });
+    setActiveDrawer((curr) => (curr === 'none' ? 'inspector' : curr));
+  }, []);
+
+  const handlePaintHexes = useCallback(
+    (coords: AxialCoord[], action: 'add' | 'remove') => {
+      if (coords.length === 0) return;
+      setSelectedHexKeys((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const coord of coords) {
+          const key = hexKey(coord);
+          if (action === 'add') {
+            if (!next.has(key)) {
+              next.add(key);
+              changed = true;
+            }
+          } else if (next.has(key)) {
+            next.delete(key);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      if (action === 'add') {
+        setActiveDrawer((curr) => (curr === 'none' ? 'inspector' : curr));
+      }
+    },
+    [],
+  );
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedHexKeys(new Set());
+  }, []);
+
+  const handleUpdateSelectedHexes = useCallback(
+    (updater: (current: HexRecord) => HexRecord) => {
+      if (selectedCoords.length === 0) return;
+      setHexHistory((prev) =>
+        pushHistoryState(prev, updateHexRecords(prev.present, selectedCoords, updater)),
+      );
+    },
+    [selectedCoords],
+  );
+
+  const handleUndo = useCallback(() => {
+    setHexHistory((prev) => undoHistoryState(prev));
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setHexHistory((prev) => redoHistoryState(prev));
+  }, []);
+
   const handleMapClick = useCallback(
     (imagePoint: Point) => {
       if (interactionMode === 'pick-origin') {
@@ -281,7 +381,7 @@ export function App() {
           originX: Number(imagePoint.x.toFixed(1)),
           originY: Number(imagePoint.y.toFixed(1)),
         }));
-        setInteractionMode('pan');
+        setInteractionMode('select');
         return;
       }
 
@@ -296,6 +396,15 @@ export function App() {
     },
     [interactionMode],
   );
+
+  const handleEscapeShortcut = useCallback(() => {
+    if (interactionMode !== 'select') {
+      setInteractionMode('select');
+      setCalibrationPoints({ pointA: null, pointB: null });
+    } else if (selectedHexKeys.size > 0) {
+      setSelectedHexKeys(new Set());
+    }
+  }, [interactionMode, selectedHexKeys.size]);
 
   const handleDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
     if (!event.dataTransfer.types.includes('Files')) return;
@@ -314,9 +423,7 @@ export function App() {
     if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDraggingFile(false);
-    }
+    if (dragDepthRef.current === 0) setIsDraggingFile(false);
   };
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
@@ -324,10 +431,16 @@ export function App() {
     dragDepthRef.current = 0;
     setIsDraggingFile(false);
     const file = event.dataTransfer.files?.[0];
-    if (file) {
-      void handleOpenFile(file);
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.json') || file.type === 'application/json') {
+      void handleLoadCampaignFile(file);
+    } else {
+      void handleOpenMapFile(file);
     }
   };
+
+  const isBrushActive =
+    interactionMode === 'paint-select' || interactionMode === 'paint-deselect';
 
   return (
     <div
@@ -342,7 +455,15 @@ export function App() {
           <h1 className="brand-title">C1028</h1>
           <span className="topbar-divider" aria-hidden="true" />
           <div className="map-meta">
-            <span id="map-name-label" className="map-name" title={mapImage.name}>
+            <span
+              id="map-name-label"
+              className={
+                localMaps.length > 1 && selectedLocalUrl
+                  ? 'visually-hidden'
+                  : 'map-name'
+              }
+              title={mapImage.name}
+            >
               {mapImage.name}
             </span>
             <span id="map-dimensions-label" className="map-dimensions">
@@ -373,24 +494,62 @@ export function App() {
 
         <nav className="topbar-controls" aria-label="Map viewer controls">
           <input
-            ref={fileInputRef}
+            ref={mapFileInputRef}
             id="map-file-input"
             type="file"
             accept="image/*"
             className="visually-hidden"
-            onChange={handleFileInputChange}
+            onChange={handleMapFileInputChange}
           />
-          <button
-            id="open-map-btn"
-            type="button"
-            className="btn btn-primary"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isLoading}
-          >
-            {isLoading ? 'Loading…' : 'Open Map Image'}
-          </button>
+          <input
+            ref={campaignFileInputRef}
+            id="campaign-file-input"
+            type="file"
+            accept=".json,application/json"
+            className="visually-hidden"
+            onChange={handleCampaignFileInputChange}
+          />
 
-          <span className="topbar-divider" aria-hidden="true" />
+          <div className="control-group" role="group" aria-label="Selection tools">
+            <button
+              id="tool-select-btn"
+              type="button"
+              className={`btn btn-group-item${interactionMode === 'select' ? ' btn-toggled' : ''}`}
+              title="Click to select hex, drag to pan (V)"
+              onClick={() => {
+                setInteractionMode('select');
+                setCalibrationPoints({ pointA: null, pointB: null });
+              }}
+            >
+              Select
+            </button>
+            <button
+              id="tool-brush-btn"
+              type="button"
+              className={`btn btn-group-item${isBrushActive ? ' btn-toggled' : ''}`}
+              title="Draw over multiple hexes to select them (B · Hold Alt to erase · Space/Middle-drag to pan)"
+              onClick={() => {
+                setInteractionMode((curr) =>
+                  curr === 'paint-select' ? 'select' : 'paint-select',
+                );
+                setCalibrationPoints({ pointA: null, pointB: null });
+              }}
+            >
+              Brush
+            </button>
+          </div>
+
+          <select
+            id="overlay-mode-select"
+            className="local-map-select overlay-select"
+            aria-label="Map hex overlay mode"
+            value={overlayMode}
+            onChange={(e) => setOverlayMode(e.target.value as HexOverlayMode)}
+          >
+            <option value="terrain">Overlay: Terrain</option>
+            <option value="civilization">Overlay: Civilized</option>
+            <option value="none">Overlay: None</option>
+          </select>
 
           <button
             id="toggle-grid-btn"
@@ -400,19 +559,45 @@ export function App() {
             title="Toggle 6-mile hex grid (G)"
             onClick={handleToggleGrid}
           >
-            6-mi Grid
+            Grid
           </button>
 
           <button
             id="open-grid-panel-btn"
             type="button"
-            className={`btn${gridPanelOpen ? ' btn-toggled' : ''}`}
-            aria-expanded={gridPanelOpen}
+            className={`btn${activeDrawer === 'grid' ? ' btn-toggled' : ''}`}
+            aria-expanded={activeDrawer === 'grid'}
             aria-controls="grid-controls-panel"
             title="Configure scale calibration and hex grid alignment"
-            onClick={() => setGridPanelOpen((open) => !open)}
+            onClick={() =>
+              setActiveDrawer((curr) => (curr === 'grid' ? 'none' : 'grid'))
+            }
           >
-            Grid &amp; Scale
+            Scale
+          </button>
+
+          <button
+            id="open-inspector-btn"
+            type="button"
+            className={`btn${activeDrawer === 'inspector' ? ' btn-toggled' : ''}`}
+            aria-expanded={activeDrawer === 'inspector'}
+            aria-controls="hex-inspector-panel"
+            title="Open Hex Inspector & Campaign Save/Load (I)"
+            onClick={() =>
+              setActiveDrawer((curr) => (curr === 'inspector' ? 'none' : 'inspector'))
+            }
+          >
+            Inspector{selectedHexKeys.size > 0 ? ` (${selectedHexKeys.size})` : ''}
+          </button>
+
+          <button
+            id="open-map-btn"
+            type="button"
+            className="btn btn-primary"
+            onClick={() => mapFileInputRef.current?.click()}
+            disabled={isLoading}
+          >
+            {isLoading ? 'Loading…' : 'Open Map'}
           </button>
 
           <span className="topbar-divider" aria-hidden="true" />
@@ -470,59 +655,107 @@ export function App() {
           mapImage={mapImage}
           hexGridConfig={hexGridConfig}
           calibration={calibration}
+          overlayMode={overlayMode}
+          hexRecords={hexRecords}
+          selectedHexKeys={selectedHexKeys}
           interactionMode={interactionMode}
           calibrationPoints={calibrationPoints}
           onScaleChange={setScale}
           onCursorChange={handleCursorChange}
+          onHexClick={handleHexClick}
+          onPaintHexes={handlePaintHexes}
+          onClearSelection={handleClearSelection}
           onMapClick={handleMapClick}
           onToggleGridShortcut={handleToggleGrid}
-          onCancelModeShortcut={handleCancelInteractionMode}
+          onModeShortcut={setInteractionMode}
+          onToggleInspectorShortcut={() =>
+            setActiveDrawer((curr) => (curr === 'inspector' ? 'none' : 'inspector'))
+          }
+          onUndoShortcut={handleUndo}
+          onRedoShortcut={handleRedo}
+          onEscapeShortcut={handleEscapeShortcut}
         />
 
-        {interactionMode !== 'pan' && (
+        {interactionMode !== 'select' && (
           <div id="mode-banner" className="mode-banner" role="status" aria-live="polite">
             <span>
-              {interactionMode === 'pick-origin'
-                ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
-                : !calibrationPoints.pointA
-                  ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
-                  : !calibrationPoints.pointB
-                    ? 'Scale Calibration: Click Point B of the known distance.'
-                    : 'Scale Calibration: Enter known miles in the Grid & Scale panel and click Apply.'}
+              {interactionMode === 'paint-select'
+                ? 'Brush Select: Draw over hexes to select them (Alt-drag to erase · Space/Middle-drag to pan).'
+                : interactionMode === 'paint-deselect'
+                  ? 'Brush Erase: Draw over hexes to remove them from selection.'
+                  : interactionMode === 'pick-origin'
+                    ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
+                    : !calibrationPoints.pointA
+                      ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
+                      : !calibrationPoints.pointB
+                        ? 'Scale Calibration: Click Point B of the known distance.'
+                        : 'Scale Calibration: Enter known miles in the Scale panel and click Apply.'}
             </span>
+            {isBrushActive && (
+              <button
+                id="toggle-brush-erase-btn"
+                type="button"
+                className={`btn btn-xs${interactionMode === 'paint-deselect' ? ' btn-toggled' : ''}`}
+                onClick={() =>
+                  setInteractionMode((curr) =>
+                    curr === 'paint-deselect' ? 'paint-select' : 'paint-deselect',
+                  )
+                }
+              >
+                {interactionMode === 'paint-deselect' ? 'Erasing' : 'Erase Mode'}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-xs"
-              onClick={handleCancelInteractionMode}
+              onClick={() => {
+                setInteractionMode('select');
+                setCalibrationPoints({ pointA: null, pointB: null });
+              }}
             >
-              Cancel (Esc)
+              Done (Esc)
             </button>
           </div>
         )}
 
-        {mapImage.source === 'sample' && !sampleNoticeDismissed && interactionMode === 'pan' && (
-          <aside
-            id="sample-map-notice"
-            className="floating-notice"
-            role="status"
-            aria-live="polite"
-          >
-            <div className="floating-notice-text">
-              <strong>Sample reference sheet active.</strong> No map image was detected in{' '}
-              <code>references/</code>. Drop your map image onto this window, click{' '}
-              <em>Open Map Image</em>, or place it in <code>references/</code> for automatic
-              loading.
-            </div>
+        {mapImage.source === 'sample' &&
+          !sampleNoticeDismissed &&
+          interactionMode === 'select' && (
+            <aside
+              id="sample-map-notice"
+              className="floating-notice"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="floating-notice-text">
+                <strong>Sample reference sheet active.</strong> No map image was detected in{' '}
+                <code>references/</code>. Drop your map image onto this window, click{' '}
+                <em>Open Map</em>, or place it in <code>references/</code> for automatic loading.
+              </div>
+              <button
+                id="dismiss-sample-notice-btn"
+                type="button"
+                className="btn-dismiss"
+                aria-label="Dismiss notice"
+                onClick={() => setSampleNoticeDismissed(true)}
+              >
+                ×
+              </button>
+            </aside>
+          )}
+
+        {statusToast && (
+          <div id="status-toast" className="status-toast" role="status" aria-live="polite">
+            <span>{statusToast}</span>
             <button
-              id="dismiss-sample-notice-btn"
               type="button"
               className="btn-dismiss"
-              aria-label="Dismiss notice"
-              onClick={() => setSampleNoticeDismissed(true)}
+              aria-label="Dismiss status message"
+              onClick={() => setStatusToast(null)}
             >
               ×
             </button>
-          </aside>
+          </div>
         )}
 
         {errorMessage && (
@@ -540,7 +773,7 @@ export function App() {
           </div>
         )}
 
-        {gridPanelOpen && (
+        {activeDrawer === 'grid' && (
           <GridControlsPanel
             config={hexGridConfig}
             calibration={calibration}
@@ -553,7 +786,26 @@ export function App() {
               setCalibrationPoints({ pointA: null, pointB: null })
             }
             onResetArratPreset={handleResetArratPreset}
-            onClose={() => setGridPanelOpen(false)}
+            onClose={() => setActiveDrawer('none')}
+          />
+        )}
+
+        {activeDrawer === 'inspector' && (
+          <HexInspectorPanel
+            campaignName={campaignName}
+            onChangeCampaignName={setCampaignName}
+            hexRecords={hexRecords}
+            selectedCoords={selectedCoords}
+            canUndo={hexHistory.past.length > 0}
+            canRedo={hexHistory.future.length > 0}
+            onUpdateSelectedHexes={handleUpdateSelectedHexes}
+            onClearSelection={handleClearSelection}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onSaveCampaign={handleSaveCampaignFile}
+            onRequestLoadCampaign={() => campaignFileInputRef.current?.click()}
+            onResetCampaign={handleResetCampaign}
+            onClose={() => setActiveDrawer('none')}
           />
         )}
 
@@ -563,16 +815,12 @@ export function App() {
               ? `Image px: ${Math.round(cursorPoint.x)}, ${Math.round(cursorPoint.y)}`
               : 'Image px: —'}
           </span>
-          {hexGridConfig.visible && (
-            <>
-              <span className="hud-separator" aria-hidden="true">
-                ·
-              </span>
-              <span id="cursor-hex-readout" className="hud-hex">
-                {hoveredHex ? `Hex (6 mi): ${formatHexCoord(hoveredHex)}` : 'Hex (6 mi): —'}
-              </span>
-            </>
-          )}
+          <span className="hud-separator" aria-hidden="true">
+            ·
+          </span>
+          <span id="cursor-hex-readout" className="hud-hex">
+            {hoveredHex ? `Hex (6 mi): ${formatHexCoord(hoveredHex)}` : 'Hex (6 mi): —'}
+          </span>
           <span className="hud-separator" aria-hidden="true">
             ·
           </span>
@@ -582,17 +830,24 @@ export function App() {
           <span className="hud-separator" aria-hidden="true">
             ·
           </span>
+          <span id="campaign-count-readout" className="hud-scale">
+            {Object.keys(hexRecords).length} edited
+          </span>
+          <span className="hud-separator" aria-hidden="true">
+            ·
+          </span>
           <span className="hud-hint">
-            Drag to pan · Scroll to zoom · G: grid · 0: fit · 1: 100%
+            Click hex · B: brush · G: grid · I: inspector · Ctrl+Z: undo
           </span>
         </footer>
 
         {isDraggingFile && (
           <div id="drop-overlay" className="drop-overlay" aria-hidden="true">
             <div className="drop-overlay-card">
-              <div className="drop-overlay-title">Drop Map Image to View</div>
+              <div className="drop-overlay-title">Drop Map Image or Campaign JSON</div>
               <div className="drop-overlay-subtitle">
-                PNG, JPEG, WebP, BMP, SVG — original file is read-only and never modified
+                Map images (PNG, WebP, JPG…) load read-only · Campaign files (.json) restore
+                saved hex data
               </div>
             </div>
           </div>

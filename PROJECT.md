@@ -15,10 +15,13 @@ The campaign setting is Arrat, a fantasy polity inspired by the Holy Roman Empir
 The GM already has a drawn map of the setting. The application should eventually provide:
 
 - Import of an existing map image as the geographical background, preserving the original image.
-- Scale calibration, using a known distance or an existing grid reference.
+- Scale calibration and grid alignment, supporting by default:
+  - **(a)** importing a paired hexless map and hex-overlay reference map to automatically derive the grid geometry and alignment,
+  - **(b)** importing a single map with drawn hexes and automatically estimating the grid geometry, or
+  - **(c)** importing a hexless map with no pre-drawn grid and generating/configuring a hex grid directly onto the map (via known-distance calibration or manual scale, orientation, and origin controls).
 - Configurable hexagonal grid alignment, origin, orientation, visibility, and opacity.
 - Smooth pan and zoom.
-- Selection and editing of individual hexes and groups of hexes.
+- Selection and editing of individual hexes and groups of hexes, including drawing/painting over multiple hexes simultaneously.
 - Precise placement of settlements and other geographical features.
 - Persistent campaign data, independent of the original map image.
 
@@ -39,6 +42,7 @@ The exact spatial representation and aggregation method remain design decisions.
 Geographical areas should eventually contain or reference:
 
 - Terrain and land characteristics.
+- Civilization status (`civilized` vs. `non-civilized`) and domain eligibility.
 - Political ownership and domain membership.
 - Development level.
 - Rural and urban population, primarily represented as families or households for game mechanics.
@@ -50,7 +54,11 @@ Geographical areas should eventually contain or reference:
 - Roads, rivers, and other infrastructure.
 - Points of interest, custom tags, and GM notes.
 
-Clicking a hex should reveal its data, related entities, and eventually its demographic and financial summaries. The GM should be able to edit source data directly and inspect derived values without manually maintaining duplicate totals.
+Clicking a hex should reveal its data, related entities, and eventually its demographic and financial summaries. The GM should be able to pick individual hexes to manually edit their data (for example, changing a forest hex to farmland), as well as select many hexes simultaneously by drawing/painting over them for bulk operations (for example, declaring a region civilized).
+
+Declaring hexes **civilized** enables domains and political ownership on them by default and sets their default terrain type to **farmland**, while always allowing the GM to change any civilized hex's terrain to another type. **Non-civilized** hexes have domains disabled by default, but the GM may explicitly enable domains on non-civilized hexes where appropriate (for example, orc domains, beastmen realms, or wilderness territories).
+
+The GM should be able to edit source data directly and inspect derived values without manually maintaining duplicate totals.
 
 ## 4. Domains, ownership, and politics
 
@@ -271,8 +279,8 @@ This roadmap is provisional. Stages may be reordered or subdivided according to 
 |---:|---|
 | 0 | Project initialization and minimal architecture |
 | 1 | Interactive map image viewer |
-| 2 | Scale calibration and 6-mile hex grid |
-| 3 | Hex selection, editing, and persistence |
+| 2 | Scale calibration, 6-mile hex grid generation on hexless maps, and automatic grid detection (paired hexless+hexmap or single hexmap) |
+| 3 | Hex selection (single & draw-over bulk), civilization/domain eligibility, terrain/tags/notes editing, and persistence |
 | 4 | Additional 3-mile and 1-mile grid resolutions |
 | 5 | Settlements and geographical features |
 | 6 | Domains and direct political ownership |

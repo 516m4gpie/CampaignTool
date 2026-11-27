@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 — 2026-11-27 (Stage 3: Hex Selection, Editing & Versioned Persistence)
+
+- Updated `PROJECT.md` and `ROADMAP.md` with dual-image/single-image grid detection and hexless grid generation goals, draw-over multi-hex selection, civilized farmland defaults, and non-civilized domain opt-in semantics.
+- Added pure 6-mile hex data model (`src/campaign/hexData.ts`) with terrain catalog, civilization status (`civilized` defaults unset terrain to `farmland` and enables domains; non-civilized disables domains by default with explicit GM opt-in for orc/beastmen realms), normalized custom tags, GM notes, bulk editing, and bounded undo/redo history.
+- Added single-hex click selection (`Shift+Click` multi-select) and interpolated draw-over **Brush Select** (`B`, `Alt`-drag or Erase Mode to deselect) in `src/components/MapViewport.tsx`.
+- Added **Terrain** and **Civilized / Domain Eligibility** thematic canvas overlays and crisp selected-hex highlights (`src/map/canvasRenderer.ts`).
+- Added collapsible **Hex Inspector & Campaign** drawer (`src/components/HexInspectorPanel.tsx`) and versioned map-independent JSON persistence (`src/persistence/campaignFile.ts`, `schemaVersion: 1`, `localStorage` autosave, Stage 2 migration, Save/Load `.c1028.json`, and drag-and-drop JSON import).
+- Added deterministic unit tests (`tests/campaignPersistence.test.ts`).
+
 ## 0.2.0 — 2026-11-27 (Stage 2: Scale Calibration & 6-Mile Hex Grid)
 
 - Added pure axial hex grid and scale calibration geometry module (`src/geometry/hexGrid.ts`) supporting `flat-top` and `pointy-top` orientations, 2-point distance calibration, visible hex culling, and verified Arrat 6-mile preset (`24.0 px/mi` = `144.0 px` flat-to-flat, origin `(54.3, 122.0)`).

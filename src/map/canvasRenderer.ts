@@ -1,4 +1,10 @@
 import {
+  TERRAIN_BY_ID,
+  hexKey,
+  isHexDomainsEnabled,
+  type HexRecord,
+} from '../campaign/hexData';
+import {
   computeHexMetrics,
   formatHexCoord,
   getHexVertices,
@@ -19,11 +25,16 @@ import {
 
 export type RenderableMapSource = HTMLImageElement | HTMLCanvasElement;
 
+export type HexOverlayMode = 'none' | 'terrain' | 'civilization';
+
 export interface HexGridRenderState {
   config: HexGridConfig;
   calibration: ScaleCalibration;
   hoveredHex?: AxialCoord | null;
   highlightOrigin?: boolean;
+  overlayMode?: HexOverlayMode;
+  hexRecords?: Readonly<Record<string, HexRecord>>;
+  selectedHexKeys?: ReadonlySet<string>;
 }
 
 export interface CalibrationMeasureOverlay {
@@ -50,6 +61,29 @@ const SHADOW_COLOR = 'rgba(0, 0, 0, 0.52)';
 const PIXEL_CRISP_SCALE_THRESHOLD = 3;
 const MIN_SCREEN_HEX_PX_FOR_LABELS = 44;
 
+const CIVILIZED_FILL = 'rgba(216, 176, 88, 0.30)';
+const UNCIVILIZED_DOMAIN_FILL = 'rgba(196, 78, 66, 0.34)';
+const UNCIVILIZED_DOMAIN_STROKE = 'rgba(235, 118, 104, 0.85)';
+const SELECTED_FILL = 'rgba(226, 190, 120, 0.24)';
+const SELECTED_STROKE = '#f0cf85';
+
+function traceHexPath(
+  ctx: CanvasRenderingContext2D,
+  coord: AxialCoord,
+  config: HexGridConfig,
+  calibration: ScaleCalibration,
+  viewport: ViewportState,
+): void {
+  const verts = getHexVertices(coord, config, calibration);
+  const v0 = imageToScreen(verts[0], viewport);
+  ctx.moveTo(v0.x, v0.y);
+  for (let i = 1; i < 6; i++) {
+    const vi = imageToScreen(verts[i], viewport);
+    ctx.lineTo(vi.x, vi.y);
+  }
+  ctx.closePath();
+}
+
 function drawHexGridLayer(
   ctx: CanvasRenderingContext2D,
   viewport: ViewportState,
@@ -58,8 +92,21 @@ function drawHexGridLayer(
   mapBounds: { x: number; y: number; w: number; h: number },
   hexGrid: HexGridRenderState,
 ): void {
-  const { config, calibration, hoveredHex, highlightOrigin } = hexGrid;
-  if (!config.visible || config.opacity <= 0) {
+  const {
+    config,
+    calibration,
+    hoveredHex,
+    highlightOrigin,
+    overlayMode = 'none',
+    hexRecords,
+    selectedHexKeys,
+  } = hexGrid;
+
+  const hasSelection = Boolean(selectedHexKeys && selectedHexKeys.size > 0);
+  const hasOverlay = overlayMode !== 'none' && hexRecords && Object.keys(hexRecords).length > 0;
+  const shouldDrawGridLines = config.visible && config.opacity > 0;
+
+  if (!shouldDrawGridLines && !hasSelection && !hasOverlay && !highlightOrigin) {
     return;
   }
 
@@ -67,7 +114,7 @@ function drawHexGridLayer(
   const screenFlatPx = metrics.flatToFlatPx * viewport.scale;
 
   // Avoid solid soup if zoomed far out where hexes are sub-4px on screen
-  if (screenFlatPx < 4) {
+  if (screenFlatPx < 4 && !hasSelection && !highlightOrigin) {
     return;
   }
 
@@ -83,52 +130,98 @@ function drawHexGridLayer(
   }
 
   ctx.save();
-  // Clip grid cleanly to the map sheet rectangle
+  // Clip overlays cleanly to the map sheet rectangle
   ctx.beginPath();
   ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
   ctx.clip();
 
-  // Single batched stroke pass so shared hex edges composite uniformly with globalAlpha
-  ctx.beginPath();
-  for (const coord of visibleHexes) {
-    const verts = getHexVertices(coord, config, calibration);
-    const v0 = imageToScreen(verts[0], viewport);
-    ctx.moveTo(v0.x, v0.y);
-    for (let i = 1; i < 6; i++) {
-      const vi = imageToScreen(verts[i], viewport);
-      ctx.lineTo(vi.x, vi.y);
+  // 1. Optional Stage 3 thematic fill overlay (Terrain or Civilized / Domain Eligibility)
+  if (hasOverlay && hexRecords) {
+    ctx.globalAlpha = 1;
+    if (overlayMode === 'terrain') {
+      for (const coord of visibleHexes) {
+        const rec = hexRecords[hexKey(coord)];
+        if (!rec || !rec.terrain) continue;
+        const meta = TERRAIN_BY_ID[rec.terrain];
+        ctx.beginPath();
+        traceHexPath(ctx, coord, config, calibration, viewport);
+        ctx.fillStyle = meta.overlayFill;
+        ctx.fill();
+      }
+    } else if (overlayMode === 'civilization') {
+      for (const coord of visibleHexes) {
+        const rec = hexRecords[hexKey(coord)];
+        if (!rec) continue;
+        if (rec.civilized) {
+          ctx.beginPath();
+          traceHexPath(ctx, coord, config, calibration, viewport);
+          ctx.fillStyle = CIVILIZED_FILL;
+          ctx.fill();
+        } else if (isHexDomainsEnabled(rec)) {
+          // Non-civilized hex with explicit domain opt-in (e.g. orc/beastmen domain)
+          ctx.beginPath();
+          traceHexPath(ctx, coord, config, calibration, viewport);
+          ctx.fillStyle = UNCIVILIZED_DOMAIN_FILL;
+          ctx.fill();
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = UNCIVILIZED_DOMAIN_STROKE;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
     }
-    ctx.closePath();
   }
 
-  ctx.globalAlpha = Math.min(1, Math.max(0, config.opacity));
-  ctx.strokeStyle = config.color;
-  ctx.lineWidth = Math.max(0.5, config.lineWidth);
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-
-  // Subtle hovered hex highlight
-  if (hoveredHex) {
-    const verts = getHexVertices(hoveredHex, config, calibration);
+  // 2. Base 6-mile hex grid lines (single batched stroke for uniform alpha)
+  if (shouldDrawGridLines && screenFlatPx >= 4) {
     ctx.beginPath();
-    const v0 = imageToScreen(verts[0], viewport);
-    ctx.moveTo(v0.x, v0.y);
-    for (let i = 1; i < 6; i++) {
-      const vi = imageToScreen(verts[i], viewport);
-      ctx.lineTo(vi.x, vi.y);
+    for (const coord of visibleHexes) {
+      traceHexPath(ctx, coord, config, calibration, viewport);
     }
-    ctx.closePath();
+    ctx.globalAlpha = Math.min(1, Math.max(0, config.opacity));
+    ctx.strokeStyle = config.color;
+    ctx.lineWidth = Math.max(0.5, config.lineWidth);
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
+  // 3. Selected hexes highlight (single or multi-hex brush selection)
+  if (hasSelection && selectedHexKeys) {
+    ctx.beginPath();
+    let drawnSelected = 0;
+    for (const coord of visibleHexes) {
+      if (!selectedHexKeys.has(hexKey(coord))) continue;
+      traceHexPath(ctx, coord, config, calibration, viewport);
+      drawnSelected += 1;
+    }
+    if (drawnSelected > 0) {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = SELECTED_FILL;
+      ctx.fill();
+      ctx.strokeStyle = SELECTED_STROKE;
+      ctx.lineWidth = Math.max(2, config.lineWidth + 0.9);
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+  }
+
+  // 4. Subtle hovered hex highlight
+  if (hoveredHex) {
+    ctx.beginPath();
+    traceHexPath(ctx, hoveredHex, config, calibration, viewport);
     ctx.globalAlpha = 0.14;
     ctx.fillStyle = '#c9a66b';
     ctx.fill();
-    ctx.globalAlpha = Math.min(1, Math.max(0.55, config.opacity + 0.25));
-    ctx.strokeStyle = '#d8b87f';
+    ctx.globalAlpha = Math.min(1, Math.max(0.6, config.opacity + 0.25));
+    ctx.strokeStyle = '#f5dea6';
     ctx.lineWidth = Math.max(1.5, config.lineWidth + 0.5);
     ctx.stroke();
   }
 
-  // Optional axial coordinate labels when zoomed in enough to read comfortably
-  if (config.showCoordinates && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
+  // 5. Optional axial coordinate labels when zoomed in enough to read comfortably
+  if (config.visible && config.showCoordinates && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
     const fontSize = Math.min(13, Math.max(9, Math.round(screenFlatPx * 0.16)));
     ctx.globalAlpha = Math.min(0.92, Math.max(0.45, config.opacity + 0.2));
     ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
@@ -154,7 +247,7 @@ function drawHexGridLayer(
     }
   }
 
-  // Mark origin hex (0, 0) center when actively aligning/picking origin
+  // 6. Origin hex (0, 0) center marker when actively aligning/picking origin
   if (highlightOrigin) {
     const originScreen = imageToScreen(
       { x: config.originX, y: config.originY },
@@ -225,7 +318,6 @@ function drawCalibrationOverlay(
   if (endImage) {
     const screenB = imageToScreen(endImage, viewport);
 
-    // Shadowed brass measuring line
     ctx.lineCap = 'round';
     ctx.strokeStyle = 'rgba(12, 14, 18, 0.75)';
     ctx.lineWidth = 5;
@@ -276,9 +368,8 @@ function drawCalibrationOverlay(
 }
 
 /**
- * Renders the geographical background image and optional hex-grid / scale-calibration
- * overlays into the viewport canvas. Uses source-rectangle clipping for smooth pan/zoom
- * on high-resolution maps (e.g. 5800×6200 px).
+ * Renders the geographical background image, Stage 2 hex grid / calibration overlays,
+ * and Stage 3 thematic fills and hex selection highlights into the viewport canvas.
  */
 export function renderMapViewport({
   ctx,
@@ -297,7 +388,6 @@ export function renderMapViewport({
 
   const visible = computeVisibleImageRect(viewport, viewportSize, imageSize);
 
-  // Dark cartographer desk backdrop (only needed when map edges are inside the viewport)
   if (!visible || !visible.coversViewport) {
     ctx.fillStyle = BACKDROP_COLOR;
     ctx.fillRect(0, 0, viewportSize.width, viewportSize.height);
@@ -313,7 +403,6 @@ export function renderMapViewport({
   const drawW = imageSize.width * viewport.scale;
   const drawH = imageSize.height * viewport.scale;
 
-  // Drop shadow under the map sheet (skip expensive blur when map fills the viewport)
   if (!visible.coversViewport) {
     ctx.save();
     ctx.shadowColor = SHADOW_COLOR;
@@ -325,7 +414,6 @@ export function renderMapViewport({
     ctx.restore();
   }
 
-  // Smooth interpolation at overview/medium zoom; crisp pixels at deep zoom
   const smooth = viewport.scale < PIXEL_CRISP_SCALE_THRESHOLD;
   ctx.imageSmoothingEnabled = smooth;
   if (smooth) {
@@ -344,7 +432,6 @@ export function renderMapViewport({
     visible.dh,
   );
 
-  // Optional Stage 2 hex grid overlay clipped to map sheet
   if (hexGrid) {
     drawHexGridLayer(
       ctx,
@@ -356,12 +443,10 @@ export function renderMapViewport({
     );
   }
 
-  // Optional interactive 2-point distance calibration overlay
   if (calibrationOverlay) {
     drawCalibrationOverlay(ctx, viewport, calibrationOverlay);
   }
 
-  // Crisp subtle framing line around map edges when visible
   if (!visible.coversViewport) {
     ctx.strokeStyle = FRAME_BORDER_COLOR;
     ctx.lineWidth = 1;
