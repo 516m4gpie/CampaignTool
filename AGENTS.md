@@ -11,6 +11,7 @@ The long-term vision is context, not authorization to implement future features.
 - Default to one primary agent and no subagents.
 - Delegate only when a distinct research, implementation, or verification task materially benefits from it. Without explicit authorization, use at most two subagents in total per iteration, at most two concurrently, and one level of delegation. Subagents must not delegate further.
 - Prefer cheaper/faster models for routine bounded tasks when model selection is available. Give each subagent a narrow task and only the necessary context. The primary agent owns integration and verification.
+- Dedicated subagent definitions live in `.agents/agents/` (`rules_lawyer.md` for ACKS II rules research, at most one active and terminated immediately after lookup; `reviewer.md` for fast read-only review of current changes). Follow `.agents/SPAWN_ROUTINES.md` when defining, invoking, and terminating them.
 - These are behavioral limits, not claims about harness-enforced settings. Respect stricter runtime limits if present. Do not invent token budgets, model names, or unsupported configuration parameters.
 - Read targeted files and relevant sections, not the entire repository or rulebook by default. Avoid duplicate research, unnecessary tool calls, excessive logging, and repeated full-context reviews.
 - Do not use autonomous swarms, unbounded retry loops, or open-ended optimization. After two unsuccessful attempts to resolve the same substantive blocker, reassess; if a focused alternative is not evident, report the blocker.

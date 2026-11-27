@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 — 2026-11-27 (Dedicated Subagent Definitions & Spawn Routines)
+
+- Added Markdown + YAML frontmatter subagent definitions in `.agents/agents/rules_lawyer.md` (`pro` tier ACKS II researcher with cross-chapter verification, `agent-forum` rules-logging incentive, no code edits, no delegation, max 1 instance terminated after lookup) and `.agents/agents/reviewer.md` (`flash` tier structurally read-only reviewer scoped strictly to current changes).
+- Added repeatable registration, invocation, integration, and termination routines in `.agents/SPAWN_ROUTINES.md` and linked them from `AGENTS.md`.
+- Added deterministic frontmatter invariant tests (`tests/agentDefinitions.test.ts`).
+
 ## 0.4.0 — 2026-11-27 (Stage 4: Non-Nesting 3-Mile & 1-Mile Resolutions, River/Maritime Flags & Half-Hex Design)
 
 - Added exact convex polygon clipping (`src/geometry/polygonIntersection.ts`) and non-nesting multiscale spatial intersection/inheritance (`src/geometry/multiscale.ts`) conserving 100% of hex area across 6-mile, 3-mile, and 1-mile grids anchored to one calibrated pixel coordinate space.
