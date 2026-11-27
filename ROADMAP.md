@@ -19,3 +19,14 @@ Stages follow `PROJECT.md` Section 16. Only explicitly authorized stages are imp
 | 11 | Domain morale and demographic simulation | Planned |
 | 12 | Campaign time progression and historical records | Planned |
 | 13 | Markets, production, supply and demand, and trade | Planned |
+
+## Future items recorded from GM adjudications (2026-11-27, not yet authorized)
+
+Rule details live in `RULES.md` §3–4.
+
+- **Modifiable terrain features + random generation** (fits after Stage 5 / with Stage 9): every geographical feature (Judges Journal and custom) remains fully editable; add seeded random generation of terrain features (a) for one selected hex and (b) in bulk for all outland (non-civilized) hexes. Civilized hexes may still hold features (manually placed); bulk generation must not overwrite existing features.
+- **Per-hex BtA mining mode** (Stage 9/10): local toggle per hex — *BtA active* (Ore/quarry features do not modify land value; GM defines explicit mines/quarries with miner families) vs. *BtA non-active* (Ore feature modifies land value per JJ terrain encounter).
+- **Wasteland feature lowers land value automatically** (Stage 10).
+- **Settlement "customize" toggle** (Stage 10): per-settlement granular overrides (free city, monopoly, own liturgies, custom urban tax, independent city morale score); defaults derive from settlement type.
+- **C1028 demographic configuration** (Stage 8/11): configurable per-hex limits of growth (default `340/700/1400`), ACKS advancement thresholds, maritime littoral & major-river multiplier scaling, `JJ` p. 404 non-human diversity (`5%` cut-off) and elven/dwarven `+0.5 gp` urban revenue bonuses, optional cultural-diversity morale penalty, independent morale score for large cities.
+- **Side-project — Historical productivity of medieval mining** (pre-Stage 9 research): calculate historical free-family medieval mining output and farming-cap trade-offs to replace *By This Axe*'s slavery-based human mining assumptions.

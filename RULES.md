@@ -5,6 +5,7 @@ This document records verified **ACKS II** mechanics, source citations, C1028 ho
 Sources verified from supplied digital editions (Imperial Imprint, 2nd Printing, Nov 2025):
 - **`RR`**: *ACKS II Revised Rulebook*
 - **`JJ`**: *ACKS II Judges Journal*
+- **`BtA`**: *By This Axe* (Autarch; dwarven domains & mining supplement)
 
 ---
 
@@ -69,9 +70,74 @@ ACKS II wilderness tables organize land into 9 primary categories (`Barrens`, `D
 
 ---
 
-## 3. Open / Unresolved Rule Questions (Deferred to Future Stages)
+## 3. GM Adjudications & Verified Cross-Checks (2026-11-27 — Documented, Not Yet Implemented)
 
-1. **Optional Terrain × Major River Land Value Table (`PROJECT.md` §3 — needed for Stages 8–10):** Baseline ACKS II uses `3d3` gp/family/mo (`RR` p. 338, 341; or flat `6 gp` simplified). Neither `RR` nor `JJ` contains a deterministic Terrain × Major River lookup table (*By This Axe* p. 178 has terrain dice ranges: River `2d3+3`, Clear/Woods `3d3`, Hills/Jungle/Swamp `2d4`, Barren/Desert/Mountains `2d3`). Confirm the exact C1028 table before implementing Stage 10 land revenue.
-2. **Class III/IV Default Cutoff Confirmation:** Confirm whether `2,500` families (all tables) is preferred over `1,750` (`RR` p. 370 prose); `marketClassOverride` already handles individual settlements.
-3. **Configurable `personsPerFamily` & C1028 Density Cut-offs (`PROJECT.md` §5):** Baseline ACKS II is `5` persons/family (`RR` p. 339); confirm C1028 density tiers and urban footprint peasant-cap reduction (noted in GM spreadsheet) when implementing Stage 8 demographics.
-4. **Serfdom Revenue Coefficients & Ecclesiastical Morale Interaction (`PROJECT.md` §§6–7):** Unspecified; deferred to Stages 8–11.
+GM rulings are authoritative C1028 homebrew. Page numbers are printed pages; **`BtA`** = *By This Axe*. Forum record: `agent-forum` issue #8. These rules apply when Stages 8–11 implement the corresponding calculations; every coefficient below must be GM-configurable.
+
+### 3.1 Market Class III cutoff
+Default **`2,500`** urban families (the `1,750` in `RR` p. 370 prose is treated as a province-centre figure). Per-settlement `marketClassOverride` remains.
+
+### 3.2 Hex Land Value (replaces flat `3d3`)
+| Terrain (`BtA` p. 177 + GM ruling) | Land value (gp/peasant family/mo) |
+|---|---|
+| **Any terrain + major river** (`hasRiver`) | **`2d3+3`** (river overrides terrain dice; GM ruling) |
+| Clear, Grassland, Settled (`farmland`), Woods (`forest`), **`dense_forest`**, **`scrubland`** | `3d3` |
+| Hills, Jungle, Swamp | `2d4` |
+| Barren, Desert, Mountains, **`tundra`** | `2d3` |
+
+- **Wasteland** feature (`JJ` p. 66): automatically **−1 LV per Wasteland, minimum 3, stacking**.
+- **Ore / quarry — per-hex mode toggle:**
+  - *BtA active:* LV **not** modified (`BtA` p. 178: LV excludes minerals); GM defines explicit mines/quarries with miner families.
+  - *BtA inactive:* Ore feature modifies LV (`JJ` p. 63): **+1 (min 5)** for stone/iron/copper/silver-lead, **+2 (min 7)** for gemstones/gold.
+- Land improvement (`BtA` p. 183): +1 gp per 25,000 gp, max +3, never above 9.
+
+### 3.3 Persons per family
+Default **`5`** (`RR` p. 339). The `5.86` realm figure (`JJ` p. 440) includes transient mercenaries, hirelings and adventurers.
+
+### 3.4 Limits of growth & classification advancement (C1028 map homebrew)
+| Classification | ACKS II limit (`RR` p. 340) | **C1028 default** |
+|---|---:|---:|
+| Outlands | 185 fam / 6-mi hex | **340** |
+| Borderlands | 375 | **700** |
+| Civilized | 780 | **1,400** |
+
+Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), any one of:
+- Outlands → Borderlands: ≥185 families + road to a small town within 24 mi + morale ≥ +1; **or** ≥5 hexes with ≥925 families + morale ≥ +1; **or** an urban settlement within 72 mi of a friendly city/large town.
+- Borderlands → Civilized: ≥375 families + road + morale ≥ +1; **or** ≥7 hexes with ≥1,200 families + morale ≥ +1; **or** an urban settlement within 48 mi of a friendly city/large town.
+
+**Maritime / river scaling (proportional):** `RR` p. 340 *Littoral Hexes* (optional): adjacent fishable 6-mile water hexes count as territory for limits of growth (i.e. +1 hex-limit each, scaling automatically with 340/700/1,400). A major river (`hasRiver`) scales growth limits via a configurable **multiplier** (exact default value TBD, §4).
+
+### 3.5 Mines, quarries & miner families
+- **Agricultural cap deduction:** miner families are deducted from the hex's agricultural maximum peasant families (`BtA` p. 220 *Limits of Land Usage* deducts human work gangs 1:1; dwarven families do not count, p. 212). C1028 uses **free miner families, not slaves/work gangs** (medieval-Europe model). Exact productivity and conversion math for medieval free-family mining is deferred to a dedicated research side-project (`ROADMAP.md`).
+- **Revenue:** labor revenue only — no land, service, tax or trade revenue (`BtA` p. 212).
+- **Expenses:** count as peasant families for garrison, liturgies, maintenance, tithes and tribute (`BtA` p. 216).
+- **Growth:** count toward population-growth rolls (`BtA` p. 181).
+- **Not serfs** (GM ruling, consistent with BtA's no-landlord-dues rule); may be revised for *Bergrecht* freedoms later. Miner families are part of total population, never added twice.
+- BtA work-gang morale penalties (p. 220) do not apply to free miner families (assumption).
+
+### 3.6 Urban revenue & morale homebrew
+- **Cultural / racial diversity (`JJ` p. 404 *Multiracial Oligarchies — Urban Settlements* + GM ruling):** `+0.5 gp/urban family/mo` additional trade revenue from positive externalities / division of labor, triggered when **non-human population ≥ 5%** (configurable cut-off). No negative domain-morale modifier by default (keep optional editor toggle).
+- **Elven & dwarven mastery bonus:** all **elven and dwarven settlements** gain **`+0.5 gp/urban family/mo`** (master craftsmanship, valuable goods).
+- **Separate city morale score:** cities above a GM-configurable size threshold maintain their **own independent morale score** (not merely a modifier), so a city can rebel independently from rural villagers. Pure homebrew — `RR` p. 352 states urban settlements share domain morale.
+- **Per-settlement "customize" toggle:** granular overrides (free city, monopoly, self-paid liturgies, custom urban tax, separate morale). Defaults always derive from settlement type; overrides never overwrite base data.
+
+### 3.7 Serfdom & ecclesiastical landownership (GM homebrew, adjudicated)
+- **Categories / weights:** full serf 0, 2/3 serf 1/3, 1/3 serf 2/3, freeholder 1 (integer weights 0–3). Full serfs owe baseline ACKS II obligations; partial serfs and freeholders owe reduced, **not necessarily linear**, obligations; freeholders are not tax-exempt.
+- **Freedom morale:** `F = (N_2/3 + 2·N_1/3 + 3·N_free) / (3N)`; +0 if `F < 1/3`, +1 if `1/3 ≤ F < 2/3`, +2 if `F ≥ 2/3` (exact integer comparisons; `N = 0` undefined, handle explicitly). One component of total domain morale.
+- **Church as landlord:** church land share `s` ⇒ `N_church = N_total · s`, `N_lord = N_total − N_church`; church families stay in the territorial population (no double count). Ownership implies no vassalage, jurisdiction change, or separate domain.
+- **Church families — revenue vs. land value & morale (adjudicated):**
+  - **Secular revenue:** church families are counted as **freeholders** for secular revenue purposes (they pay secular taxes and non-landlord dues like freeholders, while their ordinary landlord dues go to the church).
+  - **Land value & domain morale:** church families have their **own independent four-category serfdom distribution** (as peasants belonging to the church as landowner) and are **included together with the rest of the domain's families** using their actual serfdom statuses for land value and domain morale calculations.
+- **Ecclesiastical political domains** (e.g. prince-bishops) use the political domain/vassalage model, not the land-share abstraction.
+
+---
+
+## 4. Open / Unresolved Rule Questions
+
+1. **Historical productivity of medieval mining (side-project, `ROADMAP.md`):** replace BtA's slavery-based human mining assumptions with a medieval free-miner productivity model and exact agricultural-cap deduction ratio.
+2. **Major-river growth-limit multiplier:** exact default multiplier value (configurable).
+3. **Separate city morale score:** exact default size threshold for independent urban morale (configurable).
+4. **Serfdom coefficients & rounding:** exact revenue coefficients for 2/3 serfs, 1/3 serfs, and freeholders (including church families' secular-revenue freeholder rates), and rounding convention for fractional church family shares.
+
+*Resolved 2026-11-27 (see §3):* full terrain × river land value table (including `scrubland`, `dense_forest`, `tundra`), Class III/IV cutoff (`2,500`), `personsPerFamily` (`5`), C1028 growth limits (`340/700/1,400`), major-river scaling form (multiplier), separate city morale score concept, `JJ` p. 404 non-human diversity (`5%` cut-off) & elven/dwarven `+0.5 gp` mastery bonus, church-family revenue (freeholder) vs. land-value/morale (regular peasants/serfs pooled with domain) treatment, miner non-serf status, settlement customization. (Note: the earlier "urban footprint peasant-cap reduction" question was a misreading of miner deduction in the spreadsheet and has been removed.)
+

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — 2026-11-27 (Documentation: GM rules adjudication)
+
+- Recorded GM rulings on the Stage 5 open rule questions, follow-up clarifications, and serfdom/church-property homebrew in `RULES.md` §3 (complete terrain × river land value table including `scrubland`/`dense_forest` `3d3` and `tundra` `2d3`; Wasteland & per-hex BtA/JJ ore mode; C1028 limits of growth `340/700/1,400` with ACKS II advancement thresholds and major-river multiplier; `JJ` p. 404 5% non-human diversity & elven/dwarven `+0.5 gp` urban bonuses; separate city morale score; church-family freeholder secular revenue vs. pooled serfdom morale/land value; settlement "customize" toggle). Added historical medieval mining productivity research side-project and random terrain-feature generation to `ROADMAP.md`; updated `PROJECT.md` §§3, 5, 7–9, 18. No code changes.
+
 ## 0.5.0 — 2026-11-27 (Stage 5: Settlements, Geographical Features, Map Recognition & ACKS II Terrain Types)
 
 - Added verified ACKS II rules documentation (`RULES.md`, researched via `rules_lawyer` and logged in `agent-forum` `#8`) covering the canonical Settlement Types table (`RR` p. 352; `JJ` p. 200, 213), Market Classes (`I`–`VI`), baseline urban revenue formulas, Judges Journal Chapter 2 terrain encounters (`JJ` p. 62–78), and official wilderness terrain types.

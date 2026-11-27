@@ -58,7 +58,7 @@ Clicking a hex should reveal its data, related entities, and eventually its demo
 
 Declaring hexes **civilized** enables domains and political ownership on them by default and sets their default terrain type to **farmland**, while always allowing the GM to change any civilized hex's terrain to another type. **Non-civilized** hexes have domains disabled by default, but the GM may explicitly enable domains on non-civilized hexes where appropriate (for example, orc domains, beastmen realms, or wilderness territories).
 
-**Hex land value note (for future Stages 8–10):** C1028 uses optional rules for hex land value rather than rolling `3d3`. Hex value is determined from a table based on terrain type and the presence of a major river on the hex (exact table values to be verified against the supplied ACKS II rulebooks and GM homebrew when fiscal/demographic calculations are implemented).
+**Hex land value note (for future Stages 8–10):** C1028 uses optional rules for hex land value rather than rolling `3d3`: terrain dice from *By This Axe*, with a major river overriding terrain (`2d3+3`), the Wasteland feature lowering value, and a per-hex toggle deciding whether ore deposits modify land value (Judges Journal) or are modelled as explicit *By This Axe* mines. The adjudicated table is recorded in `RULES.md` §3.2. Terrain features remain fully editable; seeded random feature generation (one hex, or all outland hexes) is a planned roadmap item.
 
 The GM should be able to edit source data directly and inspect derived values without manually maintaining duplicate totals.
 
@@ -91,6 +91,8 @@ Domains should have automatically calculated summaries of territory, population,
 Use families or households as the principal unit for ACKS II domain mechanics, while allowing population in persons to be recorded or derived where appropriate.
 
 C1028 uses medieval-inspired average population densities that differ from standard ACKS II defaults. Both the population density values and the cut-offs between population density tiers (as well as any family-to-person conversion) must be configurable and user-modifiable rather than hardcoded. Major river presence and maritime access (sea, large lakes, etc.) also influence maximum population caps.
+
+For the Arrat map the GM defaults are: per-6-mile-hex limits of growth of **340 / 700 / 1,400** families (outlands / borderlands / civilized, about twice ACKS II), while classification advancement still uses the ACKS II family counts; maritime and major-river access scale those limits proportionally; **5** persons per family. Details and citations: `RULES.md` §3.3–3.4.
 
 Track racial composition and, potentially, cultural composition. Distinguish rural and urban populations and avoid double counting people or families across geographical areas, holdings, settlements, and domain summaries.
 
@@ -149,6 +151,8 @@ Ecclesiastical institutions may also hold territorial and administrative titles.
 
 The model should therefore distinguish the population resident in a territory from the population whose dues generate direct income for its ruler. Secular and ecclesiastical holdings can coexist within the same geographical area.
 
+Ordinary church landownership uses a share abstraction (GM homebrew, `SERFDOM_AND_CHURCH_PROPERTY.md` + GM adjudication): a church land share `s` attributes the same share of rural families to the church (`N_church = N_total · s`, `N_lord = N_total − N_church`). These families remain in the territorial population and pay ordinary landlord dues to the church. For secular revenue purposes they are counted as **freeholders** (paying secular taxes and non-landlord dues like freeholders). For land value and domain morale they retain their own actual serfdom statuses (as peasants belonging to the church as landowner) and are pooled with the rest of the domain's families. Landownership alone creates no vassalage, jurisdiction or separate domain. Rounding of fractional family shares remains unspecified. See `RULES.md` §3.7.
+
 ## 8. Mines and quarries
 
 Mines and quarries are distinct economic features associated with specific geographical locations.
@@ -157,7 +161,7 @@ Their associated families count as part of the domain's peasant population but g
 
 Operations should eventually support location, ownership, resource type, associated families, development or exploitation level, production, income, expenses, and operational status.
 
-Tenure and occupation are distinguishable properties: mining families may also have a degree of serfdom. Whether ordinary peasant obligations apply alongside specialized mining or quarrying income remains to be established from the rules and homebrew decisions.
+Mining families follow *By This Axe*. They earn specialized labor revenue only (no land, service, tax or trade revenue), count as peasant families for expenses, and are **not serfs**. C1028 uses free miner families rather than slaves or work gangs, and they are deducted from the hex's agricultural (peasant) maximum. A per-hex toggle chooses between explicit *By This Axe* mines (ore does not change land value) and the Judges Journal shortcut (ore raises land value). This may be revisited later for special mining freedoms (e.g. *Bergrecht*). See `RULES.md` §3.2 and §3.5.
 
 ## 9. Settlements
 
@@ -176,6 +180,8 @@ Possible properties include:
 - Custom tags and notes.
 
 Settlement markers should be visible and clickable on the map. Urban and rural population accounting must remain explicit when calculating geographical and domain totals.
+
+Every settlement should have a general **"customize"** toggle that exposes granular overrides (for example a free city, a monopoly, self-paid liturgies, custom urban taxes or a separate city morale score) without overwriting the type-derived defaults. C1028 urban homebrew: non-human population ≥ 5% triggers +0.5 gp per urban family (`JJ` p. 404 positive externalities), all elven and dwarven settlements add +0.5 gp per urban family (mastery bonus), and cities above a GM-set size have their own independent morale score so they can rebel separately from rural villagers. A cultural-diversity morale penalty is off by default but available as an option. See `RULES.md` §3.6.
 
 ## 10. Domain management and fiscal calculations
 
@@ -319,15 +325,15 @@ Do not implement hex grids, politics, demographic databases, domain calculations
 
 Resolve these selectively when the corresponding feature is requested:
 
-- Exact tax and revenue coefficients for the four serfdom categories, including which obligations are affected.
-- Treatment of ecclesiastical families in secular and ecclesiastical morale calculations.
-- Exact population density parameters, density-tier cut-offs, maritime/river max-population modifiers, and household-to-person conversions (configurable by the GM).
-- Exact optional-rule hex land value table (by terrain type and major river presence, replacing `3d3`), to be verified against supplied rulebooks and GM overrides.
+- Exact tax and revenue coefficients for the four serfdom categories (including freeholder secular-revenue rates applied to church families) and rounding of fractional church family shares.
+- Historical productivity of medieval free-family mining (research side-project in `ROADMAP.md`, replacing *By This Axe*'s slavery-based human mining assumptions).
+- Default major-river growth-limit multiplier and default size threshold for independent city morale scores (see `RULES.md` §4).
 - Spatial representation of mixed ownership and distribution of quantities across non-nesting hex grids.
-- Whether ordinary peasant dues supplement or are replaced by mining and quarrying income.
 - Definition and mechanical effects of development.
 - Feudal contracts, tribute, and military obligations.
 - Treatment of unpopulated domains and other boundary cases.
 - Exact ACKS II formulas for income, expenses, morale, population change, and markets, to be verified against supplied rulebooks.
+
+*Resolved by GM adjudication (2026-11-27, `RULES.md` §3):* full hex land value table (`scrubland`/`dense_forest` `3d3`, `tundra` `2d3`, river `2d3+3`), C1028 density defaults and persons per family, church-family secular revenue (freeholder) vs. land-value/morale (pooled with domain by actual serfdom), `JJ` p. 404 5% non-human diversity & elven/dwarven `+0.5 gp` bonuses, independent city morale score, and miner non-serf status.
 
 Do not interpret unresolved design questions as permission to invent canonical answers or implement all possible alternatives.
