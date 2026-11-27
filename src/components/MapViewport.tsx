@@ -11,6 +11,11 @@ import {
   type HexResolutionMiles,
   type MultiscaleHexLayers,
 } from '../campaign/hexData';
+import type {
+  CustomFeatureTemplate,
+  GeoFeatureRecord,
+  SettlementRecord,
+} from '../campaign/worldEntities';
 import {
   computeHexMetrics,
   hexCoordEquals,
@@ -21,14 +26,18 @@ import {
 } from '../geometry/hexGrid';
 import { gridConfigForResolution } from '../geometry/multiscale';
 import {
+  hitTestWorldEntity,
   renderMapViewport,
   type CalibrationMeasureOverlay,
+  type DraggingEntityPreview,
   type HexOverlayMode,
+  type WorldEntityRef,
 } from '../map/canvasRenderer';
 import type { LoadedMapImage } from '../map/imageLoader';
 import {
   ZOOM_BUTTON_FACTOR,
   centerImageAtScale,
+  clampPan,
   computeZoomBounds,
   fitImageToViewport,
   isPointInsideImage,
@@ -46,13 +55,16 @@ export type MapInteractionMode =
   | 'paint-select'
   | 'paint-deselect'
   | 'pick-origin'
-  | 'calibrate-scale';
+  | 'calibrate-scale'
+  | 'place-settlement'
+  | 'place-feature';
 
 export interface MapViewportHandle {
   fitToView: () => void;
   resetActualSize: () => void;
   zoomIn: () => void;
   zoomOut: () => void;
+  focusImagePoint: (point: Point, minScale?: number) => void;
 }
 
 interface MapViewportProps {
@@ -62,6 +74,12 @@ interface MapViewportProps {
   calibration: ScaleCalibration;
   overlayMode: HexOverlayMode;
   hexLayers: MultiscaleHexLayers;
+  settlements: readonly SettlementRecord[];
+  features: readonly GeoFeatureRecord[];
+  customFeatureTemplates: readonly CustomFeatureTemplate[];
+  showSettlements: boolean;
+  showFeatures: boolean;
+  selectedEntity: WorldEntityRef | null;
   selectedHexKeys: ReadonlySet<string>;
   coarseHexesWithOverrides: ReadonlySet<string>;
   interactionMode: MapInteractionMode;
@@ -69,6 +87,8 @@ interface MapViewportProps {
   onScaleChange: (scale: number) => void;
   onCursorChange: (point: Point | null, hex: AxialCoord | null) => void;
   onHexClick: (coord: AxialCoord, additive: boolean) => void;
+  onEntityClick: (entity: WorldEntityRef) => void;
+  onEntityMove: (entity: WorldEntityRef, nextImagePoint: Point) => void;
   onPaintHexes: (coords: AxialCoord[], action: 'add' | 'remove') => void;
   onClearSelection: () => void;
   onMapClick: (imagePoint: Point) => void;
@@ -132,6 +152,12 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       calibration,
       overlayMode,
       hexLayers,
+      settlements,
+      features,
+      customFeatureTemplates,
+      showSettlements,
+      showFeatures,
+      selectedEntity,
       selectedHexKeys,
       coarseHexesWithOverrides,
       interactionMode,
@@ -139,6 +165,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       onScaleChange,
       onCursorChange,
       onHexClick,
+      onEntityClick,
+      onEntityMove,
       onPaintHexes,
       onClearSelection,
       onMapClick,
@@ -163,12 +191,20 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const calibrationRef = useRef<ScaleCalibration>(calibration);
     const overlayModeRef = useRef<HexOverlayMode>(overlayMode);
     const hexLayersRef = useRef<MultiscaleHexLayers>(hexLayers);
+    const settlementsRef = useRef<readonly SettlementRecord[]>(settlements);
+    const featuresRef = useRef<readonly GeoFeatureRecord[]>(features);
+    const customTemplatesRef = useRef<readonly CustomFeatureTemplate[]>(customFeatureTemplates);
+    const showSettlementsRef = useRef<boolean>(showSettlements);
+    const showFeaturesRef = useRef<boolean>(showFeatures);
+    const selectedEntityRef = useRef<WorldEntityRef | null>(selectedEntity);
     const selectedHexKeysRef = useRef<ReadonlySet<string>>(selectedHexKeys);
     const coarseOverridesRef = useRef<ReadonlySet<string>>(coarseHexesWithOverrides);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
     const calibrationPointsRef = useRef(calibrationPoints);
 
     const hoveredHexRef = useRef<AxialCoord | null>(null);
+    const hoveredEntityRef = useRef<WorldEntityRef | null>(null);
+    const draggingEntityRef = useRef<DraggingEntityPreview | null>(null);
     const cursorImagePointRef = useRef<Point | null>(null);
     const rafIdRef = useRef<number | null>(null);
     const activePointersRef = useRef<Map<number, Point>>(new Map());
@@ -181,9 +217,13 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       isBrushStroke: boolean;
       brushAction: 'add' | 'remove';
       lastBrushImagePoint: Point | null;
+      hitEntity: WorldEntityRef | null;
+      entityOriginImagePoint: Point | null;
     } | null>(null);
     const lastPinchDistRef = useRef<number | null>(null);
     const [isPanning, setIsPanning] = useState(false);
+    const [isHoveringEntity, setIsHoveringEntity] = useState(false);
+    const [isDraggingEntity, setIsDraggingEntity] = useState(false);
 
     imageRef.current = mapImage;
     hexConfigRef.current = hexGridConfig;
@@ -191,6 +231,12 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     calibrationRef.current = calibration;
     overlayModeRef.current = overlayMode;
     hexLayersRef.current = hexLayers;
+    settlementsRef.current = settlements;
+    featuresRef.current = features;
+    customTemplatesRef.current = customFeatureTemplates;
+    showSettlementsRef.current = showSettlements;
+    showFeaturesRef.current = showFeatures;
+    selectedEntityRef.current = selectedEntity;
     selectedHexKeysRef.current = selectedHexKeys;
     coarseOverridesRef.current = coarseHexesWithOverrides;
     interactionModeRef.current = interactionMode;
@@ -242,7 +288,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         (hexConfigRef.current.visible ||
           mode === 'paint-select' ||
           mode === 'paint-deselect' ||
-          selectedHexKeysRef.current.size > 0) &&
+          selectedHexKeysRef.current.size > 0 ||
+          draggingEntityRef.current !== null) &&
         mode !== 'pick-origin' &&
         mode !== 'calibrate-scale';
 
@@ -257,12 +304,26 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           config: hexConfigRef.current,
           activeResolution: activeResolutionRef.current,
           calibration: calibrationRef.current,
-          hoveredHex: showHoverHex ? hoveredHexRef.current : null,
+          hoveredHex: showHoverHex
+            ? draggingEntityRef.current
+              ? draggingEntityRef.current.targetHexCoord
+              : hoveredHexRef.current
+            : null,
           highlightOrigin: mode === 'pick-origin',
           overlayMode: overlayModeRef.current,
           hexLayers: hexLayersRef.current,
           selectedHexKeys: selectedHexKeysRef.current,
           coarseHexesWithOverrides: coarseOverridesRef.current,
+        },
+        worldEntities: {
+          settlements: settlementsRef.current,
+          features: featuresRef.current,
+          customFeatureTemplates: customTemplatesRef.current,
+          showSettlements: showSettlementsRef.current,
+          showFeatures: showFeaturesRef.current,
+          selectedEntity: selectedEntityRef.current,
+          hoveredEntity: hoveredEntityRef.current,
+          draggingEntity: draggingEntityRef.current,
         },
         calibrationOverlay,
       });
@@ -320,6 +381,30 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       [applyViewport, getImageSize],
     );
 
+    const focusImagePoint = useCallback(
+      (point: Point, minScale = 0.7) => {
+        const size = sizeRef.current;
+        if (size.width <= 0 || size.height <= 0) return;
+        const imageSize = getImageSize();
+        const bounds = computeZoomBounds(size, imageSize);
+        const targetScale = Math.min(
+          bounds.maxScale,
+          Math.max(bounds.minScale, Math.max(viewportRef.current.scale, minScale)),
+        );
+        const next = clampPan(
+          {
+            scale: targetScale,
+            offsetX: size.width / 2 - point.x * targetScale,
+            offsetY: size.height / 2 - point.y * targetScale,
+          },
+          size,
+          imageSize,
+        );
+        applyViewport(next);
+      },
+      [applyViewport, getImageSize],
+    );
+
     useImperativeHandle(
       ref,
       () => ({
@@ -327,8 +412,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         resetActualSize,
         zoomIn: () => zoomByCenter(ZOOM_BUTTON_FACTOR),
         zoomOut: () => zoomByCenter(1 / ZOOM_BUTTON_FACTOR),
+        focusImagePoint,
       }),
-      [fitToView, resetActualSize, zoomByCenter],
+      [fitToView, resetActualSize, zoomByCenter, focusImagePoint],
     );
 
     useEffect(() => {
@@ -356,6 +442,12 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       calibration,
       overlayMode,
       hexLayers,
+      settlements,
+      features,
+      customFeatureTemplates,
+      showSettlements,
+      showFeatures,
+      selectedEntity,
       selectedHexKeys,
       coarseHexesWithOverrides,
       interactionMode,
@@ -366,9 +458,14 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const updateCursorTracking = useCallback(
       (localPoint: Point | null) => {
         if (!localPoint) {
-          const hadHover = hoveredHexRef.current !== null || cursorImagePointRef.current !== null;
+          const hadHover =
+            hoveredHexRef.current !== null ||
+            cursorImagePointRef.current !== null ||
+            hoveredEntityRef.current !== null;
           cursorImagePointRef.current = null;
           hoveredHexRef.current = null;
+          hoveredEntityRef.current = null;
+          setIsHoveringEntity(false);
           onCursorChange(null, null);
           if (hadHover) scheduleRender();
           return;
@@ -377,9 +474,14 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         const imagePoint = screenToImage(localPoint, viewportRef.current);
         const imageSize = getImageSize();
         if (!isPointInsideImage(imagePoint, imageSize)) {
-          const hadHover = hoveredHexRef.current !== null || cursorImagePointRef.current !== null;
+          const hadHover =
+            hoveredHexRef.current !== null ||
+            cursorImagePointRef.current !== null ||
+            hoveredEntityRef.current !== null;
           cursorImagePointRef.current = null;
           hoveredHexRef.current = null;
+          hoveredEntityRef.current = null;
+          setIsHoveringEntity(false);
           onCursorChange(null, null);
           if (hadHover) scheduleRender();
           return;
@@ -393,10 +495,33 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         );
         const hexChanged = !hexCoordEquals(hoveredHexRef.current, nextHex);
         hoveredHexRef.current = nextHex;
+
+        const nextHitEntity =
+          interactionModeRef.current === 'select' && !draggingEntityRef.current
+            ? hitTestWorldEntity(
+                localPoint,
+                viewportRef.current,
+                settlementsRef.current,
+                featuresRef.current,
+                {
+                  showSettlements: showSettlementsRef.current,
+                  showFeatures: showFeaturesRef.current,
+                },
+              )
+            : null;
+        const prevHit = hoveredEntityRef.current;
+        const entityChanged =
+          prevHit?.kind !== nextHitEntity?.kind || prevHit?.id !== nextHitEntity?.id;
+        hoveredEntityRef.current = nextHitEntity;
+        if (entityChanged) {
+          setIsHoveringEntity(nextHitEntity !== null);
+        }
+
         onCursorChange(imagePoint, nextHex);
 
         if (
           hexChanged ||
+          entityChanged ||
           (interactionModeRef.current === 'calibrate-scale' &&
             calibrationPointsRef.current.pointA &&
             !calibrationPointsRef.current.pointB)
@@ -629,6 +754,23 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       };
     };
 
+    const findEntityOrigin = (entity: WorldEntityRef): Point | null => {
+      if (entity.kind === 'settlement') {
+        const match = settlementsRef.current.find((s) => s.id === entity.id);
+        return match ? { x: match.x, y: match.y } : null;
+      }
+      const match = featuresRef.current.find((f) => f.id === entity.id);
+      return match ? { x: match.x, y: match.y } : null;
+    };
+
+    const clampImagePoint = (pt: Point): Point => {
+      const img = getImageSize();
+      return {
+        x: Math.round(Math.min(Math.max(0, pt.x), Math.max(0, img.width)) * 10) / 10,
+        y: Math.round(Math.min(Math.max(0, pt.y), Math.max(0, img.height)) * 10) / 10,
+      };
+    };
+
     const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
       if (event.pointerType === 'mouse' && event.button !== 0 && event.button !== 1) {
         return;
@@ -652,6 +794,21 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
       if (activePointersRef.current.size === 1) {
         const imagePt = screenToImage(local, viewportRef.current);
+        const hitEntity =
+          mode === 'select' && !isMiddlePan && !spaceHeldRef.current && !event.shiftKey
+            ? hitTestWorldEntity(
+                local,
+                viewportRef.current,
+                settlementsRef.current,
+                featuresRef.current,
+                {
+                  showSettlements: showSettlementsRef.current,
+                  showFeatures: showFeaturesRef.current,
+                },
+              )
+            : null;
+        const entityOrigin = hitEntity ? findEntityOrigin(hitEntity) : null;
+
         pointerDownOriginRef.current = {
           id: event.pointerId,
           point: local,
@@ -660,6 +817,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           isBrushStroke: isBrushMode,
           brushAction,
           lastBrushImagePoint: isBrushMode ? imagePt : null,
+          hitEntity,
+          entityOriginImagePoint: entityOrigin,
         };
 
         if (isBrushMode && isPointInsideImage(imagePt, getImageSize())) {
@@ -672,6 +831,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         }
       } else {
         pointerDownOriginRef.current = null;
+        if (draggingEntityRef.current) {
+          draggingEntityRef.current = null;
+          setIsDraggingEntity(false);
+          scheduleRender();
+        }
       }
 
       if (activePointersRef.current.size === 2) {
@@ -710,6 +874,42 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             origin.moved = true;
             if (touched.length > 0) {
               onPaintHexes(touched, origin.brushAction);
+            }
+          } else if (
+            origin &&
+            origin.id === event.pointerId &&
+            origin.hitEntity &&
+            origin.entityOriginImagePoint &&
+            origin.button === 0 &&
+            !spaceHeldRef.current
+          ) {
+            if (!origin.moved) {
+              const distFromStart = Math.hypot(
+                local.x - origin.point.x,
+                local.y - origin.point.y,
+              );
+              if (distFromStart >= CLICK_DRAG_THRESHOLD_PX) {
+                origin.moved = true;
+                setIsDraggingEntity(true);
+              }
+            }
+            if (origin.moved) {
+              const clampedPt = clampImagePoint(screenToImage(local, viewportRef.current));
+              const targetHexCoord = imagePointToHex(
+                clampedPt,
+                getActiveGridConfig(),
+                calibrationRef.current,
+              );
+              draggingEntityRef.current = {
+                kind: origin.hitEntity.kind,
+                id: origin.hitEntity.id,
+                origin: origin.entityOriginImagePoint,
+                current: clampedPt,
+                targetHexCoord,
+              };
+              onCursorChange(clampedPt, targetHexCoord);
+              scheduleRender();
+              return;
             }
           } else {
             if (origin && origin.id === event.pointerId && !origin.moved) {
@@ -764,6 +964,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
     const releasePointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
       const origin = pointerDownOriginRef.current;
+      const activeDrag = draggingEntityRef.current;
+
       const wasCleanPrimaryClick =
         event.type === 'pointerup' &&
         origin !== null &&
@@ -783,6 +985,19 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         setIsPanning(false);
       }
 
+      if (activeDrag && origin && origin.id === event.pointerId) {
+        draggingEntityRef.current = null;
+        setIsDraggingEntity(false);
+        scheduleRender();
+        if (event.type === 'pointerup') {
+          onEntityMove(
+            { kind: activeDrag.kind, id: activeDrag.id },
+            activeDrag.current,
+          );
+        }
+        return;
+      }
+
       if (!wasCleanPrimaryClick) return;
 
       const local = getLocalPoint(event);
@@ -790,12 +1005,21 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       const inside = isPointInsideImage(imagePoint, getImageSize());
       const mode = interactionModeRef.current;
 
-      if (mode === 'pick-origin' || mode === 'calibrate-scale') {
+      if (
+        mode === 'pick-origin' ||
+        mode === 'calibrate-scale' ||
+        mode === 'place-settlement' ||
+        mode === 'place-feature'
+      ) {
         if (inside) onMapClick(imagePoint);
         return;
       }
 
       if (mode === 'select') {
+        if (origin?.hitEntity) {
+          onEntityClick(origin.hitEntity);
+          return;
+        }
         if (inside) {
           const coord = imagePointToHex(
             imagePoint,
@@ -818,6 +1042,20 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
       if (interactionModeRef.current !== 'select') return;
       const local = getLocalPoint(event);
+      if (
+        hitTestWorldEntity(
+          local,
+          viewportRef.current,
+          settlementsRef.current,
+          featuresRef.current,
+          {
+            showSettlements: showSettlementsRef.current,
+            showFeatures: showFeaturesRef.current,
+          },
+        )
+      ) {
+        return;
+      }
       const size = sizeRef.current;
       const imageSize = getImageSize();
       const bounds = computeZoomBounds(size, imageSize);
@@ -830,8 +1068,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const isCrosshairMode = interactionMode !== 'select';
     const containerClass = [
       'map-viewport-container',
-      isPanning ? 'is-panning' : '',
-      !isPanning && isCrosshairMode ? 'is-crosshair' : '',
+      isPanning || isDraggingEntity ? 'is-panning' : '',
+      !isPanning && !isDraggingEntity && isCrosshairMode ? 'is-crosshair' : '',
+      !isPanning && !isDraggingEntity && !isCrosshairMode && isHoveringEntity
+        ? 'is-entity-hover'
+        : '',
     ]
       .filter(Boolean)
       .join(' ');

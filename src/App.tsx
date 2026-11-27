@@ -14,9 +14,18 @@ import {
   withUpdatedLayerForResolution,
   type HexRecord,
   type HexResolutionMiles,
-  type MultiscaleHexLayers,
   type UndoRedoState,
 } from './campaign/hexData';
+import {
+  createStableId,
+  getEntityHexCoord,
+  mergeRecognizedSettlements,
+  type CampaignWorldState,
+  type CustomFeatureTemplate,
+  type FeatureCategory,
+  type GeoFeatureRecord,
+  type SettlementRecord,
+} from './campaign/worldEntities';
 import { GridControlsPanel } from './components/GridControlsPanel';
 import { HexInspectorPanel } from './components/HexInspectorPanel';
 import {
@@ -34,17 +43,21 @@ import {
   ARRAT_DEFAULT_HEX_GRID,
   computeHexMetrics,
   formatHexCoord,
+  hexToImagePoint,
   type AxialCoord,
   type HexGridConfig,
   type ScaleCalibration,
 } from './geometry/hexGrid';
 import {
   computeCoarseHexesWithFineOverrides,
+  gridConfigForResolution,
   resolveHexAtResolution,
 } from './geometry/multiscale';
+import { detectSettlementsFromMapImage } from './geometry/settlementDetector';
 import {
   MIN_SCREEN_HEX_PX_FOR_GRID,
   type HexOverlayMode,
+  type WorldEntityRef,
 } from './map/canvasRenderer';
 import {
   fetchLocalReferenceMaps,
@@ -62,7 +75,7 @@ import {
   parseAndMigrateCampaignDocument,
   saveCampaignToStorage,
   serializeCampaignDocument,
-  type CampaignDocumentV2,
+  type CampaignDocumentV3,
 } from './persistence/campaignFile';
 
 type ActiveDrawer = 'none' | 'inspector' | 'grid';
@@ -91,7 +104,7 @@ export function App() {
   const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  const [initialCampaign] = useState<CampaignDocumentV2>(() =>
+  const [initialCampaign] = useState<CampaignDocumentV3>(() =>
     loadCampaignFromStorage(window.localStorage),
   );
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
@@ -107,15 +120,23 @@ export function App() {
   const [calibration, setCalibration] = useState<ScaleCalibration>(
     initialCampaign.calibration,
   );
-  const [hexHistory, setHexHistory] = useState<UndoRedoState<MultiscaleHexLayers>>(() =>
+  const [worldHistory, setWorldHistory] = useState<UndoRedoState<CampaignWorldState>>(() =>
     createHistoryState({
-      hexes6mi: initialCampaign.hexes6mi,
-      hexes3mi: initialCampaign.hexes3mi,
-      hexes1mi: initialCampaign.hexes1mi,
+      hexLayers: {
+        hexes6mi: initialCampaign.hexes6mi,
+        hexes3mi: initialCampaign.hexes3mi,
+        hexes1mi: initialCampaign.hexes1mi,
+      },
+      settlements: initialCampaign.settlements,
+      features: initialCampaign.features,
+      customFeatureTemplates: initialCampaign.customFeatureTemplates,
     }),
   );
 
   const [overlayMode, setOverlayMode] = useState<HexOverlayMode>('terrain');
+  const [showSettlements, setShowSettlements] = useState<boolean>(true);
+  const [showFeatures, setShowFeatures] = useState<boolean>(true);
+  const [selectedEntity, setSelectedEntity] = useState<WorldEntityRef | null>(null);
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
   const [interactionMode, setInteractionMode] = useState<MapInteractionMode>('select');
   const [selectedHexKeys, setSelectedHexKeys] = useState<Set<string>>(() => new Set());
@@ -135,13 +156,19 @@ export function App() {
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isDetectingGrid, setIsDetectingGrid] = useState<boolean>(false);
+  const [isRecognizingSettlements, setIsRecognizingSettlements] = useState<boolean>(false);
   const [lastDetection, setLastDetection] = useState<GridDetectionResult | null>(null);
   const [detectionError, setDetectionError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [sampleNoticeDismissed, setSampleNoticeDismissed] = useState<boolean>(false);
 
-  const hexLayers = hexHistory.present;
+  const world = worldHistory.present;
+  const hexLayers = world.hexLayers;
+  const settlements = world.settlements;
+  const features = world.features;
+  const customFeatureTemplates = world.customFeatureTemplates;
+
   const layerCounts = useMemo(() => countEditedHexesAcrossLayers(hexLayers), [hexLayers]);
 
   const coarseHexesWithOverrides = useMemo(
@@ -169,7 +196,7 @@ export function App() {
     return coords;
   }, [selectedHexKeys]);
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV2 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV3 => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -185,6 +212,9 @@ export function App() {
       hexes6mi: hexLayers.hexes6mi,
       hexes3mi: hexLayers.hexes3mi,
       hexes1mi: hexLayers.hexes1mi,
+      settlements,
+      features,
+      customFeatureTemplates,
     };
   }, [
     campaignName,
@@ -196,6 +226,9 @@ export function App() {
     hexGridConfig,
     activeResolution,
     hexLayers,
+    settlements,
+    features,
+    customFeatureTemplates,
   ]);
 
   useEffect(() => {
@@ -204,7 +237,7 @@ export function App() {
 
   useEffect(() => {
     if (!statusToast) return;
-    const timer = window.setTimeout(() => setStatusToast(null), 4000);
+    const timer = window.setTimeout(() => setStatusToast(null), 4500);
     return () => window.clearTimeout(timer);
   }, [statusToast]);
 
@@ -285,14 +318,20 @@ export function App() {
           ? loaded.grid.hexMiles
           : 6,
       );
-      setHexHistory(
+      setWorldHistory(
         createHistoryState({
-          hexes6mi: loaded.hexes6mi,
-          hexes3mi: loaded.hexes3mi,
-          hexes1mi: loaded.hexes1mi,
+          hexLayers: {
+            hexes6mi: loaded.hexes6mi,
+            hexes3mi: loaded.hexes3mi,
+            hexes1mi: loaded.hexes1mi,
+          },
+          settlements: loaded.settlements,
+          features: loaded.features,
+          customFeatureTemplates: loaded.customFeatureTemplates,
         }),
       );
       setSelectedHexKeys(new Set());
+      setSelectedEntity(null);
       setInteractionMode('select');
       setCalibrationPoints({ pointA: null, pointB: null });
       const counts = countEditedHexesAcrossLayers({
@@ -300,7 +339,9 @@ export function App() {
         hexes3mi: loaded.hexes3mi,
         hexes1mi: loaded.hexes1mi,
       });
-      setStatusToast(`Loaded "${loaded.campaignName}" (${counts.total} edited hexes).`);
+      setStatusToast(
+        `Loaded "${loaded.campaignName}" (${loaded.settlements.length} settlements, ${loaded.features.length} features, ${counts.total} hexes).`,
+      );
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Failed to load campaign JSON file.',
@@ -321,14 +362,24 @@ export function App() {
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setStatusToast(`Saved ${filename} (${layerCounts.total} edited hexes).`);
-  }, [buildCurrentCampaignDocument, layerCounts.total]);
+    setStatusToast(
+      `Saved ${filename} (${settlements.length} settlements, ${features.length} features, ${layerCounts.total} hexes).`,
+    );
+  }, [buildCurrentCampaignDocument, settlements.length, features.length, layerCounts.total]);
 
   const handleResetCampaign = useCallback(() => {
     setCampaignName('Arrat Campaign');
-    setHexHistory(createHistoryState(createEmptyMultiscaleLayers()));
+    setWorldHistory(
+      createHistoryState({
+        hexLayers: createEmptyMultiscaleLayers(),
+        settlements: [],
+        features: [],
+        customFeatureTemplates: [],
+      }),
+    );
     setSelectedHexKeys(new Set());
-    setStatusToast('Cleared campaign hex data.');
+    setSelectedEntity(null);
+    setStatusToast('Cleared campaign hexes, settlements, and features.');
   }, []);
 
   const handleMapFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -463,6 +514,51 @@ export function App() {
     [runPairedDetection],
   );
 
+  const handleRecognizeSettlements = useCallback(async () => {
+    setIsRecognizingSettlements(true);
+    setErrorMessage(null);
+    await new Promise((resolve) => window.setTimeout(resolve, 16));
+    try {
+      const result = detectSettlementsFromMapImage(mapImage.element, {
+        width: mapImage.width,
+        height: mapImage.height,
+      });
+
+      if (result.candidates.length === 0) {
+        setStatusToast(
+          'No crimson settlement labels detected on this map. Place settlements manually or open the Arrat map.',
+        );
+        return;
+      }
+
+      const merged = mergeRecognizedSettlements(settlements, result.candidates);
+      if (merged.addedCount > 0) {
+        setWorldHistory((prev) =>
+          pushHistoryState(prev, {
+            ...prev.present,
+            settlements: mergeRecognizedSettlements(
+              prev.present.settlements,
+              result.candidates,
+            ).merged,
+          }),
+        );
+      }
+
+      setShowSettlements(true);
+      setStatusToast(
+        merged.addedCount > 0
+          ? `Recognized ${merged.addedCount} settlement${merged.addedCount === 1 ? '' : 's'} from map (${Math.round(result.elapsedMs)} ms${merged.skippedCount > 0 ? ` · ${merged.skippedCount} already present` : ''}). Drag any marker to adjust its hex.`
+          : `All ${result.candidates.length} recognized map settlements are already present.`,
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Settlement label recognition failed.',
+      );
+    } finally {
+      setIsRecognizingSettlements(false);
+    }
+  }, [mapImage, settlements]);
+
   const handleCursorChange = useCallback(
     (point: Point | null, hex: AxialCoord | null) => {
       setCursorPoint(point);
@@ -473,6 +569,7 @@ export function App() {
 
   const handleHexClick = useCallback((coord: AxialCoord, additive: boolean) => {
     const key = hexKey(coord);
+    setSelectedEntity(null);
     setSelectedHexKeys((prev) => {
       if (additive) {
         const next = new Set(prev);
@@ -485,9 +582,97 @@ export function App() {
     setActiveDrawer((curr) => (curr === 'none' ? 'inspector' : curr));
   }, []);
 
+  const handleEntityClick = useCallback(
+    (entity: WorldEntityRef) => {
+      const match =
+        entity.kind === 'settlement'
+          ? settlements.find((s) => s.id === entity.id)
+          : features.find((f) => f.id === entity.id);
+      if (!match) return;
+      const coord = getEntityHexCoord(match, hexGridConfig, activeResolution, calibration);
+      setSelectedEntity(entity);
+      setSelectedHexKeys(new Set([hexKey(coord)]));
+      setActiveDrawer('inspector');
+    },
+    [settlements, features, hexGridConfig, activeResolution, calibration],
+  );
+
+  const handleFocusEntity = useCallback(
+    (entity: WorldEntityRef) => {
+      const match =
+        entity.kind === 'settlement'
+          ? settlements.find((s) => s.id === entity.id)
+          : features.find((f) => f.id === entity.id);
+      if (!match) return;
+      viewportRef.current?.focusImagePoint({ x: match.x, y: match.y }, 0.72);
+    },
+    [settlements, features],
+  );
+
+  const handleSelectEntityFromDirectory = useCallback(
+    (entity: WorldEntityRef) => {
+      handleEntityClick(entity);
+      handleFocusEntity(entity);
+    },
+    [handleEntityClick, handleFocusEntity],
+  );
+
+  const handleEntityMove = useCallback(
+    (entity: WorldEntityRef, nextImagePoint: Point) => {
+      const nextX = Math.round(nextImagePoint.x * 10) / 10;
+      const nextY = Math.round(nextImagePoint.y * 10) / 10;
+      const nextCoord = getEntityHexCoord(
+        { x: nextX, y: nextY },
+        hexGridConfig,
+        activeResolution,
+        calibration,
+      );
+
+      const currentEntity =
+        entity.kind === 'settlement'
+          ? settlements.find((s) => s.id === entity.id)
+          : features.find((f) => f.id === entity.id);
+      if (!currentEntity) return;
+
+      const movedName = currentEntity.name;
+      const prevCoordKey = hexKey(
+        getEntityHexCoord(currentEntity, hexGridConfig, activeResolution, calibration),
+      );
+
+      setWorldHistory((prev) => {
+        if (entity.kind === 'settlement') {
+          return pushHistoryState(prev, {
+            ...prev.present,
+            settlements: prev.present.settlements.map((s) =>
+              s.id === entity.id ? { ...s, x: nextX, y: nextY } : s,
+            ),
+          });
+        }
+        return pushHistoryState(prev, {
+          ...prev.present,
+          features: prev.present.features.map((f) =>
+            f.id === entity.id ? { ...f, x: nextX, y: nextY } : f,
+          ),
+        });
+      });
+
+      const nextCoordKey = hexKey(nextCoord);
+      setSelectedEntity(entity);
+      setSelectedHexKeys(new Set([nextCoordKey]));
+      setActiveDrawer('inspector');
+      if (movedName && prevCoordKey !== nextCoordKey) {
+        setStatusToast(
+          `Moved "${movedName}" to ${activeResolution}-mi Hex ${formatHexCoord(nextCoord)}.`,
+        );
+      }
+    },
+    [settlements, features, hexGridConfig, activeResolution, calibration],
+  );
+
   const handlePaintHexes = useCallback(
     (coords: AxialCoord[], action: 'add' | 'remove') => {
       if (coords.length === 0) return;
+      setSelectedEntity(null);
       setSelectedHexKeys((prev) => {
         let changed = false;
         const next = new Set(prev);
@@ -514,19 +699,17 @@ export function App() {
 
   const handleClearSelection = useCallback(() => {
     setSelectedHexKeys(new Set());
+    setSelectedEntity(null);
   }, []);
 
   /**
    * Edits selected hexes on the active resolution layer.
-   * When creating a brand-new 3-mile or 1-mile override on an inherited hex,
-   * seeds from the hex's resolved inherited view so partial edits (e.g. toggling
-   * Major River or changing terrain) preserve inherited properties cleanly.
    */
   const handleUpdateSelectedHexes = useCallback(
     (updater: (current: HexRecord) => HexRecord) => {
       if (selectedCoords.length === 0) return;
-      setHexHistory((prev) => {
-        const layers = prev.present;
+      setWorldHistory((prev) => {
+        const layers = prev.present.hexLayers;
         const activeLayer = getLayerForResolution(layers, activeResolution);
         const updatedLayer = updateHexRecords(activeLayer, selectedCoords, (storedOrDefault) => {
           const key = hexKey({ q: storedOrDefault.q, r: storedOrDefault.r });
@@ -543,21 +726,257 @@ export function App() {
                 ).record;
           return updater(baseRecord);
         });
-        return pushHistoryState(
-          prev,
-          withUpdatedLayerForResolution(layers, activeResolution, updatedLayer),
-        );
+        return pushHistoryState(prev, {
+          ...prev.present,
+          hexLayers: withUpdatedLayerForResolution(layers, activeResolution, updatedLayer),
+        });
       });
     },
     [selectedCoords, activeResolution, hexGridConfig, calibration],
   );
 
+  const createSettlementRecordAtPoint = useCallback(
+    (point: Point, defaultName?: string): SettlementRecord => ({
+      id: createStableId('stl'),
+      name: defaultName?.trim() || 'New Settlement',
+      x: Math.round(point.x * 10) / 10,
+      y: Math.round(point.y * 10) / 10,
+      settlementType: 'village',
+      urbanFamilies: 150,
+      marketClassOverride: null,
+      isFortified: false,
+      source: 'manual',
+      tags: [],
+      notes: '',
+    }),
+    [],
+  );
+
+  const handleAddSettlementOnHex = useCallback(
+    (coord: AxialCoord) => {
+      const activeCfg = gridConfigForResolution(hexGridConfig, activeResolution);
+      const center = hexToImagePoint(coord, activeCfg, calibration);
+      const targetKey = hexKey(coord);
+
+      const existingInHex = settlements.filter(
+        (s) =>
+          hexKey(getEntityHexCoord(s, hexGridConfig, activeResolution, calibration)) ===
+          targetKey,
+      );
+      const idx = existingInHex.length;
+      const angle = idx * 1.4;
+      const offsetR = idx === 0 ? 0 : Math.min(28, 16 + idx * 4);
+      const pos: Point = {
+        x: center.x + Math.cos(angle) * offsetR,
+        y: center.y + Math.sin(angle) * offsetR,
+      };
+      const hexRec = getLayerForResolution(hexLayers, activeResolution)[targetKey];
+      const baseName =
+        idx === 0 && hexRec?.name.trim()
+          ? hexRec.name.trim()
+          : idx === 0
+            ? 'New Settlement'
+            : `Settlement ${idx + 1}`;
+      const created = createSettlementRecordAtPoint(pos, baseName);
+
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          settlements: [...prev.present.settlements, created],
+        }),
+      );
+
+      setShowSettlements(true);
+      setSelectedEntity({ kind: 'settlement', id: created.id });
+    },
+    [
+      settlements,
+      hexLayers,
+      hexGridConfig,
+      activeResolution,
+      calibration,
+      createSettlementRecordAtPoint,
+    ],
+  );
+
+  const handleToggleSettlementPresence = useCallback(
+    (coord: AxialCoord, present: boolean) => {
+      if (present) {
+        handleAddSettlementOnHex(coord);
+        return;
+      }
+      const targetKey = hexKey(coord);
+      setWorldHistory((prev) => {
+        const remaining = prev.present.settlements.filter(
+          (s) =>
+            hexKey(getEntityHexCoord(s, hexGridConfig, activeResolution, calibration)) !==
+            targetKey,
+        );
+        if (remaining.length === prev.present.settlements.length) return prev;
+        return pushHistoryState(prev, {
+          ...prev.present,
+          settlements: remaining,
+        });
+      });
+      setSelectedEntity((curr) => (curr?.kind === 'settlement' ? null : curr));
+    },
+    [handleAddSettlementOnHex, hexGridConfig, activeResolution, calibration],
+  );
+
+  const handleUpdateSettlement = useCallback(
+    (id: string, patch: Partial<SettlementRecord>) => {
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          settlements: prev.present.settlements.map((s) =>
+            s.id === id ? { ...s, ...patch } : s,
+          ),
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteSettlement = useCallback((id: string) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        settlements: prev.present.settlements.filter((s) => s.id !== id),
+      }),
+    );
+    setSelectedEntity((curr) =>
+      curr?.kind === 'settlement' && curr.id === id ? null : curr,
+    );
+  }, []);
+
+  const handleAddFeatureOnHex = useCallback(
+    (
+      coord: AxialCoord,
+      category: FeatureCategory,
+      subtypeId: string,
+      subtypeLabel: string,
+      name: string,
+    ) => {
+      const activeCfg = gridConfigForResolution(hexGridConfig, activeResolution);
+      const center = hexToImagePoint(coord, activeCfg, calibration);
+      const targetKey = hexKey(coord);
+
+      const existingCount = features.filter(
+        (f) =>
+          hexKey(getEntityHexCoord(f, hexGridConfig, activeResolution, calibration)) ===
+          targetKey,
+      ).length;
+      const angle = (existingCount + 0.5) * 1.5;
+      const offsetR = Math.min(34, 22 + existingCount * 5);
+      const created: GeoFeatureRecord = {
+        id: createStableId('ftr'),
+        name: name.trim() || subtypeLabel,
+        category,
+        subtypeId,
+        subtypeLabel,
+        x: Math.round((center.x + Math.cos(angle) * offsetR) * 10) / 10,
+        y: Math.round((center.y + Math.sin(angle) * offsetR) * 10) / 10,
+        customColor: null,
+        tags: [],
+        notes: '',
+      };
+
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          features: [...prev.present.features, created],
+        }),
+      );
+
+      setShowFeatures(true);
+      setSelectedEntity({ kind: 'feature', id: created.id });
+    },
+    [features, hexGridConfig, activeResolution, calibration],
+  );
+
+  const handleUpdateFeature = useCallback(
+    (id: string, patch: Partial<GeoFeatureRecord>) => {
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          features: prev.present.features.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteFeature = useCallback((id: string) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        features: prev.present.features.filter((f) => f.id !== id),
+      }),
+    );
+    setSelectedEntity((curr) =>
+      curr?.kind === 'feature' && curr.id === id ? null : curr,
+    );
+  }, []);
+
+  const handleAddCustomTemplate = useCallback(
+    (name: string, color: string, summary: string) => {
+      const tpl: CustomFeatureTemplate = {
+        id: createStableId('tpl'),
+        name: name.trim(),
+        color,
+        summary,
+      };
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          customFeatureTemplates: [...prev.present.customFeatureTemplates, tpl],
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleUpdateCustomTemplate = useCallback(
+    (id: string, patch: Partial<CustomFeatureTemplate>) => {
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          customFeatureTemplates: prev.present.customFeatureTemplates.map((t) =>
+            t.id === id ? { ...t, ...patch } : t,
+          ),
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteCustomTemplate = useCallback((id: string) => {
+    setWorldHistory((prev) => {
+      const deleted = prev.present.customFeatureTemplates.find((t) => t.id === id);
+      return pushHistoryState(prev, {
+        ...prev.present,
+        customFeatureTemplates: prev.present.customFeatureTemplates.filter(
+          (t) => t.id !== id,
+        ),
+        features: prev.present.features.map((f) =>
+          f.category === 'custom' && f.subtypeId === id
+            ? {
+                ...f,
+                subtypeId: 'custom:ad_hoc',
+                customColor: f.customColor ?? deleted?.color ?? null,
+              }
+            : f,
+        ),
+      });
+    });
+  }, []);
+
   const handleUndo = useCallback(() => {
-    setHexHistory((prev) => undoHistoryState(prev));
+    setWorldHistory((prev) => undoHistoryState(prev));
   }, []);
 
   const handleRedo = useCallback(() => {
-    setHexHistory((prev) => redoHistoryState(prev));
+    setWorldHistory((prev) => redoHistoryState(prev));
   }, []);
 
   const handleMapClick = useCallback(
@@ -580,19 +999,77 @@ export function App() {
           }
           return { pointA: prev.pointA, pointB: imagePoint };
         });
+        return;
+      }
+
+      if (interactionMode === 'place-settlement') {
+        const created = createSettlementRecordAtPoint(imagePoint, 'New Settlement');
+        const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
+        setWorldHistory((prev) =>
+          pushHistoryState(prev, {
+            ...prev.present,
+            settlements: [...prev.present.settlements, created],
+          }),
+        );
+        setShowSettlements(true);
+        setSelectedEntity({ kind: 'settlement', id: created.id });
+        setSelectedHexKeys(new Set([hexKey(coord)]));
+        setActiveDrawer('inspector');
+        setInteractionMode('select');
+        setStatusToast(
+          `Placed settlement at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`,
+        );
+        return;
+      }
+
+      if (interactionMode === 'place-feature') {
+        const created: GeoFeatureRecord = {
+          id: createStableId('ftr'),
+          name: 'Ruin',
+          category: 'valuable',
+          subtypeId: 'valuable:ruin',
+          subtypeLabel: 'Ruin',
+          x: Math.round(imagePoint.x * 10) / 10,
+          y: Math.round(imagePoint.y * 10) / 10,
+          customColor: null,
+          tags: [],
+          notes: '',
+        };
+        const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
+        setWorldHistory((prev) =>
+          pushHistoryState(prev, {
+            ...prev.present,
+            features: [...prev.present.features, created],
+          }),
+        );
+        setShowFeatures(true);
+        setSelectedEntity({ kind: 'feature', id: created.id });
+        setSelectedHexKeys(new Set([hexKey(coord)]));
+        setActiveDrawer('inspector');
+        setInteractionMode('select');
+        setStatusToast(
+          `Placed geographical feature at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`,
+        );
       }
     },
-    [interactionMode],
+    [
+      interactionMode,
+      createSettlementRecordAtPoint,
+      hexGridConfig,
+      activeResolution,
+      calibration,
+    ],
   );
 
   const handleEscapeShortcut = useCallback(() => {
     if (interactionMode !== 'select') {
       setInteractionMode('select');
       setCalibrationPoints({ pointA: null, pointB: null });
-    } else if (selectedHexKeys.size > 0) {
+    } else if (selectedHexKeys.size > 0 || selectedEntity !== null) {
       setSelectedHexKeys(new Set());
+      setSelectedEntity(null);
     }
-  }, [interactionMode, selectedHexKeys.size]);
+  }, [interactionMode, selectedHexKeys.size, selectedEntity]);
 
   const handleDragEnter = (event: React.DragEvent<HTMLDivElement>) => {
     if (!event.dataTransfer.types.includes('Files')) return;
@@ -862,6 +1339,12 @@ export function App() {
           calibration={calibration}
           overlayMode={overlayMode}
           hexLayers={hexLayers}
+          settlements={settlements}
+          features={features}
+          customFeatureTemplates={customFeatureTemplates}
+          showSettlements={showSettlements}
+          showFeatures={showFeatures}
+          selectedEntity={selectedEntity}
           selectedHexKeys={selectedHexKeys}
           coarseHexesWithOverrides={coarseHexesWithOverrides}
           interactionMode={interactionMode}
@@ -869,6 +1352,8 @@ export function App() {
           onScaleChange={setScale}
           onCursorChange={handleCursorChange}
           onHexClick={handleHexClick}
+          onEntityClick={handleEntityClick}
+          onEntityMove={handleEntityMove}
           onPaintHexes={handlePaintHexes}
           onClearSelection={handleClearSelection}
           onMapClick={handleMapClick}
@@ -889,13 +1374,17 @@ export function App() {
                 ? `Brush Select (${activeResolution}-mi): Draw over hexes to select (Alt-drag to erase · Space/Middle-drag to pan).`
                 : interactionMode === 'paint-deselect'
                   ? `Brush Erase (${activeResolution}-mi): Draw over hexes to remove them from selection.`
-                  : interactionMode === 'pick-origin'
-                    ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
-                    : !calibrationPoints.pointA
-                      ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
-                      : !calibrationPoints.pointB
-                        ? 'Scale Calibration: Click Point B of the known distance.'
-                        : 'Scale Calibration: Enter known miles in the Scale panel and click Apply.'}
+                  : interactionMode === 'place-settlement'
+                    ? 'Place Settlement: Click any location on the map to place a settlement marker.'
+                    : interactionMode === 'place-feature'
+                      ? 'Place Geographical Feature: Click any location on the map to place a feature marker.'
+                      : interactionMode === 'pick-origin'
+                        ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
+                        : !calibrationPoints.pointA
+                          ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
+                          : !calibrationPoints.pointB
+                            ? 'Scale Calibration: Click Point B of the known distance.'
+                            : 'Scale Calibration: Enter known miles in the Scale panel and click Apply.'}
             </span>
             {isBrushActive && (
               <button
@@ -1027,12 +1516,36 @@ export function App() {
             onChangeCampaignName={setCampaignName}
             activeResolution={activeResolution}
             hexLayers={hexLayers}
+            settlements={settlements}
+            features={features}
+            customFeatureTemplates={customFeatureTemplates}
+            showSettlements={showSettlements}
+            showFeatures={showFeatures}
+            selectedEntity={selectedEntity}
+            interactionMode={interactionMode}
+            isRecognizingSettlements={isRecognizingSettlements}
             hexGridConfig={hexGridConfig}
             calibration={calibration}
             selectedCoords={selectedCoords}
-            canUndo={hexHistory.past.length > 0}
-            canRedo={hexHistory.future.length > 0}
+            canUndo={worldHistory.past.length > 0}
+            canRedo={worldHistory.future.length > 0}
             onUpdateSelectedHexes={handleUpdateSelectedHexes}
+            onToggleSettlementPresence={handleToggleSettlementPresence}
+            onAddSettlementOnHex={handleAddSettlementOnHex}
+            onUpdateSettlement={handleUpdateSettlement}
+            onDeleteSettlement={handleDeleteSettlement}
+            onAddFeatureOnHex={handleAddFeatureOnHex}
+            onUpdateFeature={handleUpdateFeature}
+            onDeleteFeature={handleDeleteFeature}
+            onAddCustomTemplate={handleAddCustomTemplate}
+            onUpdateCustomTemplate={handleUpdateCustomTemplate}
+            onDeleteCustomTemplate={handleDeleteCustomTemplate}
+            onToggleShowSettlements={setShowSettlements}
+            onToggleShowFeatures={setShowFeatures}
+            onRecognizeSettlements={() => void handleRecognizeSettlements()}
+            onChangeInteractionMode={setInteractionMode}
+            onSelectEntityFromDirectory={handleSelectEntityFromDirectory}
+            onFocusEntity={handleFocusEntity}
             onClearSelection={handleClearSelection}
             onUndo={handleUndo}
             onRedo={handleRedo}
@@ -1067,13 +1580,13 @@ export function App() {
             ·
           </span>
           <span id="campaign-count-readout" className="hud-scale">
-            {layerCounts.total} edited
+            {settlements.length} towns · {features.length} features · {layerCounts.total} hexes
           </span>
           <span className="hud-separator" aria-hidden="true">
             ·
           </span>
           <span className="hud-hint">
-            Click hex · B: brush · G: grid · I: inspector · Ctrl+Z: undo
+            Click hex/pin · Drag pin to move · B: brush · G: grid · I: inspector
           </span>
         </footer>
 

@@ -17,7 +17,7 @@
 4. **Optional native desktop packaging later without rewrite:**
    - If a standalone Windows `.exe` wrapper is ever wanted, Tauri or Electron can wrap this exact web frontend with minimal glue, without imposing heavy native build prerequisites today.
 
-## Immediate Architectural Boundaries (Stages 1–4)
+## Immediate Architectural Boundaries (Stages 1–5)
 
 Key boundaries are separated so spatial, political, and simulation stages can evolve independently:
 
@@ -30,6 +30,8 @@ Key boundaries are separated so spatial, political, and simulation stages can ev
 - **Automatic hex grid detection (`src/geometry/gridDetector.ts`):**
   - Pure TypeScript signal-processing module (zero backend or native dependencies) operating on 1:1 native-pixel analysis crops (up to `2200 × 2200 px` centered) so even 36 MP+ maps stay fast and low-memory in browser memory.
   - Supports both **(a) paired detection** (coherence-filtered max-channel pixel subtraction between a hexless map and hex-overlay map) and **(b) single-image estimation** (thin-line straight-ridge projection separating hex edges from map artwork), with detrended autocorrelation, iterative fundamental-period reduction, two-pass OLS regression, and matched-filter orthogonal phase alignment for both `flat-top` and `pointy-top` orientations.
+- **Map settlement label recognition (`src/geometry/settlementDetector.ts`):**
+  - Pure client-side pixel segmentation scanning the loaded map canvas for crimson settlement label clusters (`detectRedLabelClustersFromRgba`) and matching them against the visually verified 57-settlement Arrat catalog (`ARRAT_RECOGNIZED_SETTLEMENTS`, storing both label centers and building-icon anchors) while creating draggable `"Detected Settlement #N"` placeholders on custom/other maps.
 - **Multiscale spatial representation & aggregation (`src/geometry/polygonIntersection.ts`, `src/geometry/multiscale.ts`):**
   - **One anchored coordinate frame:** 6-mile (`144 px`), 3-mile (`72 px`), and 1-mile (`24 px`) grids all share the exact same `originX`, `originY`, `orientation`, and `pixelsPerMile` in original image-pixel space.
   - **Exact non-nesting geometry:** Regular hex grids at 6 / 3 / 1 miles do not form parent-child tilings (e.g., a 6-mile hex intersects 1 full centered 3-mile hex + 6 half-overlapping 3-mile hexes = exact `4.000` three-mile hexes). `clipConvexPolygon` (Sutherland–Hodgman) and `findIntersectingHexes` compute exact overlap area fractions $w(A \cap B) = \text{Area}(P_A \cap P_B) / \text{Area}(P_A)$ summing to `1.000000` across all overlapping target hexes, guaranteeing zero duplication or loss of territory, population, or resources.
@@ -38,20 +40,23 @@ Key boundaries are separated so spatial, political, and simulation stages can ev
   - Domain borders and territory pieces will reference a hex plus an optional half-hex selector:
     `HexPartSelector = { kind: 'full' } | { kind: 'half'; axis: 'horizontal' | 'vertical' | 'diag-ne-sw' | 'diag-nw-se'; side: 'negative' | 'positive' }`.
   - Each half-hex is computed by clipping the hex's 6-vertex polygon against the oriented half-plane through its center along the chosen axis (`getHexPartPolygon`), producing an exact convex polygon of area `0.5 × fullHexArea`.
-  - Because every half-hex is a standard convex polygon in canonical image-pixel space, it plugs directly into `clipConvexPolygon` / `polygonIntersectionArea` for exact cross-resolution aggregation and conflict detection (complementary halves along the same axis partition a hex with `0.0` overlap and `1.0` total area; conflicting orthogonal halves such as North + East are detected automatically via positive intersection area).
 - **Hex geographic & civilization data (`src/campaign/hexData.ts`):**
-  - Pure sparse `HexRecord` model keyed by canonical axial identifier `"${q},${r}"` within its resolution layer (`name`, `civilized`, `domainsEnabledOverride`, `terrain`, `hasRiver`, `hasMaritimeAccess`, `tags`, `notes`), plus bulk update helpers, selection summaries, and a bounded 50-step immutable undo/redo stack across all resolution layers.
+  - Pure sparse `HexRecord` model keyed by canonical axial identifier `"${q},${r}"` within its resolution layer (`name`, `civilized`, `domainsEnabledOverride`, `terrain` across all official ACKS II terrain categories plus `farmland`/`dense_forest`/`water`, `hasRiver`, `hasMaritimeAccess`, `tags`, `notes`).
+  - Strictly separates base hex **Terrain Type** from discrete **Geographical Features**.
   - Enforces the domain-eligibility invariant: `isHexDomainsEnabled(hex) = hex.domainsEnabledOverride ?? hex.civilized`.
+- **Settlements & geographical features (`src/campaign/worldEntities.ts`):**
+  - Independent map entities (`SettlementRecord`, `GeoFeatureRecord`, `CustomFeatureTemplate`) anchored by authoritative image pixel coordinates `(x, y)`. Containing hex at 6-mi / 3-mi / 1-mi resolution is always derived via `imagePointToHex`, so dragging any marker across hex borders or switching grid resolutions never desynchronizes, duplicates, or loses entities. Multiple settlements may occupy the same hex.
+  - Implements the verified ACKS II Settlement Types table (`RR` p. 352; `JJ` p. 200, 213) with family population thresholds, Market Classes (`I`–`VI`), explicit GM `marketClassOverride`, and inspectable baseline monthly urban revenue (`computeSettlementUrbanRevenue`), plus all Judges Journal Chapter 2 **Valuable**, **Unique**, **Dangerous**, and **Lair** geographical features and user-modifiable custom templates.
 - **Versioned campaign persistence (`src/persistence/campaignFile.ts`):**
-  - Independent of the original map image (`schemaVersion: 2`, `app: "C1028"`, `mapReference` metadata only, `calibration`, `grid`, and sparse sorted `hexes6mi`, `hexes3mi`, `hexes1mi`).
-  - Supports deterministic JSON export/import with schema validation, browser `localStorage` autosave (`c1028.campaign.v2`), and lossless automatic migration from `schemaVersion: 1` JSON/`localStorage` (`c1028.campaign.v1`) and Stage 2 (`c1028.stage2.gridConfig.v1`).
+  - Independent of the original map image (`schemaVersion: 3`, `app: "C1028"`, `mapReference` metadata only, `calibration`, `grid`, sparse sorted `hexes6mi`/`hexes3mi`/`hexes1mi`, `settlements`, `features`, and `customFeatureTemplates`).
+  - Supports deterministic JSON export/import with schema validation, browser `localStorage` autosave (`c1028.campaign.v3`), and lossless automatic migration from `schemaVersion: 2`, `schemaVersion: 1`, and Stage 2 storage.
 - **Map & overlay rendering (`src/map/canvasRenderer.ts`):**
-  - Stateless `renderMapViewport(...)` function rendering the clipped raster map, multiscale thematic overlays (`Terrain` and `Civilized / Domain Eligibility`, including inherited regional fills, direct fine-override outlines, and coarse-hex override indicator pips), batched active-resolution hex edges (auto-culled below `7 px` screen hex height for 60fps at 1-mile overview zoom), selection highlights, hover highlight, and calibration tools.
+  - Stateless `renderMapViewport(...)` rendering the clipped raster map, multiscale thematic overlays, batched active-resolution hex edges (auto-culled below `7 px` screen hex height), tiered brass settlement markers with fortification rings and Market Class labels, category-coded geometric feature markers, live entity drag tethers with target-hex badges, selection/hover highlights, and calibration tools, plus screen-space `hitTestWorldEntity`.
 - **Read-only image loading (`src/map/imageLoader.ts` & `vite.config.ts`):**
   - Original map images are never mutated or copied into version control.
   - Read-only Vite middleware (`/__local-maps/`) discovers image files placed in the gitignored `references/` directory (with path-traversal validation); standard file picking and drag-and-drop handle arbitrary local map images and `.json` campaign files.
-- **UI shell (`src/App.tsx`, `src/components/MapViewport.tsx`, `src/components/GridControlsPanel.tsx`, `src/components/HexInspectorPanel.tsx`):**
-  - Thin interactive shell managing pointer/wheel/keyboard input, `6m / 3m / 1m` resolution switching, interpolated brush hex selection, viewport preservation across same-dimension reference maps, and collapsible **Scale** and **Inspector** drawers.
+- **UI shell (`src/App.tsx`, `src/components/MapViewport.tsx`, `src/components/GridControlsPanel.tsx`, `src/components/HexInspectorPanel.tsx`, `src/components/WorldEntitiesSection.tsx`):**
+  - Thin interactive shell managing pointer/wheel/keyboard input, `6m / 3m / 1m` resolution switching, interpolated brush hex selection, direct canvas dragging of settlement and feature markers across hexes, single-hex settlement presence checkbox + inline editors, unified 50-step `CampaignWorldState` undo/redo, and collapsible **Scale** and **Inspector** drawers.
 
 ## Future Module Layout (Not Yet Implemented)
 

@@ -7,11 +7,15 @@ export const SUPPORTED_RESOLUTIONS: readonly HexResolutionMiles[] = [6, 3, 1] as
 export type TerrainType =
   | 'farmland'
   | 'plains'
+  | 'scrubland'
   | 'forest'
   | 'dense_forest'
+  | 'jungle'
   | 'hills'
   | 'mountains'
   | 'marsh'
+  | 'desert'
+  | 'tundra'
   | 'water'
   | 'wasteland';
 
@@ -27,15 +31,21 @@ export interface TerrainMeta {
 export const TERRAIN_CATALOG: readonly TerrainMeta[] = [
   {
     id: 'farmland',
-    label: 'Farmland',
+    label: 'Farmland (Civilized)',
     overlayFill: 'rgba(216, 179, 86, 0.34)',
     swatchColor: '#d8b356',
   },
   {
     id: 'plains',
-    label: 'Plains / Grassland',
+    label: 'Grassland / Plains',
     overlayFill: 'rgba(167, 194, 107, 0.30)',
     swatchColor: '#a7c26b',
+  },
+  {
+    id: 'scrubland',
+    label: 'Scrubland / Brush',
+    overlayFill: 'rgba(154, 158, 92, 0.34)',
+    swatchColor: '#9a9e5c',
   },
   {
     id: 'forest',
@@ -45,9 +55,15 @@ export const TERRAIN_CATALOG: readonly TerrainMeta[] = [
   },
   {
     id: 'dense_forest',
-    label: 'Dense Forest',
+    label: 'Dense Forest / Taiga',
     overlayFill: 'rgba(34, 92, 56, 0.42)',
     swatchColor: '#225c38',
+  },
+  {
+    id: 'jungle',
+    label: 'Jungle',
+    overlayFill: 'rgba(42, 128, 76, 0.40)',
+    swatchColor: '#2a804c',
   },
   {
     id: 'hills',
@@ -63,9 +79,21 @@ export const TERRAIN_CATALOG: readonly TerrainMeta[] = [
   },
   {
     id: 'marsh',
-    label: 'Marsh / Swamp',
+    label: 'Swamp / Marsh',
     overlayFill: 'rgba(84, 136, 124, 0.38)',
     swatchColor: '#54887c',
+  },
+  {
+    id: 'desert',
+    label: 'Desert',
+    overlayFill: 'rgba(214, 174, 106, 0.38)',
+    swatchColor: '#d6ae6a',
+  },
+  {
+    id: 'tundra',
+    label: 'Tundra / Glacier',
+    overlayFill: 'rgba(176, 196, 206, 0.38)',
+    swatchColor: '#b0c4ce',
   },
   {
     id: 'water',
@@ -75,7 +103,7 @@ export const TERRAIN_CATALOG: readonly TerrainMeta[] = [
   },
   {
     id: 'wasteland',
-    label: 'Wasteland / Barren',
+    label: 'Barrens / Wasteland',
     overlayFill: 'rgba(156, 98, 76, 0.38)',
     swatchColor: '#9c624c',
   },

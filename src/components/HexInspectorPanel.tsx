@@ -16,20 +16,64 @@ import {
   type MultiscaleHexLayers,
   type TerrainType,
 } from '../campaign/hexData';
+import {
+  getFeaturesInHex,
+  getSettlementsInHex,
+  type CustomFeatureTemplate,
+  type FeatureCategory,
+  type GeoFeatureRecord,
+  type SettlementRecord,
+} from '../campaign/worldEntities';
 import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
 import { resolveHexAtResolution, type ResolvedHexView } from '../geometry/multiscale';
+import type { WorldEntityRef } from '../map/canvasRenderer';
+import type { MapInteractionMode } from './MapViewport';
+import {
+  HexSettlementsAndFeaturesSection,
+  WorldEntitiesOverviewSection,
+} from './WorldEntitiesSection';
 
 interface HexInspectorPanelProps {
   campaignName: string;
   onChangeCampaignName: (name: string) => void;
   activeResolution: HexResolutionMiles;
   hexLayers: MultiscaleHexLayers;
+  settlements: readonly SettlementRecord[];
+  features: readonly GeoFeatureRecord[];
+  customFeatureTemplates: readonly CustomFeatureTemplate[];
+  showSettlements: boolean;
+  showFeatures: boolean;
+  selectedEntity: WorldEntityRef | null;
+  interactionMode: MapInteractionMode;
+  isRecognizingSettlements: boolean;
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
   selectedCoords: readonly AxialCoord[];
   canUndo: boolean;
   canRedo: boolean;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
+  onToggleSettlementPresence: (coord: AxialCoord, present: boolean) => void;
+  onAddSettlementOnHex: (coord: AxialCoord) => void;
+  onUpdateSettlement: (id: string, patch: Partial<SettlementRecord>) => void;
+  onDeleteSettlement: (id: string) => void;
+  onAddFeatureOnHex: (
+    coord: AxialCoord,
+    category: FeatureCategory,
+    subtypeId: string,
+    subtypeLabel: string,
+    name: string,
+  ) => void;
+  onUpdateFeature: (id: string, patch: Partial<GeoFeatureRecord>) => void;
+  onDeleteFeature: (id: string) => void;
+  onAddCustomTemplate: (name: string, color: string, summary: string) => void;
+  onUpdateCustomTemplate: (id: string, patch: Partial<CustomFeatureTemplate>) => void;
+  onDeleteCustomTemplate: (id: string) => void;
+  onToggleShowSettlements: (show: boolean) => void;
+  onToggleShowFeatures: (show: boolean) => void;
+  onRecognizeSettlements: () => void;
+  onChangeInteractionMode: (mode: MapInteractionMode) => void;
+  onSelectEntityFromDirectory: (entity: WorldEntityRef) => void;
+  onFocusEntity: (entity: WorldEntityRef) => void;
   onClearSelection: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -57,12 +101,36 @@ export function HexInspectorPanel({
   onChangeCampaignName,
   activeResolution,
   hexLayers,
+  settlements,
+  features,
+  customFeatureTemplates,
+  showSettlements,
+  showFeatures,
+  selectedEntity,
+  interactionMode,
+  isRecognizingSettlements,
   hexGridConfig,
   calibration,
   selectedCoords,
   canUndo,
   canRedo,
   onUpdateSelectedHexes,
+  onToggleSettlementPresence,
+  onAddSettlementOnHex,
+  onUpdateSettlement,
+  onDeleteSettlement,
+  onAddFeatureOnHex,
+  onUpdateFeature,
+  onDeleteFeature,
+  onAddCustomTemplate,
+  onUpdateCustomTemplate,
+  onDeleteCustomTemplate,
+  onToggleShowSettlements,
+  onToggleShowFeatures,
+  onRecognizeSettlements,
+  onChangeInteractionMode,
+  onSelectEntityFromDirectory,
+  onFocusEntity,
   onClearSelection,
   onUndo,
   onRedo,
@@ -107,6 +175,28 @@ export function HexInspectorPanel({
   const isSingle = resolvedViews.length === 1;
   const singleView = isSingle ? resolvedViews[0] : null;
   const singleHex = singleView ? singleView.record : null;
+
+  const singleHexSettlements = useMemo(() => {
+    if (!singleView) return [];
+    return getSettlementsInHex(
+      settlements,
+      singleView.coord,
+      hexGridConfig,
+      activeResolution,
+      calibration,
+    );
+  }, [settlements, singleView, hexGridConfig, activeResolution, calibration]);
+
+  const singleHexFeatures = useMemo(() => {
+    if (!singleView) return [];
+    return getFeaturesInHex(
+      features,
+      singleView.coord,
+      hexGridConfig,
+      activeResolution,
+      calibration,
+    );
+  }, [features, singleView, hexGridConfig, activeResolution, calibration]);
 
   const layerCounts = countEditedHexesAcrossLayers(hexLayers);
   let totalCivilized6mi = 0;
@@ -173,14 +263,14 @@ export function HexInspectorPanel({
               ? `Hex (${singleView.coord.q}, ${singleView.coord.r})`
               : selectedCoords.length > 1
                 ? `${selectedCoords.length} Hexes Selected`
-                : 'Hex Inspector & Campaign'}
+                : 'Hex Inspector & World'}
           </h2>
           <p className="drawer-subtitle">
             {isSingle
               ? `${activeResolution}-mile hex · ${provenanceLabel}`
               : selectedCoords.length > 1
                 ? `${activeResolution}-mile · ${summary.civilizedCount} civilized · ${summary.uncivilizedCount} non-civilized`
-                : `${layerCounts.total} edited (${layerCounts.count6mi}×6m, ${layerCounts.count3mi}×3m, ${layerCounts.count1mi}×1m)`}
+                : `${settlements.length} settlements · ${features.length} features · ${layerCounts.total} hexes`}
           </p>
         </div>
         <button
@@ -201,7 +291,7 @@ export function HexInspectorPanel({
             type="button"
             className="btn btn-xs"
             disabled={!canUndo}
-            title="Undo last hex edit (Ctrl+Z)"
+            title="Undo last campaign edit (Ctrl+Z)"
             onClick={onUndo}
           >
             Undo
@@ -211,7 +301,7 @@ export function HexInspectorPanel({
             type="button"
             className="btn btn-xs"
             disabled={!canRedo}
-            title="Redo hex edit (Ctrl+Y)"
+            title="Redo campaign edit (Ctrl+Y)"
             onClick={onRedo}
           >
             Redo
@@ -223,27 +313,49 @@ export function HexInspectorPanel({
               className="btn btn-xs"
               onClick={onClearSelection}
             >
-              Clear Selection
+              World Directory
             </button>
           )}
         </div>
 
         {selectedCoords.length === 0 ? (
-          <section className="drawer-section">
-            <h3 className="section-heading">Multiscale World Summary</h3>
-            <p className="inspector-help">
-              Switch between <strong>6m</strong>, <strong>3m</strong>, and <strong>1m</strong>{' '}
-              grids in the top bar without duplicating or losing data. Unedited 3-mile and
-              1-mile hexes inherit from intersecting 6-mile hexes by exact polygon overlap;
-              editing them creates sparse overrides.
-            </p>
-            <div className="metrics-summary">
-              <span>6-mile hexes edited: {layerCounts.count6mi} ({totalCivilized6mi} civilized)</span>
-              <span>Non-civilized 6-mi w/ domains: {totalUncivDomains6mi}</span>
-              <span>3-mile overrides: {layerCounts.count3mi}</span>
-              <span>1-mile overrides: {layerCounts.count1mi}</span>
-            </div>
-          </section>
+          <>
+            <WorldEntitiesOverviewSection
+              settlements={settlements}
+              features={features}
+              customFeatureTemplates={customFeatureTemplates}
+              activeResolution={activeResolution}
+              hexGridConfig={hexGridConfig}
+              calibration={calibration}
+              showSettlements={showSettlements}
+              showFeatures={showFeatures}
+              interactionMode={interactionMode}
+              isRecognizingSettlements={isRecognizingSettlements}
+              onToggleShowSettlements={onToggleShowSettlements}
+              onToggleShowFeatures={onToggleShowFeatures}
+              onRecognizeSettlements={onRecognizeSettlements}
+              onChangeInteractionMode={onChangeInteractionMode}
+              onSelectEntityFromDirectory={onSelectEntityFromDirectory}
+              onAddCustomTemplate={onAddCustomTemplate}
+              onUpdateCustomTemplate={onUpdateCustomTemplate}
+              onDeleteCustomTemplate={onDeleteCustomTemplate}
+            />
+
+            <section className="drawer-section">
+              <h3 className="section-heading">Multiscale World Summary</h3>
+              <p className="inspector-help">
+                Switch between <strong>6m</strong>, <strong>3m</strong>, and <strong>1m</strong>{' '}
+                grids in the top bar without duplicating or losing data. Settlements and
+                features stay anchored to map coordinates across all resolutions.
+              </p>
+              <div className="metrics-summary">
+                <span>6-mile hexes edited: {layerCounts.count6mi} ({totalCivilized6mi} civilized)</span>
+                <span>Non-civilized 6-mi w/ domains: {totalUncivDomains6mi}</span>
+                <span>3-mile overrides: {layerCounts.count3mi}</span>
+                <span>1-mile overrides: {layerCounts.count1mi}</span>
+              </div>
+            </section>
+          </>
         ) : (
           <>
             {/* Multiscale Spatial Intersection / Provenance Box */}
@@ -494,6 +606,25 @@ export function HexInspectorPanel({
               </label>
             </section>
 
+            {/* Settlements & Geographical Features on Single Selected Hex */}
+            {isSingle && singleView && (
+              <HexSettlementsAndFeaturesSection
+                coord={singleView.coord}
+                hexSettlements={singleHexSettlements}
+                hexFeatures={singleHexFeatures}
+                customFeatureTemplates={customFeatureTemplates}
+                selectedEntity={selectedEntity}
+                onToggleSettlementPresence={onToggleSettlementPresence}
+                onAddSettlementOnHex={onAddSettlementOnHex}
+                onUpdateSettlement={onUpdateSettlement}
+                onDeleteSettlement={onDeleteSettlement}
+                onAddFeatureOnHex={onAddFeatureOnHex}
+                onUpdateFeature={onUpdateFeature}
+                onDeleteFeature={onDeleteFeature}
+                onFocusEntity={onFocusEntity}
+              />
+            )}
+
             {/* Custom Tags */}
             <section className="drawer-section">
               <h3 className="section-heading">Custom Tags</h3>
@@ -637,8 +768,8 @@ export function HexInspectorPanel({
           </div>
 
           <p className="field-hint">
-            Auto-saves in this browser (v2 multiscale format). Export JSON for portable backups
-            independent of map images.
+            Auto-saves in this browser (v3 multiscale + settlements/features format). Export JSON
+            for portable backups independent of map images.
           </p>
 
           {!confirmResetCampaign ? (

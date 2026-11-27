@@ -6,6 +6,14 @@ import {
   type MultiscaleHexLayers,
 } from '../campaign/hexData';
 import {
+  SETTLEMENT_TYPE_BY_ID,
+  getEffectiveMarketClass,
+  getFeatureDisplayColor,
+  type CustomFeatureTemplate,
+  type GeoFeatureRecord,
+  type SettlementRecord,
+} from '../campaign/worldEntities';
+import {
   computeHexMetrics,
   formatHexCoord,
   getHexVertices,
@@ -31,6 +39,29 @@ import {
 export type RenderableMapSource = HTMLImageElement | HTMLCanvasElement;
 
 export type HexOverlayMode = 'none' | 'terrain' | 'civilization';
+
+export type WorldEntityRef =
+  | { kind: 'settlement'; id: string }
+  | { kind: 'feature'; id: string };
+
+export interface DraggingEntityPreview {
+  kind: 'settlement' | 'feature';
+  id: string;
+  origin: Point;
+  current: Point;
+  targetHexCoord: AxialCoord;
+}
+
+export interface WorldEntitiesRenderState {
+  settlements: readonly SettlementRecord[];
+  features: readonly GeoFeatureRecord[];
+  customFeatureTemplates: readonly CustomFeatureTemplate[];
+  showSettlements: boolean;
+  showFeatures: boolean;
+  selectedEntity?: WorldEntityRef | null;
+  hoveredEntity?: WorldEntityRef | null;
+  draggingEntity?: DraggingEntityPreview | null;
+}
 
 export interface HexGridRenderState {
   config: HexGridConfig;
@@ -59,6 +90,7 @@ export interface MapRenderParams {
   imageSize: Size;
   viewport: ViewportState;
   hexGrid?: HexGridRenderState;
+  worldEntities?: WorldEntitiesRenderState;
   calibrationOverlay?: CalibrationMeasureOverlay | null;
 }
 
@@ -446,6 +478,344 @@ function drawCalibrationOverlay(
   ctx.restore();
 }
 
+const ENTITY_HIT_RADIUS_PX = 14;
+
+/**
+ * Hit-tests settlement and geographical feature markers in screen space.
+ * Checks settlements first (higher interaction priority) then features.
+ */
+export function hitTestWorldEntity(
+  screenPoint: Point,
+  viewport: ViewportState,
+  settlements: readonly SettlementRecord[],
+  features: readonly GeoFeatureRecord[],
+  options: { showSettlements: boolean; showFeatures: boolean },
+): WorldEntityRef | null {
+  let best: WorldEntityRef | null = null;
+  let bestDist = ENTITY_HIT_RADIUS_PX;
+
+  if (options.showSettlements) {
+    for (const s of settlements) {
+      const sp = imageToScreen({ x: s.x, y: s.y }, viewport);
+      const d = Math.hypot(screenPoint.x - sp.x, screenPoint.y - sp.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = { kind: 'settlement', id: s.id };
+      }
+    }
+    if (best) return best;
+  }
+
+  if (options.showFeatures) {
+    for (const f of features) {
+      const sp = imageToScreen({ x: f.x, y: f.y }, viewport);
+      const d = Math.hypot(screenPoint.x - sp.x, screenPoint.y - sp.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = { kind: 'feature', id: f.id };
+      }
+    }
+  }
+
+  return best;
+}
+
+function drawPolygonMarker(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  sides: number,
+  radius: number,
+  rotationRad: number,
+): void {
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const angle = rotationRad + (i * Math.PI * 2) / sides;
+    const x = cx + Math.cos(angle) * radius;
+    const y = cy + Math.sin(angle) * radius;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function drawStarMarker(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  points: number,
+  outerR: number,
+  innerR: number,
+): void {
+  ctx.beginPath();
+  for (let i = 0; i < points * 2; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const angle = -Math.PI / 2 + (i * Math.PI) / points;
+    const x = cx + Math.cos(angle) * r;
+    const y = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function drawWorldEntitiesLayer(
+  ctx: CanvasRenderingContext2D,
+  viewport: ViewportState,
+  viewportSize: Size,
+  mapBounds: { x: number; y: number; w: number; h: number },
+  world: WorldEntitiesRenderState,
+): void {
+  const {
+    settlements,
+    features,
+    customFeatureTemplates,
+    showSettlements,
+    showFeatures,
+    selectedEntity,
+    hoveredEntity,
+    draggingEntity,
+  } = world;
+
+  if (!showSettlements && !showFeatures) return;
+
+  const pad = 48;
+  const minScreenX = Math.max(mapBounds.x - pad, -pad);
+  const maxScreenX = Math.min(mapBounds.x + mapBounds.w + pad, viewportSize.width + pad);
+  const minScreenY = Math.max(mapBounds.y - pad, -pad);
+  const maxScreenY = Math.min(mapBounds.y + mapBounds.h + pad, viewportSize.height + pad);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
+  ctx.clip();
+
+  // Dragging tether line & live target-hex badge
+  if (draggingEntity) {
+    const fromScreen = imageToScreen(draggingEntity.origin, viewport);
+    const toScreen = imageToScreen(draggingEntity.current, viewport);
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = 'rgba(240, 207, 133, 0.85)';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(fromScreen.x, fromScreen.y);
+    ctx.lineTo(toScreen.x, toScreen.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = 'rgba(24, 28, 34, 0.92)';
+    ctx.strokeStyle = 'rgba(240, 207, 133, 0.75)';
+    ctx.lineWidth = 1;
+    const hexText = `Move → Hex ${formatHexCoord(draggingEntity.targetHexCoord)}`;
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    const tw = ctx.measureText(hexText).width;
+    const bw = tw + 14;
+    const bh = 20;
+    ctx.fillRect(toScreen.x - bw / 2, toScreen.y - 34, bw, bh);
+    ctx.strokeRect(toScreen.x - bw / 2, toScreen.y - 34, bw, bh);
+    ctx.fillStyle = '#f4e3be';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(hexText, toScreen.x, toScreen.y - 24);
+    ctx.restore();
+  }
+
+  // 1. Geographical Features (Valuable, Unique, Dangerous, Lair, Custom)
+  if (showFeatures && features.length > 0) {
+    const baseR = Math.min(9.5, Math.max(5.5, 6 + viewport.scale * 3.5));
+
+    for (const f of features) {
+      const isDragging =
+        draggingEntity?.kind === 'feature' && draggingEntity.id === f.id;
+      const imgPt = isDragging ? draggingEntity.current : { x: f.x, y: f.y };
+      const sp = imageToScreen(imgPt, viewport);
+      if (
+        sp.x < minScreenX ||
+        sp.x > maxScreenX ||
+        sp.y < minScreenY ||
+        sp.y > maxScreenY
+      ) {
+        continue;
+      }
+
+      const isSelected =
+        selectedEntity?.kind === 'feature' && selectedEntity.id === f.id;
+      const isHovered =
+        hoveredEntity?.kind === 'feature' && hoveredEntity.id === f.id;
+      const color = getFeatureDisplayColor(f, customFeatureTemplates);
+      const r = isSelected || isHovered || isDragging ? baseR + 1.5 : baseR;
+
+      if (isSelected || isHovered || isDragging) {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r + 5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(240, 207, 133, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = '#f5dea6';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = color;
+      ctx.strokeStyle = '#14171b';
+      ctx.lineWidth = 1.8;
+
+      switch (f.category) {
+        case 'valuable':
+          drawPolygonMarker(ctx, sp.x, sp.y, 4, r + 0.8, 0);
+          break;
+        case 'unique':
+          drawStarMarker(ctx, sp.x, sp.y, 4, r + 1.8, r * 0.48);
+          break;
+        case 'dangerous':
+          drawPolygonMarker(ctx, sp.x, sp.y, 3, r + 1.2, -Math.PI / 2);
+          break;
+        case 'lair':
+          drawPolygonMarker(ctx, sp.x, sp.y, 5, r + 0.8, -Math.PI / 2);
+          break;
+        case 'custom':
+          drawPolygonMarker(ctx, sp.x, sp.y, 6, r + 0.5, Math.PI / 6);
+          break;
+      }
+      ctx.fill();
+      ctx.stroke();
+
+      // Label features when zoomed in, hovered, or selected
+      if (viewport.scale >= 0.48 || isSelected || isHovered || isDragging) {
+        const fontSize = Math.min(12, Math.max(9.5, Math.round(9.5 + viewport.scale * 2.5)));
+        ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(14, 17, 21, 0.88)';
+        ctx.fillStyle = '#f3ebd8';
+        ctx.strokeText(f.name, sp.x, sp.y + r + 3);
+        ctx.fillText(f.name, sp.x, sp.y + r + 3);
+      }
+    }
+  }
+
+  // 2. Settlements (tiered ACKS II brass/ivory cartographic markers)
+  if (showSettlements && settlements.length > 0) {
+    for (const s of settlements) {
+      const isDragging =
+        draggingEntity?.kind === 'settlement' && draggingEntity.id === s.id;
+      const imgPt = isDragging ? draggingEntity.current : { x: s.x, y: s.y };
+      const sp = imageToScreen(imgPt, viewport);
+      if (
+        sp.x < minScreenX ||
+        sp.x > maxScreenX ||
+        sp.y < minScreenY ||
+        sp.y > maxScreenY
+      ) {
+        continue;
+      }
+
+      const typeMeta = SETTLEMENT_TYPE_BY_ID[s.settlementType];
+      const tier = typeMeta.markerTier;
+      const isSelected =
+        selectedEntity?.kind === 'settlement' && selectedEntity.id === s.id;
+      const isHovered =
+        hoveredEntity?.kind === 'settlement' && hoveredEntity.id === s.id;
+
+      const baseR = Math.min(11, Math.max(4.5, 4.2 + tier * 1.45 + viewport.scale * 2.5));
+      const r = isSelected || isHovered || isDragging ? baseR + 1.5 : baseR;
+
+      if (isSelected || isHovered || isDragging) {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r + 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(240, 207, 133, 0.24)';
+        ctx.fill();
+        ctx.strokeStyle = '#f5dea6';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+
+      // Outer fortification ring for walled towns / strongholds
+      if (s.isFortified) {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r + 2.4, 0, Math.PI * 2);
+        ctx.strokeStyle = '#181b20';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+        ctx.strokeStyle = '#d8b674';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      if (tier >= 4) {
+        // City / Large City / Metropolis: double-ring brass citadel star
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#c9a66b';
+        ctx.fill();
+        ctx.strokeStyle = '#181b20';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        drawStarMarker(ctx, sp.x, sp.y, 5, r * 0.72, r * 0.34);
+        ctx.fillStyle = '#fdf4df';
+        ctx.fill();
+      } else if (tier === 3) {
+        // Large Town / Small City: fortified octagon
+        drawPolygonMarker(ctx, sp.x, sp.y, 8, r, Math.PI / 8);
+        ctx.fillStyle = '#e4c787';
+        ctx.fill();
+        ctx.strokeStyle = '#181b20';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r * 0.35, 0, Math.PI * 2);
+        ctx.fillStyle = '#181b20';
+        ctx.fill();
+      } else if (tier === 2) {
+        // Large Village / Small Town: crisp bastion square
+        ctx.beginPath();
+        ctx.rect(sp.x - r * 0.85, sp.y - r * 0.85, r * 1.7, r * 1.7);
+        ctx.fillStyle = '#ebd39f';
+        ctx.fill();
+        ctx.strokeStyle = '#181b20';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      } else {
+        // Hamlet / Small Village / Village: clean ivory/brass dot
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#f4e7ca';
+        ctx.fill();
+        ctx.strokeStyle = '#181b20';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+
+      // Settlement labels: always show for Tier 3+, selected, hovered, or zoomed >= 0.30
+      const showLabel =
+        tier >= 3 || isSelected || isHovered || isDragging || viewport.scale >= 0.30;
+      if (showLabel) {
+        const fontSize = Math.min(
+          13.5,
+          Math.max(10, Math.round(9.5 + tier * 0.7 + viewport.scale * 2.2)),
+        );
+        const marketClass = getEffectiveMarketClass(s);
+        const showMarketBadge = viewport.scale >= 0.55 || isSelected || isHovered;
+        const label = showMarketBadge ? `${s.name} [${marketClass}]` : s.name;
+
+        ctx.font = `${tier >= 3 ? '700' : '600'} ${fontSize}px Georgia, 'Palatino Linotype', serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = 'rgba(14, 17, 21, 0.90)';
+        ctx.fillStyle = isSelected || isHovered ? '#ffe8b6' : '#f7eedb';
+        ctx.strokeText(label, sp.x, sp.y + r + 3.5);
+        ctx.fillText(label, sp.x, sp.y + r + 3.5);
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
 export function renderMapViewport({
   ctx,
   viewportSize,
@@ -454,6 +824,7 @@ export function renderMapViewport({
   imageSize,
   viewport,
   hexGrid,
+  worldEntities,
   calibrationOverlay,
 }: MapRenderParams): void {
   const dpr = Math.max(1, devicePixelRatio || 1);
@@ -507,14 +878,26 @@ export function renderMapViewport({
     visible.dh,
   );
 
+  const mapBounds = { x: drawX, y: drawY, w: drawW, h: drawH };
+
   if (hexGrid) {
     drawHexGridLayer(
       ctx,
       viewport,
       viewportSize,
       imageSize,
-      { x: drawX, y: drawY, w: drawW, h: drawH },
+      mapBounds,
       hexGrid,
+    );
+  }
+
+  if (worldEntities) {
+    drawWorldEntitiesLayer(
+      ctx,
+      viewport,
+      viewportSize,
+      mapBounds,
+      worldEntities,
     );
   }
 

@@ -195,7 +195,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     );
   });
 
-  it('migrates schemaVersion 1 campaign JSON cleanly into schemaVersion 2 without losing data', () => {
+  it('migrates schemaVersion 1 campaign JSON cleanly into schemaVersion 3 without losing data', () => {
     const legacyV1Json = JSON.stringify({
       schemaVersion: 1,
       app: 'C1028',
@@ -220,12 +220,93 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
 
     const migrated = parseAndMigrateCampaignDocument(legacyV1Json);
-    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.hexes6mi['10,4'].name).toBe('Old County');
     expect(migrated.hexes6mi['10,4'].hasRiver).toBe(false);
     expect(migrated.hexes6mi['10,4'].hasMaritimeAccess).toBe(false);
     expect(migrated.hexes3mi).toEqual({});
     expect(migrated.hexes1mi).toEqual({});
+    expect(migrated.settlements).toEqual([]);
+    expect(migrated.features).toEqual([]);
+    expect(migrated.customFeatureTemplates).toEqual([]);
+  });
+
+  it('migrates schemaVersion 2 and round-trips schemaVersion 3 settlements, features, and custom templates', () => {
+    const legacyV2Json = JSON.stringify({
+      schemaVersion: 2,
+      app: 'C1028',
+      campaignName: 'Legacy V2 Campaign',
+      updatedAt: '2026-11-27T16:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {},
+      hexes3mi: {
+        '2,1': {
+          id: '2,1',
+          q: 2,
+          r: 1,
+          name: 'River Bend',
+          civilized: true,
+          domainsEnabledOverride: null,
+          terrain: 'farmland',
+          hasRiver: true,
+          hasMaritimeAccess: false,
+          tags: [],
+          notes: '',
+        },
+      },
+      hexes1mi: {},
+    });
+
+    const migratedV2 = parseAndMigrateCampaignDocument(legacyV2Json);
+    expect(migratedV2.schemaVersion).toBe(3);
+    expect(migratedV2.hexes3mi['2,1'].hasRiver).toBe(true);
+    expect(migratedV2.settlements).toEqual([]);
+
+    // Populate v3 settlements, features, and custom templates and round-trip
+    migratedV2.settlements = [
+      {
+        id: 'stl-sp',
+        name: 'Sloven Pass',
+        x: 1315,
+        y: 2265,
+        settlementType: 'city',
+        urbanFamilies: 2600,
+        marketClassOverride: 'II',
+        isFortified: true,
+        source: 'recognized',
+        tags: ['imperial-pass'],
+        notes: 'Market Class II override.',
+      },
+    ];
+    migratedV2.customFeatureTemplates = [
+      { id: 'tpl-abbey', name: 'Abbey', color: '#e6c229', summary: 'Monastic holding' },
+    ];
+    migratedV2.features = [
+      {
+        id: 'ftr-ore',
+        name: 'Blackpeak Iron Vein',
+        category: 'valuable',
+        subtypeId: 'valuable:ore',
+        subtypeLabel: 'Ore / Mineral Vein',
+        x: 1820,
+        y: 2350,
+        customColor: null,
+        tags: ['mine-site'],
+        notes: '+1 land value candidate',
+      },
+    ];
+
+    const v3Json = serializeCampaignDocument(migratedV2);
+    const reparsed = parseAndMigrateCampaignDocument(v3Json);
+    expect(reparsed.settlements).toHaveLength(1);
+    expect(reparsed.settlements[0].name).toBe('Sloven Pass');
+    expect(reparsed.settlements[0].marketClassOverride).toBe('II');
+    expect(reparsed.features).toHaveLength(1);
+    expect(reparsed.features[0].subtypeId).toBe('valuable:ore');
+    expect(reparsed.customFeatureTemplates).toHaveLength(1);
+    expect(reparsed.customFeatureTemplates[0].name).toBe('Abbey');
   });
 
   it('rejects malformed JSON and unsupported future schema versions', () => {
@@ -242,7 +323,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     ).toThrow(/Unsupported campaign file/i);
   });
 
-  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v2 campaign storage is absent', () => {
+  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v3 campaign storage is absent', () => {
     const store = new Map<string, string>();
     const fakeStorage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -275,8 +356,10 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(migrated.hexes6mi).toEqual({});
     expect(migrated.hexes3mi).toEqual({});
     expect(migrated.hexes1mi).toEqual({});
+    expect(migrated.settlements).toEqual([]);
+    expect(migrated.features).toEqual([]);
 
-    // Saving v2 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
+    // Saving v3 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
     migrated.hexes6mi = updateHexRecords(migrated.hexes6mi, [{ q: 2, r: 3 }], (r) =>
       setHexCivilizedStatus(r, true),
     );

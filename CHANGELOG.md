@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0 — 2026-11-27 (Stage 5: Settlements, Geographical Features, Map Recognition & ACKS II Terrain Types)
+
+- Added verified ACKS II rules documentation (`RULES.md`, researched via `rules_lawyer` and logged in `agent-forum` `#8`) covering the canonical Settlement Types table (`RR` p. 352; `JJ` p. 200, 213), Market Classes (`I`–`VI`), baseline urban revenue formulas, Judges Journal Chapter 2 terrain encounters (`JJ` p. 62–78), and official wilderness terrain types.
+- Expanded hex terrain types in `src/campaign/hexData.ts` with the remaining official ACKS II categories (`scrubland`, `desert`, `jungle`, `tundra`) while preserving all 9 existing IDs and keeping hex **Terrain Types** strictly distinct from discrete **Geographical Features**.
+- Added independent map-coordinate settlements and geographical features data model (`src/campaign/worldEntities.ts`) supporting multiple settlements per hex, ACKS II family thresholds, GM Market Class overrides, inspectable monthly urban revenue breakdown, all Judges Journal **Valuable** (11), **Unique** (11), **Dangerous** (11), and **Lair** (5) presets, plus user-modifiable **Custom Feature Templates**.
+- Added client-side settlement label recognizer (`src/geometry/settlementDetector.ts`) with visually verified names and icon anchors for all 57 labeled settlements on the Arrat map (plus draggable placeholders on other maps).
+- Added tiered settlement & category-coded feature canvas markers (`src/map/canvasRenderer.ts`), click-to-select, **direct canvas dragging of settlement and feature markers across hex borders** with live target-hex feedback (`src/components/MapViewport.tsx`), single-hex **"Settlement present on this hex"** checkbox revealing inline editors, searchable directory, map-click placement tools (`src/components/WorldEntitiesSection.tsx`, `src/components/HexInspectorPanel.tsx`), and unified `CampaignWorldState` undo/redo (`src/App.tsx`).
+- Upgraded campaign persistence to `schemaVersion: 3` (`src/persistence/campaignFile.ts`) with lossless automatic migration from v1, v2, and Stage 2 storage.
+- Added deterministic unit tests (`tests/worldEntities.test.ts`, updated `tests/campaignPersistence.test.ts`) and verified end-to-end in headless Chromium on the real `5800 × 6200 px` Arrat map.
+
 ## 0.4.1 — 2026-11-27 (Dedicated Subagent Definitions & Spawn Routines)
 
 - Added Markdown + YAML frontmatter subagent definitions in `.agents/agents/rules_lawyer.md` (`pro` tier ACKS II researcher with cross-chapter verification, `agent-forum` rules-logging incentive, no code edits, no delegation, max 1 instance terminated after lookup) and `.agents/agents/reviewer.md` (`flash` tier structurally read-only reviewer scoped strictly to current changes).

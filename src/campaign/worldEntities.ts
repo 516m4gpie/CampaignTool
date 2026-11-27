@@ -1,0 +1,680 @@
+import {
+  hexKey,
+  normalizeTags,
+  type HexResolutionMiles,
+  type MultiscaleHexLayers,
+} from './hexData';
+import {
+  imagePointToHex,
+  type AxialCoord,
+  type HexGridConfig,
+  type ScaleCalibration,
+} from '../geometry/hexGrid';
+import { gridConfigForResolution } from '../geometry/multiscale';
+import type {
+  DetectedSettlementCandidate,
+  VisualSettlementHint,
+} from '../geometry/settlementDetector';
+
+// ---------------------------------------------------------------------------
+// ACKS II Market Classes & Settlement Types (RR p. 352; JJ p. 200, 213)
+// ---------------------------------------------------------------------------
+
+export type MarketClass = 'I' | 'II' | 'III' | 'IV' | 'V' | 'VI';
+
+export const MARKET_CLASSES: readonly MarketClass[] = [
+  'I',
+  'II',
+  'III',
+  'IV',
+  'V',
+  'VI',
+] as const;
+
+export interface MarketClassMeta {
+  id: MarketClass;
+  label: string;
+  /** ACKS II trade revenue rate in gp per urban family per month (RR p. 352). */
+  tradeRevenuePerFamilyGp: number;
+  /** Baseline monthly cargo availability in stone (RR p. 370; JJ p. 218). */
+  baselineCargoStone: number;
+}
+
+export const MARKET_CLASS_CATALOG: readonly MarketClassMeta[] = [
+  { id: 'I', label: 'Class I', tradeRevenuePerFamilyGp: 2.5, baselineCargoStone: 30000 },
+  { id: 'II', label: 'Class II', tradeRevenuePerFamilyGp: 2.0, baselineCargoStone: 7500 },
+  { id: 'III', label: 'Class III', tradeRevenuePerFamilyGp: 1.5, baselineCargoStone: 3750 },
+  { id: 'IV', label: 'Class IV', tradeRevenuePerFamilyGp: 1.5, baselineCargoStone: 1000 },
+  { id: 'V', label: 'Class V', tradeRevenuePerFamilyGp: 1.5, baselineCargoStone: 400 },
+  { id: 'VI', label: 'Class VI', tradeRevenuePerFamilyGp: 1.0, baselineCargoStone: 150 },
+] as const;
+
+export const MARKET_CLASS_BY_ID: Record<MarketClass, MarketClassMeta> = Object.fromEntries(
+  MARKET_CLASS_CATALOG.map((item) => [item.id, item]),
+) as Record<MarketClass, MarketClassMeta>;
+
+export function isMarketClass(value: unknown): value is MarketClass {
+  return typeof value === 'string' && value in MARKET_CLASS_BY_ID;
+}
+
+export type SettlementTypeId =
+  | 'hamlet'
+  | 'small_village'
+  | 'village'
+  | 'large_village'
+  | 'small_town'
+  | 'large_town'
+  | 'small_city'
+  | 'city'
+  | 'large_city'
+  | 'metropolis';
+
+export interface SettlementTypeMeta {
+  id: SettlementTypeId;
+  label: string;
+  minFamilies: number;
+  /** Inclusive upper bound in families, or null for unbounded (Metropolis 20,000+). */
+  maxFamilies: number | null;
+  /** Sensible initial urban family count when creating a settlement of this type. */
+  defaultFamilies: number;
+  defaultMarketClass: MarketClass;
+  /** True only for Hamlet (<75 families), where Class VI exists at a stronghold only. */
+  strongholdOnlyMarket: boolean;
+  /** Baseline ACKS II trade revenue gp/family/month (0 below 75-family dissolution threshold). */
+  tradeRevenuePerFamilyGp: number;
+  /** Baseline ACKS II net urban income gp/family/month at standard Tax=2, Liturgies=1 (RR p. 352). */
+  standardNetPerFamilyGp: number;
+  /** True for Large Town+ (>= 625 fam), projecting 48/72-mi domain classification radii (RR p. 338). */
+  projectsDomainClassRadius: boolean;
+  /** Visual marker scale tier on the map canvas (1 = smallest, 4 = largest). */
+  markerTier: 1 | 2 | 3 | 4;
+}
+
+export const SETTLEMENT_TYPE_CATALOG: readonly SettlementTypeMeta[] = [
+  {
+    id: 'hamlet',
+    label: 'Hamlet',
+    minFamilies: 0,
+    maxFamilies: 74,
+    defaultFamilies: 40,
+    defaultMarketClass: 'VI',
+    strongholdOnlyMarket: true,
+    tradeRevenuePerFamilyGp: 0,
+    standardNetPerFamilyGp: 0,
+    projectsDomainClassRadius: false,
+    markerTier: 1,
+  },
+  {
+    id: 'small_village',
+    label: 'Small Village',
+    minFamilies: 75,
+    maxFamilies: 99,
+    defaultFamilies: 85,
+    defaultMarketClass: 'VI',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 1.0,
+    standardNetPerFamilyGp: 2.0,
+    projectsDomainClassRadius: false,
+    markerTier: 1,
+  },
+  {
+    id: 'village',
+    label: 'Village',
+    minFamilies: 100,
+    maxFamilies: 249,
+    defaultFamilies: 150,
+    defaultMarketClass: 'VI',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 1.0,
+    standardNetPerFamilyGp: 2.0,
+    projectsDomainClassRadius: false,
+    markerTier: 1,
+  },
+  {
+    id: 'large_village',
+    label: 'Large Village',
+    minFamilies: 250,
+    maxFamilies: 499,
+    defaultFamilies: 300,
+    defaultMarketClass: 'V',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 1.5,
+    standardNetPerFamilyGp: 2.5,
+    projectsDomainClassRadius: false,
+    markerTier: 2,
+  },
+  {
+    id: 'small_town',
+    label: 'Small Town',
+    minFamilies: 500,
+    maxFamilies: 624,
+    defaultFamilies: 550,
+    defaultMarketClass: 'IV',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 1.5,
+    standardNetPerFamilyGp: 2.5,
+    projectsDomainClassRadius: false,
+    markerTier: 2,
+  },
+  {
+    id: 'large_town',
+    label: 'Large Town',
+    minFamilies: 625,
+    maxFamilies: 1249,
+    defaultFamilies: 850,
+    defaultMarketClass: 'IV',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 1.5,
+    standardNetPerFamilyGp: 2.5,
+    projectsDomainClassRadius: true,
+    markerTier: 3,
+  },
+  {
+    id: 'small_city',
+    label: 'Small City',
+    minFamilies: 1250,
+    maxFamilies: 2499,
+    defaultFamilies: 1600,
+    defaultMarketClass: 'IV',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 1.5,
+    standardNetPerFamilyGp: 2.5,
+    projectsDomainClassRadius: true,
+    markerTier: 3,
+  },
+  {
+    id: 'city',
+    label: 'City',
+    minFamilies: 2500,
+    maxFamilies: 4999,
+    defaultFamilies: 3000,
+    defaultMarketClass: 'III',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 1.5,
+    standardNetPerFamilyGp: 2.5,
+    projectsDomainClassRadius: true,
+    markerTier: 4,
+  },
+  {
+    id: 'large_city',
+    label: 'Large City',
+    minFamilies: 5000,
+    maxFamilies: 19999,
+    defaultFamilies: 7500,
+    defaultMarketClass: 'II',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 2.0,
+    standardNetPerFamilyGp: 3.0,
+    projectsDomainClassRadius: true,
+    markerTier: 4,
+  },
+  {
+    id: 'metropolis',
+    label: 'Metropolis',
+    minFamilies: 20000,
+    maxFamilies: null,
+    defaultFamilies: 25000,
+    defaultMarketClass: 'I',
+    strongholdOnlyMarket: false,
+    tradeRevenuePerFamilyGp: 2.5,
+    standardNetPerFamilyGp: 3.5,
+    projectsDomainClassRadius: true,
+    markerTier: 4,
+  },
+] as const;
+
+export const SETTLEMENT_TYPE_BY_ID: Record<SettlementTypeId, SettlementTypeMeta> =
+  Object.fromEntries(
+    SETTLEMENT_TYPE_CATALOG.map((item) => [item.id, item]),
+  ) as Record<SettlementTypeId, SettlementTypeMeta>;
+
+export function isSettlementTypeId(value: unknown): value is SettlementTypeId {
+  return typeof value === 'string' && value in SETTLEMENT_TYPE_BY_ID;
+}
+
+export function formatFamilyRange(meta: SettlementTypeMeta): string {
+  if (meta.maxFamilies === null) {
+    return `${meta.minFamilies.toLocaleString()}+ fam`;
+  }
+  return `${meta.minFamilies.toLocaleString()}–${meta.maxFamilies.toLocaleString()} fam`;
+}
+
+/**
+ * Classifies an urban family count into its canonical ACKS II settlement tier
+ * (RR p. 352; JJ p. 200, 213). Negative or non-finite values clamp to 0 (Hamlet).
+ */
+export function classifySettlementByFamilies(urbanFamilies: number): SettlementTypeId {
+  const n = Number.isFinite(urbanFamilies) ? Math.max(0, Math.floor(urbanFamilies)) : 0;
+  for (let i = SETTLEMENT_TYPE_CATALOG.length - 1; i >= 0; i--) {
+    if (n >= SETTLEMENT_TYPE_CATALOG[i].minFamilies) {
+      return SETTLEMENT_TYPE_CATALOG[i].id;
+    }
+  }
+  return 'hamlet';
+}
+
+export function visualHintToDefaultSettlement(hint: VisualSettlementHint): {
+  settlementType: SettlementTypeId;
+  urbanFamilies: number;
+  isFortified: boolean;
+} {
+  switch (hint) {
+    case 'hamlet':
+      return { settlementType: 'hamlet', urbanFamilies: 50, isFortified: false };
+    case 'village':
+      return { settlementType: 'village', urbanFamilies: 150, isFortified: false };
+    case 'town':
+      return { settlementType: 'small_town', urbanFamilies: 550, isFortified: false };
+    case 'city':
+      return { settlementType: 'city', urbanFamilies: 2600, isFortified: true };
+    case 'stronghold':
+      return { settlementType: 'small_village', urbanFamilies: 85, isFortified: true };
+  }
+}
+
+export interface SettlementRecord {
+  /** Stable persistent identifier. */
+  id: string;
+  name: string;
+  /** Authoritative map image X coordinate (px). */
+  x: number;
+  /** Authoritative map image Y coordinate (px). */
+  y: number;
+  settlementType: SettlementTypeId;
+  /** Urban families resident in this settlement (kept strictly separate from rural hex families). */
+  urbanFamilies: number;
+  /** Optional GM Market Class override (null = derived from settlementType). */
+  marketClassOverride: MarketClass | null;
+  /** Whether the settlement has walls, a keep, watchtower, or stronghold. */
+  isFortified: boolean;
+  /** Origin of the record ('manual' or 'recognized' from map image). */
+  source: 'manual' | 'recognized';
+  tags: string[];
+  notes: string;
+}
+
+export function getEffectiveMarketClass(
+  settlement: Pick<SettlementRecord, 'settlementType' | 'marketClassOverride'>,
+): MarketClass {
+  return (
+    settlement.marketClassOverride ??
+    SETTLEMENT_TYPE_BY_ID[settlement.settlementType].defaultMarketClass
+  );
+}
+
+export interface SettlementUrbanRevenueBreakdown {
+  urbanFamilies: number;
+  effectiveMarketClass: MarketClass;
+  isMarketClassOverridden: boolean;
+  strongholdOnlyWarning: boolean;
+  dissolvesBelowThreshold: boolean;
+  serviceRatePerFamilyGp: number;
+  taxRatePerFamilyGp: number;
+  tradeRatePerFamilyGp: number;
+  grossMonthlyGp: number;
+  expensesMonthlyGp: number;
+  netMonthlyGp: number;
+  formulaSummary: string;
+  sourceRef: string;
+}
+
+/**
+ * Computes inspectable baseline ACKS II monthly urban revenue & expenses
+ * (ACKS II Revised Rulebook p. 352).
+ */
+export function computeSettlementUrbanRevenue(
+  settlement: Pick<
+    SettlementRecord,
+    'settlementType' | 'urbanFamilies' | 'marketClassOverride' | 'isFortified'
+  >,
+  rates?: {
+    taxRateGp?: number;
+    liturgiesRateGp?: number;
+  },
+): SettlementUrbanRevenueBreakdown {
+  const urbanFamilies = Number.isFinite(settlement.urbanFamilies)
+    ? Math.max(0, Math.floor(settlement.urbanFamilies))
+    : 0;
+  const effectiveMarketClass = getEffectiveMarketClass(settlement);
+  const isMarketClassOverridden = settlement.marketClassOverride !== null;
+  const serviceRatePerFamilyGp = 4;
+  const taxRatePerFamilyGp = rates?.taxRateGp ?? 2;
+  const liturgiesRateGp = rates?.liturgiesRateGp ?? 1;
+  const garrisonRateGp = 2;
+  const titheRateGp = 1;
+  const upkeepRateGp = 1;
+
+  const belowMinimum = urbanFamilies < 75;
+  if (belowMinimum) {
+    return {
+      urbanFamilies,
+      effectiveMarketClass,
+      isMarketClassOverridden,
+      strongholdOnlyWarning: true,
+      dissolvesBelowThreshold: !settlement.isFortified,
+      serviceRatePerFamilyGp,
+      taxRatePerFamilyGp,
+      tradeRatePerFamilyGp: 0,
+      grossMonthlyGp: 0,
+      expensesMonthlyGp: 0,
+      netMonthlyGp: 0,
+      formulaSummary: settlement.isFortified
+        ? '< 75 urban fam: Class VI market at stronghold only (0 gp standalone urban rev)'
+        : '< 75 urban fam: dissolves into rural peasantry (0 gp urban rev)',
+      sourceRef: 'ACKS II RR p. 352',
+    };
+  }
+
+  const tradeRatePerFamilyGp =
+    MARKET_CLASS_BY_ID[effectiveMarketClass].tradeRevenuePerFamilyGp;
+  const grossPerFamily = serviceRatePerFamilyGp + taxRatePerFamilyGp + tradeRatePerFamilyGp;
+  const expensePerFamily = garrisonRateGp + liturgiesRateGp + titheRateGp + upkeepRateGp;
+  const grossMonthlyGp = urbanFamilies * grossPerFamily;
+  const expensesMonthlyGp = urbanFamilies * expensePerFamily;
+  const netMonthlyGp = grossMonthlyGp - expensesMonthlyGp;
+
+  return {
+    urbanFamilies,
+    effectiveMarketClass,
+    isMarketClassOverridden,
+    strongholdOnlyWarning: false,
+    dissolvesBelowThreshold: false,
+    serviceRatePerFamilyGp,
+    taxRatePerFamilyGp,
+    tradeRatePerFamilyGp,
+    grossMonthlyGp,
+    expensesMonthlyGp,
+    netMonthlyGp,
+    formulaSummary: `${urbanFamilies.toLocaleString()} fam × (4 svc + ${taxRatePerFamilyGp} tax + ${tradeRatePerFamilyGp.toFixed(1)} trade) − ${expensePerFamily} exp`,
+    sourceRef: 'ACKS II RR p. 352',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Judges Journal Geographical / Terrain Features (JJ p. 62–78)
+// Strictly separate from Hex Terrain Types!
+// ---------------------------------------------------------------------------
+
+export type FeatureCategory =
+  | 'valuable'
+  | 'unique'
+  | 'dangerous'
+  | 'lair'
+  | 'custom';
+
+export interface FeatureCategoryMeta {
+  id: FeatureCategory;
+  label: string;
+  shortLabel: string;
+  color: string;
+  sourceRef: string;
+}
+
+export const FEATURE_CATEGORY_CATALOG: readonly FeatureCategoryMeta[] = [
+  {
+    id: 'valuable',
+    label: 'Valuable Terrain Encounter',
+    shortLabel: 'Valuable',
+    color: '#52b788',
+    sourceRef: 'ACKS II JJ p. 63–65',
+  },
+  {
+    id: 'unique',
+    label: 'Unique Terrain Encounter',
+    shortLabel: 'Unique',
+    color: '#a882dd',
+    sourceRef: 'ACKS II JJ p. 67–69',
+  },
+  {
+    id: 'dangerous',
+    label: 'Dangerous Terrain Encounter',
+    shortLabel: 'Dangerous',
+    color: '#df6557',
+    sourceRef: 'ACKS II JJ p. 65–67',
+  },
+  {
+    id: 'lair',
+    label: 'Lair',
+    shortLabel: 'Lair',
+    color: '#e09145',
+    sourceRef: 'ACKS II JJ p. 62–78',
+  },
+  {
+    id: 'custom',
+    label: 'Custom Feature',
+    shortLabel: 'Custom',
+    color: '#5aa9d6',
+    sourceRef: 'GM Custom',
+  },
+] as const;
+
+export const FEATURE_CATEGORY_BY_ID: Record<FeatureCategory, FeatureCategoryMeta> =
+  Object.fromEntries(
+    FEATURE_CATEGORY_CATALOG.map((item) => [item.id, item]),
+  ) as Record<FeatureCategory, FeatureCategoryMeta>;
+
+export function isFeatureCategory(value: unknown): value is FeatureCategory {
+  return typeof value === 'string' && value in FEATURE_CATEGORY_BY_ID;
+}
+
+export interface FeaturePreset {
+  id: string;
+  category: Exclude<FeatureCategory, 'custom'>;
+  label: string;
+  summary: string;
+  sourceRef: string;
+}
+
+export const FEATURE_PRESET_CATALOG: readonly FeaturePreset[] = [
+  // Valuable Terrain Encounters (JJ p. 63–65)
+  { id: 'valuable:cache', category: 'valuable', label: 'Cache', summary: 'Hidden supply stash, buried hoard, or forgotten goods', sourceRef: 'JJ p. 63' },
+  { id: 'valuable:food', category: 'valuable', label: 'Food', summary: 'Abundant game, orchard, fishery, or edible forage', sourceRef: 'JJ p. 63' },
+  { id: 'valuable:fountain', category: 'valuable', label: 'Fountain', summary: 'Pure spring, restorative well, or blessed water source', sourceRef: 'JJ p. 63' },
+  { id: 'valuable:hidden_settlement', category: 'valuable', label: 'Hidden Settlement', summary: 'Secluded enclave, hermitage, or concealed community', sourceRef: 'JJ p. 64' },
+  { id: 'valuable:monster_carcass', category: 'valuable', label: 'Monster Carcass', summary: 'Remains of a slain creature with salvageable special components', sourceRef: 'JJ p. 64' },
+  { id: 'valuable:ore', category: 'valuable', label: 'Ore / Mineral Vein', summary: 'Stone, iron, copper, silver/lead, gemstone, or gold deposit (+land value / mine site)', sourceRef: 'JJ p. 64' },
+  { id: 'valuable:ruin', category: 'valuable', label: 'Ruin', summary: 'Ancient structure, abandoned tower, or dungeon entrance', sourceRef: 'JJ p. 64' },
+  { id: 'valuable:safe_haven', category: 'valuable', label: 'Safe Haven', summary: 'Sheltered camp, cave, or defensible resting site', sourceRef: 'JJ p. 64' },
+  { id: 'valuable:shortcut', category: 'valuable', label: 'Shortcut', summary: 'Hidden pass, ford, or trail easing travel through the hex', sourceRef: 'JJ p. 65' },
+  { id: 'valuable:useful_herbs', category: 'valuable', label: 'Useful Herbs', summary: 'Medicinal, alchemical, or rare botanical stand', sourceRef: 'JJ p. 65' },
+  { id: 'valuable:vista', category: 'valuable', label: 'Vista', summary: 'Commanding vantage point aiding scouting and navigation', sourceRef: 'JJ p. 65' },
+
+  // Unique Terrain Encounters (JJ p. 67–69)
+  { id: 'unique:complex_map', category: 'unique', label: 'Complex Map', summary: 'Labyrinthine topography, shifting paths, or unusual landmark network', sourceRef: 'JJ p. 67' },
+  { id: 'unique:curse', category: 'unique', label: 'Curse', summary: 'Blighted ground or lingering arcane/divine malediction', sourceRef: 'JJ p. 67' },
+  { id: 'unique:empowering_place', category: 'unique', label: 'Empowering Place', summary: 'Site granting boons or heightened vitality/prowess', sourceRef: 'JJ p. 67' },
+  { id: 'unique:lesser_terrain', category: 'unique', label: 'Lesser Terrain', summary: 'Anomalous pocket biome embedded within surrounding terrain', sourceRef: 'JJ p. 68' },
+  { id: 'unique:magical_place', category: 'unique', label: 'Magical Place', summary: 'Enchanted glade, standing stones, or persistent arcane phenomenon', sourceRef: 'JJ p. 68' },
+  { id: 'unique:magical_resource', category: 'unique', label: 'Magical Resource', summary: 'Source of eldritch reagents, star-metal, or arcane material', sourceRef: 'JJ p. 68' },
+  { id: 'unique:monstrous_shadow', category: 'unique', label: 'Monstrous Shadow', summary: 'Hunting ground or territorial sign of a legendary creature', sourceRef: 'JJ p. 68' },
+  { id: 'unique:place_of_power', category: 'unique', label: 'Place of Power', summary: 'Ley nexus, sinkhole of evil, or consecrated holy locus', sourceRef: 'JJ p. 68' },
+  { id: 'unique:portal', category: 'unique', label: 'Portal', summary: 'Gate to another plane, distant region, or underworld', sourceRef: 'JJ p. 69' },
+  { id: 'unique:relic', category: 'unique', label: 'Relic', summary: 'Lost artifact, monumental statue, or relic of a past age', sourceRef: 'JJ p. 69' },
+  { id: 'unique:truly_unique', category: 'unique', label: 'Truly Unique', summary: 'Singular campaign-defining wonder or anomaly', sourceRef: 'JJ p. 69' },
+
+  // Dangerous Terrain Encounters (JJ p. 65–67)
+  { id: 'dangerous:awful_despoiling', category: 'dangerous', label: 'Awful Despoiling', summary: 'Corrupted, defiled, or magically ruined zone', sourceRef: 'JJ p. 65' },
+  { id: 'dangerous:challenge', category: 'dangerous', label: 'Challenge', summary: 'Natural obstacle requiring skill, climbing, or crossing checks', sourceRef: 'JJ p. 65' },
+  { id: 'dangerous:enshrouding_terrain', category: 'dangerous', label: 'Enshrouding Terrain', summary: 'Dense mist, canopy, or maze impairing visibility and navigation', sourceRef: 'JJ p. 66' },
+  { id: 'dangerous:foul_fountain', category: 'dangerous', label: 'Foul Fountain', summary: 'Tainted spring, acidic pool, or cursed water source', sourceRef: 'JJ p. 66' },
+  { id: 'dangerous:hazard', category: 'dangerous', label: 'Hazard', summary: 'Rockslide, quicksand, sinkhole, gorge, or environmental peril', sourceRef: 'JJ p. 66' },
+  { id: 'dangerous:plague', category: 'dangerous', label: 'Plague', summary: 'Miasma, contagion vector, or disease-ridden ground', sourceRef: 'JJ p. 66' },
+  { id: 'dangerous:poison', category: 'dangerous', label: 'Poison', summary: 'Venomous flora, toxic fumes, or poisoned earth', sourceRef: 'JJ p. 66' },
+  { id: 'dangerous:rough_going', category: 'dangerous', label: 'Rough Going', summary: 'Broken ground, scree, briars, or bog slowing movement', sourceRef: 'JJ p. 66' },
+  { id: 'dangerous:spoilage', category: 'dangerous', label: 'Spoilage', summary: 'Rot, pests, or dampness ruining rations and gear', sourceRef: 'JJ p. 67' },
+  { id: 'dangerous:trap', category: 'dangerous', label: 'Trap', summary: 'Natural snare, hunter pitfall, or ancient mechanical trap', sourceRef: 'JJ p. 67' },
+  { id: 'dangerous:wasteland', category: 'dangerous', label: 'Wasteland', summary: 'Barren scar reducing hex fertility (-1 Land Value, min 3)', sourceRef: 'JJ p. 67' },
+
+  // Lairs (JJ p. 62–78)
+  { id: 'lair:monster_lair', category: 'lair', label: 'Monster Lair', summary: 'Wilderness den or nest of dangerous beasts or monsters', sourceRef: 'JJ p. 62–78' },
+  { id: 'lair:humanoid_camp', category: 'lair', label: 'Humanoid Camp / Den', summary: 'Beastmen, orc, goblin, or tribal warband encampment', sourceRef: 'JJ p. 62–78' },
+  { id: 'lair:undead_crypt', category: 'lair', label: 'Undead Crypt / Barrow', summary: 'Haunted tomb, cairn, or necromantic burial site', sourceRef: 'JJ p. 62–78' },
+  { id: 'lair:bandit_hideout', category: 'lair', label: 'Bandit / Raider Hideout', summary: 'Outlaw camp, toll-ambush site, or smuggler roost', sourceRef: 'JJ p. 62–78' },
+  { id: 'lair:apex_lair', category: 'lair', label: 'Dragon / Apex Lair', summary: 'Territory and hoard of a major apex monster', sourceRef: 'JJ p. 62–78' },
+] as const;
+
+export const FEATURE_PRESET_BY_ID: Record<string, FeaturePreset> = Object.fromEntries(
+  FEATURE_PRESET_CATALOG.map((item) => [item.id, item]),
+);
+
+export function getFeaturePresetsForCategory(
+  category: Exclude<FeatureCategory, 'custom'>,
+): FeaturePreset[] {
+  return FEATURE_PRESET_CATALOG.filter((item) => item.category === category);
+}
+
+/**
+ * Reusable user-defined custom geographical feature type stored in campaign JSON.
+ */
+export interface CustomFeatureTemplate {
+  id: string;
+  name: string;
+  color: string;
+  summary: string;
+}
+
+export interface GeoFeatureRecord {
+  /** Stable persistent identifier. */
+  id: string;
+  name: string;
+  category: FeatureCategory;
+  /** Built-in Judges Journal preset ID, CustomFeatureTemplate ID, or 'custom:ad_hoc'. */
+  subtypeId: string;
+  /** Editable display label for the feature's subtype/kind. */
+  subtypeLabel: string;
+  /** Authoritative map image X coordinate (px). */
+  x: number;
+  /** Authoritative map image Y coordinate (px). */
+  y: number;
+  /** Optional marker color override (defaults to category or custom template color). */
+  customColor: string | null;
+  tags: string[];
+  notes: string;
+}
+
+export function getFeatureDisplayColor(
+  feature: Pick<GeoFeatureRecord, 'category' | 'subtypeId' | 'customColor'>,
+  customTemplates: readonly CustomFeatureTemplate[],
+): string {
+  if (feature.customColor && feature.customColor.trim().length > 0) {
+    return feature.customColor;
+  }
+  if (feature.category === 'custom') {
+    const tpl = customTemplates.find((t) => t.id === feature.subtypeId);
+    if (tpl && tpl.color.trim().length > 0) return tpl.color;
+  }
+  return FEATURE_CATEGORY_BY_ID[feature.category].color;
+}
+
+// ---------------------------------------------------------------------------
+// World State Container (Unified Undo/Redo Target)
+// ---------------------------------------------------------------------------
+
+export interface CampaignWorldState {
+  hexLayers: MultiscaleHexLayers;
+  settlements: SettlementRecord[];
+  features: GeoFeatureRecord[];
+  customFeatureTemplates: CustomFeatureTemplate[];
+}
+
+export function createStableId(prefix: 'stl' | 'ftr' | 'tpl'): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now().toString(36)}-${rand}`;
+}
+
+export function createSettlementFromCandidate(
+  candidate: DetectedSettlementCandidate,
+): SettlementRecord {
+  const defaults = visualHintToDefaultSettlement(candidate.visualHint);
+  return {
+    id: `stl-map-${candidate.slug}`,
+    name: candidate.name,
+    x: candidate.position.x,
+    y: candidate.position.y,
+    settlementType: defaults.settlementType,
+    urbanFamilies: defaults.urbanFamilies,
+    marketClassOverride: null,
+    isFortified: defaults.isFortified,
+    source: 'recognized',
+    tags: candidate.recognized ? ['map-recognized'] : ['map-detected'],
+    notes: candidate.iconNote ?? '',
+  };
+}
+
+/**
+ * Merges newly recognized settlement candidates into an existing settlement list
+ * without duplicating settlements that already match by ID or sit within
+ * `dedupeRadiusPx` of an existing settlement with the same name.
+ */
+export function mergeRecognizedSettlements(
+  existing: readonly SettlementRecord[],
+  candidates: readonly DetectedSettlementCandidate[],
+  dedupeRadiusPx = 90,
+): { merged: SettlementRecord[]; addedCount: number; skippedCount: number } {
+  const merged = [...existing];
+  let addedCount = 0;
+  let skippedCount = 0;
+
+  for (const candidate of candidates) {
+    const expectedId = `stl-map-${candidate.slug}`;
+    const lowerName = candidate.name.trim().toLowerCase();
+    const alreadyPresent = merged.some(
+      (s) =>
+        s.id === expectedId ||
+        (s.name.trim().toLowerCase() === lowerName &&
+          Math.hypot(s.x - candidate.position.x, s.y - candidate.position.y) <= dedupeRadiusPx),
+    );
+    if (alreadyPresent) {
+      skippedCount += 1;
+      continue;
+    }
+    merged.push(createSettlementFromCandidate(candidate));
+    addedCount += 1;
+  }
+
+  return { merged, addedCount, skippedCount };
+}
+
+// ---------------------------------------------------------------------------
+// Spatial Containment Helpers (Derived from Authoritative (x, y) Coordinates)
+// ---------------------------------------------------------------------------
+
+export function getEntityHexCoord(
+  entity: { x: number; y: number },
+  baseGridConfig: HexGridConfig,
+  resolution: HexResolutionMiles,
+  calibration: ScaleCalibration,
+): AxialCoord {
+  const activeConfig = gridConfigForResolution(baseGridConfig, resolution);
+  return imagePointToHex({ x: entity.x, y: entity.y }, activeConfig, calibration);
+}
+
+export function getSettlementsInHex(
+  settlements: readonly SettlementRecord[],
+  coord: AxialCoord,
+  baseGridConfig: HexGridConfig,
+  resolution: HexResolutionMiles,
+  calibration: ScaleCalibration,
+): SettlementRecord[] {
+  const targetKey = hexKey(coord);
+  return settlements.filter(
+    (s) => hexKey(getEntityHexCoord(s, baseGridConfig, resolution, calibration)) === targetKey,
+  );
+}
+
+export function getFeaturesInHex(
+  features: readonly GeoFeatureRecord[],
+  coord: AxialCoord,
+  baseGridConfig: HexGridConfig,
+  resolution: HexResolutionMiles,
+  calibration: ScaleCalibration,
+): GeoFeatureRecord[] {
+  const targetKey = hexKey(coord);
+  return features.filter(
+    (f) => hexKey(getEntityHexCoord(f, baseGridConfig, resolution, calibration)) === targetKey,
+  );
+}
+
+export function sanitizeSettlementTags(tags: readonly string[]): string[] {
+  return normalizeTags(tags);
+}
