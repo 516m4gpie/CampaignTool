@@ -74,7 +74,8 @@ describe('Dedicated subagent definitions in .agents/agents/', () => {
     expect(frontmatter).not.toContain('- run_command');
     expect(frontmatter).toContain('prohibited_actions:');
     expect(body).toContain('read-only');
-    expect(body).toContain('Current changes only');
+    expect(body).toContain('Current code & data changes only');
+    expect(body).toContain('meta-procedures');
     expect(body.length).toBeGreaterThan(300);
   });
 

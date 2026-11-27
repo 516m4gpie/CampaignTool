@@ -70,9 +70,11 @@ Use **only** when the current authorized increment requires verifying ACKS II ru
 
 ---
 
-## 2. Routine: Spawning `reviewer` (Focused Change Audit)
+## 2. Routine: Spawning `reviewer` (Focused Code & Data Audit)
 
-Use after implementing and locally testing a non-trivial increment, **before** creating the final Git commit (or before pushing).
+Use after implementing and locally testing a non-trivial **application code, data-model, persistence, or test** increment, **before** creating the final Git commit (or before pushing).
+
+> **When NOT to use `reviewer`:** Because `reviewer` runs on a simpler `flash` model tier, do **not** invoke it to review meta-procedures (such as `.agents/` definitions, spawn routines, or `AGENTS.md` orchestration policies) or trivial documentation-only edits. The primary agent owns meta-procedural review directly.
 
 ### Step A — Prepare Scoped Diff Context (Primary Agent)
 Because `reviewer` is structurally read-only (`enable_write_tools: false`, no shell access), capture the exact change scope first:
