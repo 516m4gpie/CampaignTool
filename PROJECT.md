@@ -41,7 +41,7 @@ The exact spatial representation and aggregation method remain design decisions.
 
 Geographical areas should eventually contain or reference:
 
-- Terrain and land characteristics.
+- Terrain and land characteristics, including optional flags for **major river presence** (a river large enough to affect land value and population) and **maritime access** (sea, large lakes, or navigable coastal water, influencing maximum population).
 - Civilization status (`civilized` vs. `non-civilized`) and domain eligibility.
 - Political ownership and domain membership.
 - Development level.
@@ -57,6 +57,8 @@ Geographical areas should eventually contain or reference:
 Clicking a hex should reveal its data, related entities, and eventually its demographic and financial summaries. The GM should be able to pick individual hexes to manually edit their data (for example, changing a forest hex to farmland), as well as select many hexes simultaneously by drawing/painting over them for bulk operations (for example, declaring a region civilized).
 
 Declaring hexes **civilized** enables domains and political ownership on them by default and sets their default terrain type to **farmland**, while always allowing the GM to change any civilized hex's terrain to another type. **Non-civilized** hexes have domains disabled by default, but the GM may explicitly enable domains on non-civilized hexes where appropriate (for example, orc domains, beastmen realms, or wilderness territories).
+
+**Hex land value note (for future Stages 8–10):** C1028 uses optional rules for hex land value rather than rolling `3d3`. Hex value is determined from a table based on terrain type and the presence of a major river on the hex (exact table values to be verified against the supplied ACKS II rulebooks and GM homebrew when fiscal/demographic calculations are implemented).
 
 The GM should be able to edit source data directly and inspect derived values without manually maintaining duplicate totals.
 
@@ -86,7 +88,7 @@ Domains should have automatically calculated summaries of territory, population,
 
 Use families or households as the principal unit for ACKS II domain mechanics, while allowing population in persons to be recorded or derived where appropriate.
 
-C1028 uses medieval-inspired population densities, generally higher than those assumed by standard ACKS II. Density assumptions and any family-to-person conversion should be configurable rather than embedded throughout the code.
+C1028 uses medieval-inspired average population densities that differ from standard ACKS II defaults. Both the population density values and the cut-offs between population density tiers (as well as any family-to-person conversion) must be configurable and user-modifiable rather than hardcoded. Major river presence and maritime access (sea, large lakes, etc.) also influence maximum population caps.
 
 Track racial composition and, potentially, cultural composition. Distinguish rural and urban populations and avoid double counting people or families across geographical areas, holdings, settlements, and domain summaries.
 
@@ -317,7 +319,8 @@ Resolve these selectively when the corresponding feature is requested:
 
 - Exact tax and revenue coefficients for the four serfdom categories, including which obligations are affected.
 - Treatment of ecclesiastical families in secular and ecclesiastical morale calculations.
-- Exact population density parameters and household-to-person conversions.
+- Exact population density parameters, density-tier cut-offs, maritime/river max-population modifiers, and household-to-person conversions (configurable by the GM).
+- Exact optional-rule hex land value table (by terrain type and major river presence, replacing `3d3`), to be verified against supplied rulebooks and GM overrides.
 - Spatial representation of mixed ownership and distribution of quantities across non-nesting hex grids.
 - Whether ordinary peasant dues supplement or are replaced by mining and quarrying income.
 - Definition and mechanical effects of development.

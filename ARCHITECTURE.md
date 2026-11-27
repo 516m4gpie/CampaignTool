@@ -28,6 +28,9 @@ Key boundaries are separated so spatial, political, and simulation stages can ev
   - Pure, deterministic TypeScript module defining `ScaleCalibration` (`pixelsPerMile`, optionally derived from a 2-point image-pixel distance measurement) and `HexGridConfig` (`hexMiles`, `orientation`, `originX`, `originY`, visibility/style).
   - Uses standard axial `(q, r)` coordinates with cube rounding (`axialRound`) and supports both `flat-top` and `pointy-top` regular hexagons.
   - Because scale calibration is anchored directly to original image pixels (`24.00 px/mile` → `144.00 px` flat-to-flat 6-mile hexes, origin `(54.3, 122.0)` on the `5800 × 6200 px` Arrat map pair), future Stage 4 non-nesting 3-mile and 1-mile grids and Stage 5 settlement coordinates will share the exact same authoritative spatial reference without duplicating or mutating campaign data.
+- **Automatic hex grid detection (`src/geometry/gridDetector.ts`):**
+  - Pure TypeScript signal-processing module (zero backend or native dependencies) operating on 1:1 native-pixel analysis crops (up to `2200 × 2200 px` centered) so even 36 MP+ maps stay fast and low-memory in browser memory.
+  - Supports both **(a) paired detection** (coherence-filtered max-channel pixel subtraction between a hexless map and hex-overlay map) and **(b) single-image estimation** (thin-line straight-ridge projection separating hex edges from map artwork), with detrended autocorrelation, iterative fundamental-period reduction, two-pass OLS regression, and matched-filter orthogonal phase alignment for both `flat-top` and `pointy-top` orientations.
 - **Hex geographic & civilization data (`src/campaign/hexData.ts`):**
   - Pure sparse `HexRecord` model keyed by canonical 6-mile axial identifier `"${q},${r}"` (`name`, `civilized`, `domainsEnabledOverride`, `terrain`, `tags`, `notes`), plus bulk update helpers, selection summaries, and a bounded 50-step immutable undo/redo stack.
   - Enforces the domain-eligibility invariant: `isHexDomainsEnabled(hex) = hex.domainsEnabledOverride ?? hex.civilized` (civilized hexes enable domains by default and default unset terrain to `'farmland'`; non-civilized hexes disable domains by default but accept explicit GM opt-in for orc/beastmen realms).
@@ -45,6 +48,6 @@ Key boundaries are separated so spatial, political, and simulation stages can ev
 ## Future Module Layout (Not Yet Implemented)
 
 When later stages are authorized, new concerns will live in sibling domain directories outside `src/components/`:
-- `src/geometry/` extensions — Stage 2b automatic grid detection and Stage 4 non-nesting 3-mile / 1-mile hex resolutions & spatial intersection/aggregation
+- `src/geometry/` extensions — Stage 4 non-nesting 3-mile / 1-mile hex resolutions & spatial intersection/aggregation
 - `src/politics/` — domains, titles, rulers, vassalage, holdings
 - `src/simulation/` — ACKS II + homebrew demographic, morale, and fiscal calculations

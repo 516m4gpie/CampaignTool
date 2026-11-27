@@ -57,8 +57,10 @@ If `references/` contains no image files yet, the viewer displays a built-in `24
 
 Click **Grid** (or press `G`) to toggle the non-destructive 6-mile hex overlay, and **Scale** to open the calibration drawer:
 
+- **Auto-detect from paired maps (`hexless` + `hexmap`):** Pick a paired reference image from `references/` (or click **Pair File…**) and click **Detect Pair** to derive orientation, scale (`px/mi`), and exact `(originX, originY)` automatically from the pixel difference.
+- **Auto-detect from a single hexmap:** Open any map with drawn hexes and click **Single Map** to estimate orientation, scale, and origin directly without a hexless counterpart.
+- **Hexless maps without a drawn grid:** Generate and configure a 6-mile grid directly onto any hexless map via **Calibrate by 2-Point Distance**, **Pick Origin on Map**, or manual `Pixels / mile`, orientation (`Flat-top` / `Pointy-top`), and origin controls.
 - **Default Arrat preset:** Pre-calibrated to the `5800 × 6200 px` Arrat map (`24.0 px/mi` = `144.0 px` flat-to-flat 6-mile flat-top hexes, origin `(54.3, 122.0)`).
-- **Hexless maps:** Generate and configure a 6-mile grid directly on any map without drawn hexes by setting `Pixels / mile`, orientation (`Flat-top` / `Pointy-top`), and origin (or using **Calibrate by 2-Point Distance** and **Pick Origin on Map**).
 - **Appearance:** Toggle visibility, optional axial `(q, r)` coordinates, opacity (`0–100%`), line width, and color swatches (including high-contrast Cyan for checking alignment against `map with hexes.webp`).
 
 ---

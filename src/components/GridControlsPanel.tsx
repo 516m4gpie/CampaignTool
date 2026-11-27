@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import type { GridDetectionResult } from '../geometry/gridDetector';
 import {
   clampPixelsPerMile,
   computeHexMetrics,
@@ -8,14 +9,23 @@ import {
   type HexOrientation,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
+import type { LocalReferenceMapEntry } from '../map/imageLoader';
 import type { Point } from '../map/viewport';
 import type { MapInteractionMode } from './MapViewport';
 
 interface GridControlsPanelProps {
+  currentMapName: string;
+  localMaps: readonly LocalReferenceMapEntry[];
   config: HexGridConfig;
   calibration: ScaleCalibration;
   interactionMode: MapInteractionMode;
   calibrationPoints: { pointA: Point | null; pointB: Point | null };
+  isDetectingGrid: boolean;
+  lastDetection: GridDetectionResult | null;
+  detectionError: string | null;
+  onDetectFromCurrentMap: () => void;
+  onDetectFromPairedLocalUrl: (url: string, name: string) => void;
+  onDetectFromPairedFile: (file: File) => void;
   onChangeConfig: (patch: Partial<HexGridConfig>) => void;
   onChangeCalibration: (next: ScaleCalibration) => void;
   onChangeInteractionMode: (mode: MapInteractionMode) => void;
@@ -33,10 +43,18 @@ const COLOR_SWATCHES: Array<{ label: string; value: string }> = [
 ];
 
 export function GridControlsPanel({
+  currentMapName,
+  localMaps,
   config,
   calibration,
   interactionMode,
   calibrationPoints,
+  isDetectingGrid,
+  lastDetection,
+  detectionError,
+  onDetectFromCurrentMap,
+  onDetectFromPairedLocalUrl,
+  onDetectFromPairedFile,
   onChangeConfig,
   onChangeCalibration,
   onChangeInteractionMode,
@@ -44,8 +62,20 @@ export function GridControlsPanel({
   onResetArratPreset,
   onClose,
 }: GridControlsPanelProps) {
+  const pairFileInputRef = useRef<HTMLInputElement | null>(null);
   const [knownMilesInput, setKnownMilesInput] = useState<string>('60');
   const [calibrationError, setCalibrationError] = useState<string | null>(null);
+
+  const otherLocalMaps = localMaps.filter((m) => m.name !== currentMapName);
+  const defaultPartner =
+    otherLocalMaps.find((m) => m.name.toLowerCase().includes('hex') && m.name.endsWith('.webp')) ??
+    otherLocalMaps[0] ??
+    null;
+  const [selectedPairUrl, setSelectedPairUrl] = useState<string>(defaultPartner?.url ?? '');
+
+  const effectivePairUrl = otherLocalMaps.some((m) => m.url === selectedPairUrl)
+    ? selectedPairUrl
+    : (defaultPartner?.url ?? '');
 
   const metrics = computeHexMetrics(config.hexMiles, calibration.pixelsPerMile);
   const measuredPx =
@@ -131,6 +161,21 @@ export function GridControlsPanel({
     }
   };
 
+  const handlePairFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      onDetectFromPairedFile(file);
+    }
+    event.target.value = '';
+  };
+
+  const handleDetectWithSelectedLocalPair = () => {
+    const entry = otherLocalMaps.find((m) => m.url === effectivePairUrl);
+    if (entry) {
+      onDetectFromPairedLocalUrl(entry.url, entry.name);
+    }
+  };
+
   return (
     <aside
       id="grid-controls-panel"
@@ -141,7 +186,7 @@ export function GridControlsPanel({
         <div>
           <h2 className="drawer-title">6-Mile Hex Grid &amp; Scale</h2>
           <p className="drawer-subtitle">
-            Non-destructive overlay anchored to map pixels
+            Auto-detect from map images or configure manually
           </p>
         </div>
         <button
@@ -156,6 +201,117 @@ export function GridControlsPanel({
       </div>
 
       <div className="drawer-body">
+        {/* Stage 2b: Automatic Grid Detection */}
+        <section className="drawer-section">
+          <h3 className="section-heading">Auto-Detect Hex Grid</h3>
+          <p className="field-hint">
+            Derive grid geometry automatically from (a) a paired hexless + hexmap image, or
+            (b) a single map with drawn hexes.
+          </p>
+
+          <input
+            ref={pairFileInputRef}
+            id="pair-map-file-input"
+            type="file"
+            accept="image/*"
+            className="visually-hidden"
+            onChange={handlePairFileInputChange}
+          />
+
+          {otherLocalMaps.length > 0 && (
+            <div className="field-block">
+              <label htmlFor="pair-local-map-select">Paired reference map</label>
+              <div className="tag-add-row">
+                <select
+                  id="pair-local-map-select"
+                  className="select-input"
+                  value={effectivePairUrl}
+                  onChange={(e) => setSelectedPairUrl(e.target.value)}
+                  disabled={isDetectingGrid}
+                >
+                  {otherLocalMaps.map((entry) => (
+                    <option key={entry.url} value={entry.url}>
+                      {entry.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  id="detect-paired-local-btn"
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={isDetectingGrid || !effectivePairUrl}
+                  onClick={handleDetectWithSelectedLocalPair}
+                >
+                  {isDetectingGrid ? 'Scanning…' : 'Detect Pair'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="two-col-inputs">
+            <button
+              id="detect-paired-file-btn"
+              type="button"
+              className="btn"
+              disabled={isDetectingGrid}
+              title="Compare the currently displayed map against a paired image file"
+              onClick={() => pairFileInputRef.current?.click()}
+            >
+              Pair File…
+            </button>
+            <button
+              id="detect-single-map-btn"
+              type="button"
+              className="btn"
+              disabled={isDetectingGrid}
+              title="Estimate hex grid directly from the currently displayed hexmap alone"
+              onClick={onDetectFromCurrentMap}
+            >
+              {isDetectingGrid ? 'Scanning…' : 'Single Map'}
+            </button>
+          </div>
+
+          {lastDetection && (
+            <div id="detection-result-box" className="detection-result-box" role="status">
+              <div className="detection-result-header">
+                <span>
+                  {lastDetection.method === 'paired-diff'
+                    ? 'Paired Diff'
+                    : 'Single-Image Estimate'}
+                </span>
+                <span
+                  id="detection-confidence-badge"
+                  className={`domain-pill domain-pill--${
+                    lastDetection.confidence === 'high'
+                      ? 'enabled'
+                      : lastDetection.confidence === 'medium'
+                        ? 'mixed'
+                        : 'disabled'
+                  }`}
+                >
+                  {lastDetection.confidence}
+                </span>
+              </div>
+              <div className="detection-result-stats">
+                <span>
+                  {lastDetection.orientation} · {lastDetection.flatToFlatPx.toFixed(2)} px (
+                  {lastDetection.pixelsPerMile.toFixed(2)} px/mi)
+                </span>
+                <span>
+                  Origin: ({lastDetection.originX}, {lastDetection.originY}) ·{' '}
+                  {lastDetection.matchedEdges} edges (err {lastDetection.meanResidualPx} px)
+                </span>
+              </div>
+            </div>
+          )}
+
+          {detectionError && (
+            <p id="detection-error-msg" className="calibration-error" role="alert">
+              {detectionError}
+            </p>
+          )}
+        </section>
+
         <section className="drawer-section">
           <h3 className="section-heading">Visibility &amp; Style</h3>
 
@@ -319,7 +475,7 @@ export function GridControlsPanel({
         </section>
 
         <section className="drawer-section">
-          <h3 className="section-heading">Scale Calibration</h3>
+          <h3 className="section-heading">Manual Scale Calibration</h3>
 
           <div className="two-col-inputs">
             <div className="field-block">

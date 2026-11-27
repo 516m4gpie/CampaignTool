@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — 2026-11-27 (Stage 2b: Automatic Hex Grid Detection & Spec Updates)
+
+- Updated `PROJECT.md` with optional hex land value table notes (terrain + major river instead of `3d3`), future major river & maritime access hex checkboxes, and user-modifiable average population density values and cut-offs.
+- Implemented pure TypeScript automatic hex grid detector (`src/geometry/gridDetector.ts`) supporting both **(a)** paired hexless + hexmap pixel-diff detection and **(b)** single-image hexmap grid estimation for both `flat-top` and `pointy-top` orientations.
+- Added **Auto-Detect Hex Grid** controls (local paired reference selector, paired file upload, single-map detection, and confidence/residual readout) to the **Scale** drawer (`src/components/GridControlsPanel.tsx`, `src/App.tsx`).
+- Added deterministic unit tests (`tests/gridDetector.test.ts`) and verified both paired and single-image detection directly on the `5800 × 6200 px` Arrat WebP maps.
+
 ## 0.3.0 — 2026-11-27 (Stage 3: Hex Selection, Editing & Versioned Persistence)
 
 - Updated `PROJECT.md` and `ROADMAP.md` with dual-image/single-image grid detection and hexless grid generation goals, draw-over multi-hex selection, civilized farmland defaults, and non-civilized domain opt-in semantics.

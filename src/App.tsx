@@ -18,6 +18,11 @@ import {
   type MapViewportHandle,
 } from './components/MapViewport';
 import {
+  detectHexGridFromPairedImages,
+  detectHexGridFromSingleImage,
+  type GridDetectionResult,
+} from './geometry/gridDetector';
+import {
   ARRAT_DEFAULT_CALIBRATION,
   ARRAT_DEFAULT_HEX_GRID,
   formatHexCoord,
@@ -102,6 +107,9 @@ export function App() {
   const [hoveredHex, setHoveredHex] = useState<AxialCoord | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isDetectingGrid, setIsDetectingGrid] = useState<boolean>(false);
+  const [lastDetection, setLastDetection] = useState<GridDetectionResult | null>(null);
+  const [detectionError, setDetectionError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [sampleNoticeDismissed, setSampleNoticeDismissed] = useState<boolean>(false);
@@ -299,7 +307,87 @@ export function App() {
     setCalibration({ ...ARRAT_DEFAULT_CALIBRATION });
     setInteractionMode('select');
     setCalibrationPoints({ pointA: null, pointB: null });
+    setLastDetection(null);
+    setDetectionError(null);
   }, []);
+
+  const applyDetectionResult = useCallback((result: GridDetectionResult) => {
+    setCalibration({ pixelsPerMile: result.pixelsPerMile });
+    setHexGridConfig((prev) => ({
+      ...prev,
+      visible: true,
+      orientation: result.orientation,
+      originX: result.originX,
+      originY: result.originY,
+    }));
+    setLastDetection(result);
+    setDetectionError(null);
+    setStatusToast(
+      `Detected ${result.orientation} 6-mi grid (${result.flatToFlatPx.toFixed(1)} px · ${result.pixelsPerMile.toFixed(2)} px/mi · ${result.confidence} confidence).`,
+    );
+  }, []);
+
+  const handleDetectFromCurrentMap = useCallback(async () => {
+    setIsDetectingGrid(true);
+    setDetectionError(null);
+    await new Promise((resolve) => window.setTimeout(resolve, 16));
+    try {
+      const result = detectHexGridFromSingleImage(
+        mapImage.element,
+        { width: mapImage.width, height: mapImage.height },
+        hexGridConfig.hexMiles,
+      );
+      applyDetectionResult(result);
+    } catch (err) {
+      setDetectionError(
+        err instanceof Error ? err.message : 'Single-image hex grid detection failed.',
+      );
+    } finally {
+      setIsDetectingGrid(false);
+    }
+  }, [applyDetectionResult, hexGridConfig.hexMiles, mapImage]);
+
+  const runPairedDetection = useCallback(
+    async (partnerLoader: () => Promise<LoadedMapImage>) => {
+      setIsDetectingGrid(true);
+      setDetectionError(null);
+      await new Promise((resolve) => window.setTimeout(resolve, 16));
+      let partner: LoadedMapImage | null = null;
+      try {
+        partner = await partnerLoader();
+        const result = detectHexGridFromPairedImages(
+          mapImage.element,
+          { width: mapImage.width, height: mapImage.height },
+          partner.element,
+          { width: partner.width, height: partner.height },
+          hexGridConfig.hexMiles,
+        );
+        applyDetectionResult(result);
+      } catch (err) {
+        setDetectionError(
+          err instanceof Error ? err.message : 'Paired hex grid detection failed.',
+        );
+      } finally {
+        partner?.revoke?.();
+        setIsDetectingGrid(false);
+      }
+    },
+    [applyDetectionResult, hexGridConfig.hexMiles, mapImage],
+  );
+
+  const handleDetectFromPairedLocalUrl = useCallback(
+    (url: string, name: string) => {
+      void runPairedDetection(() => loadImageFromUrl(url, name, 'local-reference'));
+    },
+    [runPairedDetection],
+  );
+
+  const handleDetectFromPairedFile = useCallback(
+    (file: File) => {
+      void runPairedDetection(() => loadImageFromFile(file));
+    },
+    [runPairedDetection],
+  );
 
   const handleCursorChange = useCallback(
     (point: Point | null, hex: AxialCoord | null) => {
@@ -775,10 +863,18 @@ export function App() {
 
         {activeDrawer === 'grid' && (
           <GridControlsPanel
+            currentMapName={mapImage.name}
+            localMaps={localMaps}
             config={hexGridConfig}
             calibration={calibration}
             interactionMode={interactionMode}
             calibrationPoints={calibrationPoints}
+            isDetectingGrid={isDetectingGrid}
+            lastDetection={lastDetection}
+            detectionError={detectionError}
+            onDetectFromCurrentMap={handleDetectFromCurrentMap}
+            onDetectFromPairedLocalUrl={handleDetectFromPairedLocalUrl}
+            onDetectFromPairedFile={handleDetectFromPairedFile}
             onChangeConfig={handleUpdateGridConfig}
             onChangeCalibration={setCalibration}
             onChangeInteractionMode={setInteractionMode}
