@@ -4,6 +4,7 @@ import {
   normalizeTags,
   parseHexKey,
   type HexRecord,
+  type HexResolutionMiles,
 } from '../campaign/hexData';
 import {
   ARRAT_DEFAULT_CALIBRATION,
@@ -14,8 +15,9 @@ import {
   type ScaleCalibration,
 } from '../geometry/hexGrid';
 
-export const CAMPAIGN_SCHEMA_VERSION = 1;
-export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v1';
+export const CAMPAIGN_SCHEMA_VERSION = 2;
+export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v2';
+export const LEGACY_V1_STORAGE_KEY = 'c1028.campaign.v1';
 export const LEGACY_STAGE2_STORAGE_KEY = 'c1028.stage2.gridConfig.v1';
 
 export interface CampaignMapReference {
@@ -24,7 +26,7 @@ export interface CampaignMapReference {
   height: number;
 }
 
-export interface CampaignDocumentV1 {
+export interface CampaignDocumentV2 {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   app: 'C1028';
   campaignName: string;
@@ -32,13 +34,29 @@ export interface CampaignDocumentV1 {
   mapReference: CampaignMapReference;
   calibration: ScaleCalibration;
   grid: HexGridConfig;
-  /** Sparse map of edited 6-mile hex records keyed by canonical axial "${q},${r}". */
+  /** Primary regional 6-mile hex records keyed by canonical axial "${q},${r}". */
   hexes6mi: Record<string, HexRecord>;
+  /** Sparse 3-mile hex override records (inherit from 6-mile where absent). */
+  hexes3mi: Record<string, HexRecord>;
+  /** Sparse 1-mile hex override records (inherit from 3-mile / 6-mile where absent). */
+  hexes1mi: Record<string, HexRecord>;
+}
+
+export type CampaignDocument = CampaignDocumentV2;
+
+function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
+  if (raw === 3 || raw === 1) return raw;
+  return 6;
 }
 
 export function createInitialCampaignDocument(
-  overrides?: Partial<Pick<CampaignDocumentV1, 'campaignName' | 'mapReference' | 'calibration' | 'grid'>>,
-): CampaignDocumentV1 {
+  overrides?: Partial<
+    Pick<
+      CampaignDocumentV2,
+      'campaignName' | 'mapReference' | 'calibration' | 'grid' | 'hexes6mi' | 'hexes3mi' | 'hexes1mi'
+    >
+  >,
+): CampaignDocumentV2 {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -53,7 +71,9 @@ export function createInitialCampaignDocument(
       ? { ...overrides.calibration }
       : { ...ARRAT_DEFAULT_CALIBRATION },
     grid: overrides?.grid ? { ...overrides.grid } : { ...ARRAT_DEFAULT_HEX_GRID },
-    hexes6mi: {},
+    hexes6mi: overrides?.hexes6mi ?? {},
+    hexes3mi: overrides?.hexes3mi ?? {},
+    hexes1mi: overrides?.hexes1mi ?? {},
   };
 }
 
@@ -107,7 +127,7 @@ function sanitizeGridConfig(raw: unknown): HexGridConfig {
   const obj = raw as Record<string, unknown>;
   return {
     visible: typeof obj.visible === 'boolean' ? obj.visible : ARRAT_DEFAULT_HEX_GRID.visible,
-    hexMiles: 6,
+    hexMiles: sanitizeResolutionMiles(obj.hexMiles),
     orientation:
       obj.orientation === 'flat-top' || obj.orientation === 'pointy-top'
         ? obj.orientation
@@ -163,6 +183,9 @@ function sanitizeHexMap(raw: unknown): Record<string, HexRecord> {
           ? obj.domainsEnabledOverride
           : null,
       terrain: isTerrainType(obj.terrain) ? obj.terrain : null,
+      hasRiver: typeof obj.hasRiver === 'boolean' ? obj.hasRiver : false,
+      hasMaritimeAccess:
+        typeof obj.hasMaritimeAccess === 'boolean' ? obj.hasMaritimeAccess : false,
       tags: Array.isArray(obj.tags)
         ? normalizeTags(obj.tags.filter((t): t is string => typeof t === 'string'))
         : [],
@@ -176,13 +199,9 @@ function sanitizeHexMap(raw: unknown): Record<string, HexRecord> {
   return result;
 }
 
-/**
- * Serializes a campaign document to deterministic, human-readable JSON with
- * sorted hex keys and empty default hexes pruned.
- */
-export function serializeCampaignDocument(doc: CampaignDocumentV1): string {
-  const sortedHexes: Record<string, HexRecord> = {};
-  const keys = Object.keys(doc.hexes6mi).sort((a, b) => {
+function sortAndPruneHexMap(hexes: Readonly<Record<string, HexRecord>>): Record<string, HexRecord> {
+  const sorted: Record<string, HexRecord> = {};
+  const keys = Object.keys(hexes).sort((a, b) => {
     const pa = parseHexKey(a);
     const pb = parseHexKey(b);
     if (!pa || !pb) return a.localeCompare(b);
@@ -190,13 +209,20 @@ export function serializeCampaignDocument(doc: CampaignDocumentV1): string {
   });
 
   for (const key of keys) {
-    const rec = doc.hexes6mi[key];
+    const rec = hexes[key];
     if (rec && !isHexRecordEmpty(rec)) {
-      sortedHexes[key] = rec;
+      sorted[key] = rec;
     }
   }
+  return sorted;
+}
 
-  const normalized: CampaignDocumentV1 = {
+/**
+ * Serializes a v2 multiscale campaign document to deterministic, human-readable JSON
+ * with sorted hex keys and empty default hexes pruned across all resolution layers.
+ */
+export function serializeCampaignDocument(doc: CampaignDocumentV2): string {
+  const normalized: CampaignDocumentV2 = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -208,17 +234,19 @@ export function serializeCampaignDocument(doc: CampaignDocumentV1): string {
     },
     calibration: sanitizeCalibration(doc.calibration),
     grid: sanitizeGridConfig(doc.grid),
-    hexes6mi: sortedHexes,
+    hexes6mi: sortAndPruneHexMap(doc.hexes6mi),
+    hexes3mi: sortAndPruneHexMap(doc.hexes3mi),
+    hexes1mi: sortAndPruneHexMap(doc.hexes1mi),
   };
 
   return `${JSON.stringify(normalized, null, 2)}\n`;
 }
 
 /**
- * Parses and validates/migrates a saved JSON campaign file.
+ * Parses and validates/migrates a saved JSON campaign file (v1 or v2 -> v2).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
  */
-export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV1 {
+export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV2 {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -250,6 +278,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
       ? (obj.mapReference as Record<string, unknown>)
       : {};
 
+  // v1 -> v2 migration preserves all hexes6mi (defaulting new hasRiver/hasMaritimeAccess to false)
+  // and initializes empty hexes3mi / hexes1mi override layers.
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -275,21 +305,27 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     calibration: sanitizeCalibration(obj.calibration),
     grid: sanitizeGridConfig(obj.grid),
     hexes6mi: sanitizeHexMap(obj.hexes6mi),
+    hexes3mi: version >= 2 ? sanitizeHexMap(obj.hexes3mi) : {},
+    hexes1mi: version >= 2 ? sanitizeHexMap(obj.hexes1mi) : {},
   };
 }
 
 /**
  * Loads the persisted campaign from browser storage, automatically migrating
- * Stage 2 grid/calibration settings if no Stage 3 campaign document exists yet.
+ * v1 campaign data or Stage 2 grid/calibration settings if v2 storage is absent.
  */
-export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV1 {
+export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV2 {
   try {
-    const saved = storage.getItem(CAMPAIGN_STORAGE_KEY);
-    if (saved) {
-      return parseAndMigrateCampaignDocument(saved);
+    const savedV2 = storage.getItem(CAMPAIGN_STORAGE_KEY);
+    if (savedV2) {
+      return parseAndMigrateCampaignDocument(savedV2);
     }
 
-    // Transparent migration from Stage 2 grid/scale settings
+    const savedV1 = storage.getItem(LEGACY_V1_STORAGE_KEY);
+    if (savedV1) {
+      return parseAndMigrateCampaignDocument(savedV1);
+    }
+
     const legacyStage2 = storage.getItem(LEGACY_STAGE2_STORAGE_KEY);
     if (legacyStage2) {
       const parsed = JSON.parse(legacyStage2) as {
@@ -310,7 +346,7 @@ export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): Camp
 
 export function saveCampaignToStorage(
   storage: Pick<Storage, 'setItem'>,
-  doc: CampaignDocumentV1,
+  doc: CampaignDocumentV2,
 ): void {
   try {
     storage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(doc));

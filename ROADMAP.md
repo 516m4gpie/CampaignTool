@@ -9,7 +9,7 @@ Stages follow `PROJECT.md` Section 16. Only explicitly authorized stages are imp
 | 2 | Scale calibration and configurable 6-mile hex grid (including generating a grid directly on hexless maps) | Completed (verified pixel alignment against `map with hexes.webp`) |
 | 2b | Automatic hex grid detection from paired (`hexless` + `hexmap`) or single hexmap images | Completed (verified paired & single-image detection on Arrat 5800×6200 maps) |
 | 3 | Hex selection (single & draw-over bulk), civilization/domain eligibility, terrain/tags/notes editing, and versioned persistence | Completed |
-| 4 | Additional 3-mile and 1-mile grid resolutions | Planned |
+| 4 | Additional 3-mile and 1-mile grid resolutions | Completed (exact convex polygon intersections, sparse overrides, river/maritime flags, v2 schema) |
 | 5 | Settlements and geographical features | Planned |
 | 6 | Domains and direct political ownership | Planned |
 | 7 | Rulers, titles, vassalage, and political map modes | Planned |

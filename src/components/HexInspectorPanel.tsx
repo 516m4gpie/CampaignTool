@@ -1,25 +1,31 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   TERRAIN_BY_ID,
   TERRAIN_CATALOG,
   addTagsToHex,
+  countEditedHexesAcrossLayers,
   createDefaultHexRecord,
-  getOrDefaultHexRecord,
   isHexDomainsEnabled,
   isTerrainType,
   parseTagInput,
   removeTagFromHex,
   setHexCivilizedStatus,
-  summarizeHexSelection,
+  summarizeHexRecords,
   type HexRecord,
+  type HexResolutionMiles,
+  type MultiscaleHexLayers,
   type TerrainType,
 } from '../campaign/hexData';
-import type { AxialCoord } from '../geometry/hexGrid';
+import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
+import { resolveHexAtResolution, type ResolvedHexView } from '../geometry/multiscale';
 
 interface HexInspectorPanelProps {
   campaignName: string;
   onChangeCampaignName: (name: string) => void;
-  hexRecords: Readonly<Record<string, HexRecord>>;
+  activeResolution: HexResolutionMiles;
+  hexLayers: MultiscaleHexLayers;
+  hexGridConfig: HexGridConfig;
+  calibration: ScaleCalibration;
   selectedCoords: readonly AxialCoord[];
   canUndo: boolean;
   canRedo: boolean;
@@ -49,7 +55,10 @@ function selectValueToOverride(value: string): boolean | null {
 export function HexInspectorPanel({
   campaignName,
   onChangeCampaignName,
-  hexRecords,
+  activeResolution,
+  hexLayers,
+  hexGridConfig,
+  calibration,
   selectedCoords,
   canUndo,
   canRedo,
@@ -66,17 +75,45 @@ export function HexInspectorPanel({
   const [bulkNoteInput, setBulkNoteInput] = useState('');
   const [confirmResetCampaign, setConfirmResetCampaign] = useState(false);
 
-  const summary = summarizeHexSelection(hexRecords, selectedCoords);
-  const isSingle = selectedCoords.length === 1;
-  const singleCoord = isSingle ? selectedCoords[0] : null;
-  const singleHex = singleCoord ? getOrDefaultHexRecord(hexRecords, singleCoord) : null;
+  const riverCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const maritimeCheckboxRef = useRef<HTMLInputElement | null>(null);
 
-  const totalEdited = Object.keys(hexRecords).length;
-  let totalCivilized = 0;
-  let totalUncivDomains = 0;
-  for (const rec of Object.values(hexRecords)) {
-    if (rec.civilized) totalCivilized += 1;
-    else if (isHexDomainsEnabled(rec)) totalUncivDomains += 1;
+  const resolvedViews = useMemo<ResolvedHexView[]>(() => {
+    return selectedCoords.map((coord) =>
+      resolveHexAtResolution(
+        coord,
+        activeResolution,
+        hexLayers,
+        hexGridConfig,
+        calibration,
+      ),
+    );
+  }, [selectedCoords, activeResolution, hexLayers, hexGridConfig, calibration]);
+
+  const summary = useMemo(
+    () => summarizeHexRecords(resolvedViews.map((v) => v.record)),
+    [resolvedViews],
+  );
+
+  useEffect(() => {
+    if (riverCheckboxRef.current) {
+      riverCheckboxRef.current.indeterminate = summary.riverState === 'mixed';
+    }
+    if (maritimeCheckboxRef.current) {
+      maritimeCheckboxRef.current.indeterminate = summary.maritimeState === 'mixed';
+    }
+  }, [summary.riverState, summary.maritimeState]);
+
+  const isSingle = resolvedViews.length === 1;
+  const singleView = isSingle ? resolvedViews[0] : null;
+  const singleHex = singleView ? singleView.record : null;
+
+  const layerCounts = countEditedHexesAcrossLayers(hexLayers);
+  let totalCivilized6mi = 0;
+  let totalUncivDomains6mi = 0;
+  for (const rec of Object.values(hexLayers.hexes6mi)) {
+    if (rec.civilized) totalCivilized6mi += 1;
+    else if (isHexDomainsEnabled(rec)) totalUncivDomains6mi += 1;
   }
 
   const handleAddTags = () => {
@@ -112,6 +149,17 @@ export function HexInspectorPanel({
     onUpdateSelectedHexes((rec) => createDefaultHexRecord({ q: rec.q, r: rec.r }));
   };
 
+  const provenanceLabel = (() => {
+    if (!singleView) return null;
+    if (singleView.provenance === 'direct') {
+      return activeResolution === 6 ? 'Direct 6-mi Data' : `Direct ${activeResolution}-mi Override`;
+    }
+    if (singleView.provenance === 'inherited') {
+      return 'Inherited from 6-mi';
+    }
+    return 'Unedited Default';
+  })();
+
   return (
     <aside
       id="hex-inspector-panel"
@@ -121,18 +169,18 @@ export function HexInspectorPanel({
       <div className="drawer-header">
         <div>
           <h2 id="inspector-heading" className="drawer-title">
-            {isSingle && singleCoord
-              ? `Hex (${singleCoord.q}, ${singleCoord.r})`
+            {isSingle && singleView
+              ? `Hex (${singleView.coord.q}, ${singleView.coord.r})`
               : selectedCoords.length > 1
                 ? `${selectedCoords.length} Hexes Selected`
                 : 'Hex Inspector & Campaign'}
           </h2>
           <p className="drawer-subtitle">
             {isSingle
-              ? '6-mile campaign hex'
+              ? `${activeResolution}-mile hex · ${provenanceLabel}`
               : selectedCoords.length > 1
-                ? `${summary.civilizedCount} civilized · ${summary.uncivilizedCount} non-civilized`
-                : `${totalEdited} edited · ${totalCivilized} civilized`}
+                ? `${activeResolution}-mile · ${summary.civilizedCount} civilized · ${summary.uncivilizedCount} non-civilized`
+                : `${layerCounts.total} edited (${layerCounts.count6mi}×6m, ${layerCounts.count3mi}×3m, ${layerCounts.count1mi}×1m)`}
           </p>
         </div>
         <button
@@ -147,7 +195,6 @@ export function HexInspectorPanel({
       </div>
 
       <div className="drawer-body">
-        {/* Undo / Redo + Selection bar */}
         <div className="inspector-action-strip">
           <button
             id="undo-hex-btn"
@@ -183,20 +230,91 @@ export function HexInspectorPanel({
 
         {selectedCoords.length === 0 ? (
           <section className="drawer-section">
-            <h3 className="section-heading">Selection Guide</h3>
+            <h3 className="section-heading">Multiscale World Summary</h3>
             <p className="inspector-help">
-              Click any 6-mile hex to inspect or edit it. Hold <strong>Shift</strong> while
-              clicking to toggle multiple hexes, or switch to <strong>Brush (B)</strong> in the
-              top bar to draw over many hexes at once and declare a region civilized.
+              Switch between <strong>6m</strong>, <strong>3m</strong>, and <strong>1m</strong>{' '}
+              grids in the top bar without duplicating or losing data. Unedited 3-mile and
+              1-mile hexes inherit from intersecting 6-mile hexes by exact polygon overlap;
+              editing them creates sparse overrides.
             </p>
             <div className="metrics-summary">
-              <span>Edited 6-mi hexes: {totalEdited}</span>
-              <span>Civilized hexes: {totalCivilized}</span>
-              <span>Non-civilized w/ domains: {totalUncivDomains}</span>
+              <span>6-mile hexes edited: {layerCounts.count6mi} ({totalCivilized6mi} civilized)</span>
+              <span>Non-civilized 6-mi w/ domains: {totalUncivDomains6mi}</span>
+              <span>3-mile overrides: {layerCounts.count3mi}</span>
+              <span>1-mile overrides: {layerCounts.count1mi}</span>
             </div>
           </section>
         ) : (
           <>
+            {/* Multiscale Spatial Intersection / Provenance Box */}
+            {isSingle && singleView && (activeResolution < 6 || singleView.fineOverrides.length > 0) && (
+              <section id="multiscale-info-section" className="drawer-section">
+                <div className="field-label-row">
+                  <h3 className="section-heading">
+                    {activeResolution < 6 ? 'Spatial Intersections (6-mi)' : 'Finer Overrides'}
+                  </h3>
+                  <span
+                    id="hex-provenance-badge"
+                    className={`domain-pill ${
+                      singleView.provenance === 'direct'
+                        ? 'domain-pill--enabled'
+                        : singleView.provenance === 'inherited'
+                          ? 'domain-pill--mixed'
+                          : 'domain-pill--disabled'
+                    }`}
+                  >
+                    {provenanceLabel}
+                  </span>
+                </div>
+
+                {activeResolution < 6 && (
+                  <div id="parent-overlaps-list" className="overlap-list">
+                    {singleView.parentOverlaps.map((ov) => (
+                      <div key={ov.key} className="overlap-row">
+                        <span className="mono-value">
+                          {Math.round(ov.sourceFraction * 100)}%
+                        </span>
+                        <span>
+                          6-mi ({ov.coord.q}, {ov.coord.r})
+                        </span>
+                        <span className="overlap-meta">
+                          {ov.record?.terrain
+                            ? TERRAIN_BY_ID[ov.record.terrain].label
+                            : ov.record?.civilized
+                              ? 'Civilized'
+                              : 'Unedited'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {singleView.fineOverrides.length > 0 && (
+                  <div id="fine-overrides-list" className="overlap-list">
+                    {singleView.fineOverrides.slice(0, 6).map((ov) => (
+                      <div key={`${ov.resolutionMiles}:${ov.key}`} className="overlap-row">
+                        <span className="mono-value">
+                          {(ov.sourceFraction * 100).toFixed(1)}%
+                        </span>
+                        <span>
+                          {ov.resolutionMiles}-mi ({ov.coord.q}, {ov.coord.r})
+                        </span>
+                        <span className="overlap-meta">
+                          {ov.record.name ||
+                            (ov.record.terrain ? TERRAIN_BY_ID[ov.record.terrain].label : 'Edited')}
+                        </span>
+                      </div>
+                    ))}
+                    {singleView.fineOverrides.length > 6 && (
+                      <p className="field-hint">
+                        +{singleView.fineOverrides.length - 6} more finer overrides
+                      </p>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Civilization & Domain Eligibility */}
             <section className="drawer-section">
               <h3 className="section-heading">Civilization &amp; Domains</h3>
@@ -292,9 +410,9 @@ export function HexInspectorPanel({
               </div>
             </section>
 
-            {/* Terrain & Name */}
+            {/* Geography, Terrain & Water Features */}
             <section className="drawer-section">
-              <h3 className="section-heading">Geography &amp; Terrain</h3>
+              <h3 className="section-heading">Geography &amp; Water Access</h3>
 
               {isSingle && singleHex && (
                 <div className="field-block">
@@ -343,6 +461,37 @@ export function HexInspectorPanel({
                   ))}
                 </select>
               </div>
+
+              <label className="toggle-row" htmlFor="hex-river-checkbox">
+                <span>Major river present</span>
+                <input
+                  ref={riverCheckboxRef}
+                  id="hex-river-checkbox"
+                  type="checkbox"
+                  checked={summary.riverState === true}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    onUpdateSelectedHexes((rec) => ({ ...rec, hasRiver: checked }));
+                  }}
+                />
+              </label>
+
+              <label className="toggle-row" htmlFor="hex-maritime-checkbox">
+                <span>Maritime access (sea / large lake)</span>
+                <input
+                  ref={maritimeCheckboxRef}
+                  id="hex-maritime-checkbox"
+                  type="checkbox"
+                  checked={summary.maritimeState === true}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    onUpdateSelectedHexes((rec) => ({
+                      ...rec,
+                      hasMaritimeAccess: checked,
+                    }));
+                  }}
+                />
+              </label>
             </section>
 
             {/* Custom Tags */}
@@ -442,13 +591,19 @@ export function HexInspectorPanel({
                 className="btn btn-full btn-subtle-danger"
                 onClick={handleClearSelectedHexData}
               >
-                {isSingle ? 'Clear Hex Data' : `Clear Data on ${selectedCoords.length} Hexes`}
+                {activeResolution < 6
+                  ? isSingle
+                    ? `Clear ${activeResolution}-mi Override`
+                    : `Clear ${activeResolution}-mi Overrides (${selectedCoords.length})`
+                  : isSingle
+                    ? 'Clear Hex Data'
+                    : `Clear Data on ${selectedCoords.length} Hexes`}
               </button>
             </section>
           </>
         )}
 
-        {/* Campaign Persistence (independent of original map image) */}
+        {/* Campaign Persistence */}
         <section className="drawer-section drawer-footer-section">
           <h3 className="section-heading">Campaign Persistence</h3>
           <div className="field-block">
@@ -482,8 +637,8 @@ export function HexInspectorPanel({
           </div>
 
           <p className="field-hint">
-            Changes auto-save in this browser. Export JSON for portable backups independent of
-            map images.
+            Auto-saves in this browser (v2 multiscale format). Export JSON for portable backups
+            independent of map images.
           </p>
 
           {!confirmResetCampaign ? (

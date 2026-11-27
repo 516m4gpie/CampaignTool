@@ -1,5 +1,9 @@
 import type { AxialCoord } from '../geometry/hexGrid';
 
+export type HexResolutionMiles = 6 | 3 | 1;
+
+export const SUPPORTED_RESOLUTIONS: readonly HexResolutionMiles[] = [6, 3, 1] as const;
+
 export type TerrainType =
   | 'farmland'
   | 'plains'
@@ -14,7 +18,7 @@ export type TerrainType =
 export interface TerrainMeta {
   id: TerrainType;
   label: string;
-  /** Translucent fill color for the Stage 3 terrain map overlay. */
+  /** Translucent fill color for the terrain map overlay. */
   overlayFill: string;
   /** Swatch color for UI legends and selectors. */
   swatchColor: string;
@@ -86,7 +90,7 @@ export function isTerrainType(value: unknown): value is TerrainType {
 }
 
 export interface HexRecord {
-  /** Canonical stable identifier for this 6-mile hex: "${q},${r}". */
+  /** Canonical stable identifier within its resolution layer: "${q},${r}". */
   id: string;
   q: number;
   r: number;
@@ -106,8 +110,75 @@ export interface HexRecord {
    */
   domainsEnabledOverride: boolean | null;
   terrain: TerrainType | null;
+  /** Optional flag: major/significant river present on the hex (affects optional land value & max pop). */
+  hasRiver: boolean;
+  /** Optional flag: maritime access (sea, large lakes, navigable coast — affects max pop). */
+  hasMaritimeAccess: boolean;
   tags: string[];
   notes: string;
+}
+
+export interface MultiscaleHexLayers {
+  /** Primary regional 6-mile hex records. */
+  hexes6mi: Record<string, HexRecord>;
+  /** Sparse 3-mile hex overrides (inherit from 6-mile where absent). */
+  hexes3mi: Record<string, HexRecord>;
+  /** Sparse 1-mile hex overrides (inherit from 3-mile / 6-mile where absent). */
+  hexes1mi: Record<string, HexRecord>;
+}
+
+export function createEmptyMultiscaleLayers(): MultiscaleHexLayers {
+  return {
+    hexes6mi: {},
+    hexes3mi: {},
+    hexes1mi: {},
+  };
+}
+
+export function getLayerForResolution(
+  layers: MultiscaleHexLayers,
+  resolution: HexResolutionMiles,
+): Record<string, HexRecord> {
+  switch (resolution) {
+    case 6:
+      return layers.hexes6mi;
+    case 3:
+      return layers.hexes3mi;
+    case 1:
+      return layers.hexes1mi;
+  }
+}
+
+export function withUpdatedLayerForResolution(
+  layers: MultiscaleHexLayers,
+  resolution: HexResolutionMiles,
+  nextLayer: Record<string, HexRecord>,
+): MultiscaleHexLayers {
+  switch (resolution) {
+    case 6:
+      return { ...layers, hexes6mi: nextLayer };
+    case 3:
+      return { ...layers, hexes3mi: nextLayer };
+    case 1:
+      return { ...layers, hexes1mi: nextLayer };
+  }
+}
+
+export function countEditedHexesAcrossLayers(layers: MultiscaleHexLayers): {
+  total: number;
+  count6mi: number;
+  count3mi: number;
+  count1mi: number;
+} {
+  const count6mi = Object.keys(layers.hexes6mi).length;
+  const count3mi = Object.keys(layers.hexes3mi).length;
+  const count1mi = Object.keys(layers.hexes1mi).length;
+  return {
+    total: count6mi + count3mi + count1mi,
+    count6mi,
+    count3mi,
+    count1mi,
+  };
 }
 
 export function hexKey(coord: AxialCoord): string {
@@ -138,6 +209,8 @@ export function createDefaultHexRecord(coord: AxialCoord): HexRecord {
     civilized: false,
     domainsEnabledOverride: null,
     terrain: null,
+    hasRiver: false,
+    hasMaritimeAccess: false,
     tags: [],
     notes: '',
   };
@@ -155,6 +228,8 @@ export function isHexRecordEmpty(hex: HexRecord): boolean {
     !hex.civilized &&
     hex.domainsEnabledOverride === null &&
     hex.terrain === null &&
+    !hex.hasRiver &&
+    !hex.hasMaritimeAccess &&
     hex.tags.length === 0 &&
     hex.notes.trim() === ''
   );
@@ -199,12 +274,6 @@ export function removeTagFromHex(hex: HexRecord, tagToRemove: string): HexRecord
   };
 }
 
-/**
- * Sets civilization status on a hex.
- * When declaring a hex civilized and its terrain is currently unset (null),
- * naturally defaults its terrain to 'farmland' while keeping any explicit terrain
- * already assigned and allowing the GM to change it freely afterwards.
- */
 export function setHexCivilizedStatus(
   hex: HexRecord,
   civilized: boolean,
@@ -232,10 +301,6 @@ export function getOrDefaultHexRecord(
   return hexes[hexKey(coord)] ?? createDefaultHexRecord(coord);
 }
 
-/**
- * Immutably updates one or more 6-mile hex records and prunes any record
- * that returns to an empty default state so sparse campaign saves stay compact.
- */
 export function updateHexRecords(
   hexes: Readonly<Record<string, HexRecord>>,
   coords: readonly AxialCoord[],
@@ -273,14 +338,13 @@ export interface SelectionSummary {
   uncivilizedDomainsCount: number;
   commonTerrain: TerrainType | null | 'mixed';
   commonDomainsOverride: boolean | null | 'mixed';
+  riverState: boolean | 'mixed';
+  maritimeState: boolean | 'mixed';
   allTags: string[];
 }
 
-export function summarizeHexSelection(
-  hexes: Readonly<Record<string, HexRecord>>,
-  coords: readonly AxialCoord[],
-): SelectionSummary {
-  if (coords.length === 0) {
+export function summarizeHexRecords(records: readonly HexRecord[]): SelectionSummary {
+  if (records.length === 0) {
     return {
       count: 0,
       civilizedCount: 0,
@@ -289,6 +353,8 @@ export function summarizeHexSelection(
       uncivilizedDomainsCount: 0,
       commonTerrain: null,
       commonDomainsOverride: null,
+      riverState: false,
+      maritimeState: false,
       allTags: [],
     };
   }
@@ -298,19 +364,16 @@ export function summarizeHexSelection(
   let uncivilizedDomainsCount = 0;
   let commonTerrain: TerrainType | null | 'mixed' | undefined;
   let commonDomainsOverride: boolean | null | 'mixed' | undefined;
+  let riverState: boolean | 'mixed' | undefined;
+  let maritimeState: boolean | 'mixed' | undefined;
   const tagPool: string[] = [];
 
-  for (const coord of coords) {
-    const rec = getOrDefaultHexRecord(hexes, coord);
-    if (rec.civilized) {
-      civilizedCount += 1;
-    }
+  for (const rec of records) {
+    if (rec.civilized) civilizedCount += 1;
     const domainsEnabled = isHexDomainsEnabled(rec);
     if (domainsEnabled) {
       domainsEnabledCount += 1;
-      if (!rec.civilized) {
-        uncivilizedDomainsCount += 1;
-      }
+      if (!rec.civilized) uncivilizedDomainsCount += 1;
     }
 
     if (commonTerrain === undefined) {
@@ -328,19 +391,41 @@ export function summarizeHexSelection(
       commonDomainsOverride = 'mixed';
     }
 
+    if (riverState === undefined) {
+      riverState = rec.hasRiver;
+    } else if (riverState !== 'mixed' && riverState !== rec.hasRiver) {
+      riverState = 'mixed';
+    }
+
+    if (maritimeState === undefined) {
+      maritimeState = rec.hasMaritimeAccess;
+    } else if (maritimeState !== 'mixed' && maritimeState !== rec.hasMaritimeAccess) {
+      maritimeState = 'mixed';
+    }
+
     tagPool.push(...rec.tags);
   }
 
   return {
-    count: coords.length,
+    count: records.length,
     civilizedCount,
-    uncivilizedCount: coords.length - civilizedCount,
+    uncivilizedCount: records.length - civilizedCount,
     domainsEnabledCount,
     uncivilizedDomainsCount,
     commonTerrain: commonTerrain ?? null,
     commonDomainsOverride: commonDomainsOverride ?? null,
+    riverState: riverState ?? false,
+    maritimeState: maritimeState ?? false,
     allTags: normalizeTags(tagPool),
   };
+}
+
+export function summarizeHexSelection(
+  hexes: Readonly<Record<string, HexRecord>>,
+  coords: readonly AxialCoord[],
+): SelectionSummary {
+  const records = coords.map((coord) => getOrDefaultHexRecord(hexes, coord));
+  return summarizeHexRecords(records);
 }
 
 export interface UndoRedoState<T> {

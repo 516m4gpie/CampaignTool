@@ -82,6 +82,8 @@ A count changing allegiance during a civil war should not automatically transfer
 
 The system should accommodate knightly estates, baronies, counties, duchies, kingdoms, free cities, ecclesiastical territories, and other arrangements without requiring a rigid universal title hierarchy.
 
+When defining domain borders or assigning territory in future political stages, the GM should also be able to select **half of a hex** (split vertically, horizontally, or diagonally — for example when a river or ridge divides a border hex between two domains) without duplicating or losing area, population, or resources.
+
 Domains should have automatically calculated summaries of territory, population, development, morale, income, and expenses. Distinguish direct holdings and receipts from the total territory and economic activity of subordinate domains.
 
 ## 5. Demographics and development

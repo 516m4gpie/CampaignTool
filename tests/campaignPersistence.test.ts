@@ -145,8 +145,8 @@ describe('Stage 3 hex data model, civilization rules, and bulk editing', () => {
   });
 });
 
-describe('Stage 3 versioned campaign persistence and Stage 2 migration', () => {
-  it('round-trips campaign JSON with sorted hex keys and preserves map-independent data', () => {
+describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> v1 -> v2)', () => {
+  it('round-trips v2 multiscale campaign JSON with sorted hex keys, river/maritime flags, and 3-mi/1-mi overrides', () => {
     const doc = createInitialCampaignDocument({
       campaignName: 'Arrat Succession',
       mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
@@ -159,10 +159,19 @@ describe('Stage 3 versioned campaign persistence and Stage 2 migration', () => {
       ],
       (rec) => ({
         ...setHexCivilizedStatus(rec, true),
+        hasRiver: true,
+        hasMaritimeAccess: rec.q === 5,
         tags: ['imperial-heartland'],
         notes: 'Fertile valley.',
       }),
     );
+    doc.hexes1mi = updateHexRecords(doc.hexes1mi, [{ q: 12, r: 8 }], (rec) => ({
+      ...rec,
+      name: 'Silver Quarry Estate',
+      civilized: true,
+      terrain: 'hills',
+      hasRiver: true,
+    }));
 
     const json = serializeCampaignDocument(doc);
     const parsed = parseAndMigrateCampaignDocument(json);
@@ -176,10 +185,47 @@ describe('Stage 3 versioned campaign persistence and Stage 2 migration', () => {
     });
     expect(Object.keys(parsed.hexes6mi)).toEqual(['5,2', '25,10']);
     expect(parsed.hexes6mi['25,10'].terrain).toBe('farmland');
-    expect(parsed.hexes6mi['25,10'].notes).toBe('Fertile valley.');
+    expect(parsed.hexes6mi['25,10'].hasRiver).toBe(true);
+    expect(parsed.hexes6mi['25,10'].hasMaritimeAccess).toBe(false);
+    expect(parsed.hexes6mi['5,2'].hasMaritimeAccess).toBe(true);
+    expect(parsed.hexes1mi['12,8'].name).toBe('Silver Quarry Estate');
+    expect(parsed.hexes1mi['12,8'].terrain).toBe('hills');
     expect(buildCampaignDownloadFilename('Arrat Succession')).toBe(
       'arrat-succession.c1028.json',
     );
+  });
+
+  it('migrates schemaVersion 1 campaign JSON cleanly into schemaVersion 2 without losing data', () => {
+    const legacyV1Json = JSON.stringify({
+      schemaVersion: 1,
+      app: 'C1028',
+      campaignName: 'Legacy V1 Campaign',
+      updatedAt: '2026-11-27T15:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {
+        '10,4': {
+          id: '10,4',
+          q: 10,
+          r: 4,
+          name: 'Old County',
+          civilized: true,
+          domainsEnabledOverride: null,
+          terrain: 'farmland',
+          tags: ['heartland'],
+          notes: 'Preserved across upgrade.',
+        },
+      },
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV1Json);
+    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.hexes6mi['10,4'].name).toBe('Old County');
+    expect(migrated.hexes6mi['10,4'].hasRiver).toBe(false);
+    expect(migrated.hexes6mi['10,4'].hasMaritimeAccess).toBe(false);
+    expect(migrated.hexes3mi).toEqual({});
+    expect(migrated.hexes1mi).toEqual({});
   });
 
   it('rejects malformed JSON and unsupported future schema versions', () => {
@@ -196,7 +242,7 @@ describe('Stage 3 versioned campaign persistence and Stage 2 migration', () => {
     ).toThrow(/Unsupported campaign file/i);
   });
 
-  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v1 campaign storage is absent', () => {
+  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v2 campaign storage is absent', () => {
     const store = new Map<string, string>();
     const fakeStorage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -227,8 +273,10 @@ describe('Stage 3 versioned campaign persistence and Stage 2 migration', () => {
     expect(migrated.grid.originX).toBe(60.5);
     expect(migrated.grid.showCoordinates).toBe(true);
     expect(migrated.hexes6mi).toEqual({});
+    expect(migrated.hexes3mi).toEqual({});
+    expect(migrated.hexes1mi).toEqual({});
 
-    // Saving v1 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
+    // Saving v2 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
     migrated.hexes6mi = updateHexRecords(migrated.hexes6mi, [{ q: 2, r: 3 }], (r) =>
       setHexCivilizedStatus(r, true),
     );

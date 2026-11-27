@@ -17,7 +17,7 @@
 4. **Optional native desktop packaging later without rewrite:**
    - If a standalone Windows `.exe` wrapper is ever wanted, Tauri or Electron can wrap this exact web frontend with minimal glue, without imposing heavy native build prerequisites today.
 
-## Immediate Architectural Boundaries (Stages 1–3)
+## Immediate Architectural Boundaries (Stages 1–4)
 
 Key boundaries are separated so spatial, political, and simulation stages can evolve independently:
 
@@ -27,27 +27,34 @@ Key boundaries are separated so spatial, political, and simulation stages can ev
 - **Scale calibration & hex grid geometry (`src/geometry/hexGrid.ts`):**
   - Pure, deterministic TypeScript module defining `ScaleCalibration` (`pixelsPerMile`, optionally derived from a 2-point image-pixel distance measurement) and `HexGridConfig` (`hexMiles`, `orientation`, `originX`, `originY`, visibility/style).
   - Uses standard axial `(q, r)` coordinates with cube rounding (`axialRound`) and supports both `flat-top` and `pointy-top` regular hexagons.
-  - Because scale calibration is anchored directly to original image pixels (`24.00 px/mile` → `144.00 px` flat-to-flat 6-mile hexes, origin `(54.3, 122.0)` on the `5800 × 6200 px` Arrat map pair), future Stage 4 non-nesting 3-mile and 1-mile grids and Stage 5 settlement coordinates will share the exact same authoritative spatial reference without duplicating or mutating campaign data.
 - **Automatic hex grid detection (`src/geometry/gridDetector.ts`):**
   - Pure TypeScript signal-processing module (zero backend or native dependencies) operating on 1:1 native-pixel analysis crops (up to `2200 × 2200 px` centered) so even 36 MP+ maps stay fast and low-memory in browser memory.
   - Supports both **(a) paired detection** (coherence-filtered max-channel pixel subtraction between a hexless map and hex-overlay map) and **(b) single-image estimation** (thin-line straight-ridge projection separating hex edges from map artwork), with detrended autocorrelation, iterative fundamental-period reduction, two-pass OLS regression, and matched-filter orthogonal phase alignment for both `flat-top` and `pointy-top` orientations.
+- **Multiscale spatial representation & aggregation (`src/geometry/polygonIntersection.ts`, `src/geometry/multiscale.ts`):**
+  - **One anchored coordinate frame:** 6-mile (`144 px`), 3-mile (`72 px`), and 1-mile (`24 px`) grids all share the exact same `originX`, `originY`, `orientation`, and `pixelsPerMile` in original image-pixel space.
+  - **Exact non-nesting geometry:** Regular hex grids at 6 / 3 / 1 miles do not form parent-child tilings (e.g., a 6-mile hex intersects 1 full centered 3-mile hex + 6 half-overlapping 3-mile hexes = exact `4.000` three-mile hexes). `clipConvexPolygon` (Sutherland–Hodgman) and `findIntersectingHexes` compute exact overlap area fractions $w(A \cap B) = \text{Area}(P_A \cap P_B) / \text{Area}(P_A)$ summing to `1.000000` across all overlapping target hexes, guaranteeing zero duplication or loss of territory, population, or resources.
+  - **Hierarchical sparse overrides:** Campaign data is stored as one unified world in sparse layers (`hexes6mi` primary regional layer, plus sparse `hexes3mi` and `hexes1mi` overrides). Switching resolution never mutates or copies data: unedited finer hexes inherit from intersecting coarser hexes (exposing exact `%` overlaps when straddling boundaries), and editing a finer hex creates a sparse override while surfacing its coverage inside overlapping coarser hexes.
+- **Future half-hex representation (`src/geometry/polygonIntersection.ts` — design for Stage 6+):**
+  - Domain borders and territory pieces will reference a hex plus an optional half-hex selector:
+    `HexPartSelector = { kind: 'full' } | { kind: 'half'; axis: 'horizontal' | 'vertical' | 'diag-ne-sw' | 'diag-nw-se'; side: 'negative' | 'positive' }`.
+  - Each half-hex is computed by clipping the hex's 6-vertex polygon against the oriented half-plane through its center along the chosen axis (`getHexPartPolygon`), producing an exact convex polygon of area `0.5 × fullHexArea`.
+  - Because every half-hex is a standard convex polygon in canonical image-pixel space, it plugs directly into `clipConvexPolygon` / `polygonIntersectionArea` for exact cross-resolution aggregation and conflict detection (complementary halves along the same axis partition a hex with `0.0` overlap and `1.0` total area; conflicting orthogonal halves such as North + East are detected automatically via positive intersection area).
 - **Hex geographic & civilization data (`src/campaign/hexData.ts`):**
-  - Pure sparse `HexRecord` model keyed by canonical 6-mile axial identifier `"${q},${r}"` (`name`, `civilized`, `domainsEnabledOverride`, `terrain`, `tags`, `notes`), plus bulk update helpers, selection summaries, and a bounded 50-step immutable undo/redo stack.
-  - Enforces the domain-eligibility invariant: `isHexDomainsEnabled(hex) = hex.domainsEnabledOverride ?? hex.civilized` (civilized hexes enable domains by default and default unset terrain to `'farmland'`; non-civilized hexes disable domains by default but accept explicit GM opt-in for orc/beastmen realms).
+  - Pure sparse `HexRecord` model keyed by canonical axial identifier `"${q},${r}"` within its resolution layer (`name`, `civilized`, `domainsEnabledOverride`, `terrain`, `hasRiver`, `hasMaritimeAccess`, `tags`, `notes`), plus bulk update helpers, selection summaries, and a bounded 50-step immutable undo/redo stack across all resolution layers.
+  - Enforces the domain-eligibility invariant: `isHexDomainsEnabled(hex) = hex.domainsEnabledOverride ?? hex.civilized`.
 - **Versioned campaign persistence (`src/persistence/campaignFile.ts`):**
-  - Independent of the original map image (`schemaVersion: 1`, `app: "C1028"`, `mapReference` metadata only, `calibration`, `grid`, and sparse sorted `hexes6mi`).
-  - Supports deterministic JSON export/import with schema validation, browser `localStorage` autosave (`c1028.campaign.v1`), and transparent migration from Stage 2's `c1028.stage2.gridConfig.v1` settings.
+  - Independent of the original map image (`schemaVersion: 2`, `app: "C1028"`, `mapReference` metadata only, `calibration`, `grid`, and sparse sorted `hexes6mi`, `hexes3mi`, `hexes1mi`).
+  - Supports deterministic JSON export/import with schema validation, browser `localStorage` autosave (`c1028.campaign.v2`), and lossless automatic migration from `schemaVersion: 1` JSON/`localStorage` (`c1028.campaign.v1`) and Stage 2 (`c1028.stage2.gridConfig.v1`).
 - **Map & overlay rendering (`src/map/canvasRenderer.ts`):**
-  - Stateless `renderMapViewport(...)` function rendering the clipped raster map, optional Stage 3 thematic overlays (`Terrain` and `Civilized / Domain Eligibility`), batched 6-mile hex edges, single/multi-hex selection highlights, hover highlight, and calibration tools.
+  - Stateless `renderMapViewport(...)` function rendering the clipped raster map, multiscale thematic overlays (`Terrain` and `Civilized / Domain Eligibility`, including inherited regional fills, direct fine-override outlines, and coarse-hex override indicator pips), batched active-resolution hex edges (auto-culled below `7 px` screen hex height for 60fps at 1-mile overview zoom), selection highlights, hover highlight, and calibration tools.
 - **Read-only image loading (`src/map/imageLoader.ts` & `vite.config.ts`):**
   - Original map images are never mutated or copied into version control.
   - Read-only Vite middleware (`/__local-maps/`) discovers image files placed in the gitignored `references/` directory (with path-traversal validation); standard file picking and drag-and-drop handle arbitrary local map images and `.json` campaign files.
 - **UI shell (`src/App.tsx`, `src/components/MapViewport.tsx`, `src/components/GridControlsPanel.tsx`, `src/components/HexInspectorPanel.tsx`):**
-  - Thin interactive shell managing pointer/wheel/keyboard input (including interpolated draw-over brush hex selection), `requestAnimationFrame` coalescing, viewport preservation across same-dimension reference maps, and collapsible **Scale** and **Inspector** drawers.
+  - Thin interactive shell managing pointer/wheel/keyboard input, `6m / 3m / 1m` resolution switching, interpolated brush hex selection, viewport preservation across same-dimension reference maps, and collapsible **Scale** and **Inspector** drawers.
 
 ## Future Module Layout (Not Yet Implemented)
 
 When later stages are authorized, new concerns will live in sibling domain directories outside `src/components/`:
-- `src/geometry/` extensions — Stage 4 non-nesting 3-mile / 1-mile hex resolutions & spatial intersection/aggregation
-- `src/politics/` — domains, titles, rulers, vassalage, holdings
-- `src/simulation/` — ACKS II + homebrew demographic, morale, and fiscal calculations
+- `src/politics/` — domains (including half-hex territory pieces), titles, rulers, vassalage, holdings
+- `src/simulation/` — ACKS II + homebrew demographic, morale, and fiscal calculations (with configurable density cut-offs and optional terrain+river land value tables)

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 — 2026-11-27 (Stage 4: Non-Nesting 3-Mile & 1-Mile Resolutions, River/Maritime Flags & Half-Hex Design)
+
+- Added exact convex polygon clipping (`src/geometry/polygonIntersection.ts`) and non-nesting multiscale spatial intersection/inheritance (`src/geometry/multiscale.ts`) conserving 100% of hex area across 6-mile, 3-mile, and 1-mile grids anchored to one calibrated pixel coordinate space.
+- Added `6m | 3m | 1m` resolution switcher in the top bar (`src/App.tsx`), multiscale overlay inheritance, direct fine-override highlights, coarse-hex override indicator pips, and zoom-density culling for 1-mile grids (`src/map/canvasRenderer.ts`, `src/components/MapViewport.tsx`).
+- Added spatial intersection (`6-mi` overlap %) and finer-override summaries plus **Major river** (`hasRiver`) and **Maritime access** (`hasMaritimeAccess`) checkboxes to the Hex Inspector (`src/components/HexInspectorPanel.tsx`, `src/campaign/hexData.ts`).
+- Upgraded campaign persistence to `schemaVersion: 2` (`src/persistence/campaignFile.ts`) with `hexes3mi` and `hexes1mi` sparse override layers and lossless automatic migration from `schemaVersion: 1` and Stage 2 storage.
+- Documented future half-hex border representation (horizontal, vertical, diagonal convex splits) in `PROJECT.md` and `ARCHITECTURE.md`, with tested `getHexPartPolygon` helper in `src/geometry/polygonIntersection.ts`.
+- Added deterministic multiscale and half-hex unit tests (`tests/multiscale.test.ts`) and expanded v1→v2 persistence tests (`tests/campaignPersistence.test.ts`).
+
 ## 0.3.1 — 2026-11-27 (Stage 2b: Automatic Hex Grid Detection & Spec Updates)
 
 - Updated `PROJECT.md` with optional hex land value table notes (terrain + major river instead of `3d3`), future major river & maritime access hex checkboxes, and user-modifiable average population density values and cut-offs.

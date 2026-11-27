@@ -6,7 +6,11 @@ import {
   useRef,
   useState,
 } from 'react';
-import { hexKey, type HexRecord } from '../campaign/hexData';
+import {
+  hexKey,
+  type HexResolutionMiles,
+  type MultiscaleHexLayers,
+} from '../campaign/hexData';
 import {
   computeHexMetrics,
   hexCoordEquals,
@@ -15,6 +19,7 @@ import {
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
+import { gridConfigForResolution } from '../geometry/multiscale';
 import {
   renderMapViewport,
   type CalibrationMeasureOverlay,
@@ -53,10 +58,12 @@ export interface MapViewportHandle {
 interface MapViewportProps {
   mapImage: LoadedMapImage;
   hexGridConfig: HexGridConfig;
+  activeResolution: HexResolutionMiles;
   calibration: ScaleCalibration;
   overlayMode: HexOverlayMode;
-  hexRecords: Readonly<Record<string, HexRecord>>;
+  hexLayers: MultiscaleHexLayers;
   selectedHexKeys: ReadonlySet<string>;
+  coarseHexesWithOverrides: ReadonlySet<string>;
   interactionMode: MapInteractionMode;
   calibrationPoints: { pointA: Point | null; pointB: Point | null };
   onScaleChange: (scale: number) => void;
@@ -85,10 +92,6 @@ function normalizeWheelDeltaY(event: WheelEvent): number {
   return event.deltaY;
 }
 
-/**
- * Samples hexes along a stroke segment in image pixel coordinates so rapid
- * draw-over selection strokes never skip intermediate hexes.
- */
 function sampleHexesAlongSegment(
   fromImage: Point,
   toImage: Point,
@@ -97,7 +100,7 @@ function sampleHexesAlongSegment(
   calibration: ScaleCalibration,
 ): AxialCoord[] {
   const { radiusPx } = computeHexMetrics(config.hexMiles, calibration.pixelsPerMile);
-  const stepPx = Math.max(4, radiusPx * 0.35);
+  const stepPx = Math.max(3, radiusPx * 0.35);
   const dist = Math.hypot(toImage.x - fromImage.x, toImage.y - fromImage.y);
   const steps = Math.max(1, Math.ceil(dist / stepPx));
 
@@ -125,10 +128,12 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     {
       mapImage,
       hexGridConfig,
+      activeResolution,
       calibration,
       overlayMode,
-      hexRecords,
+      hexLayers,
       selectedHexKeys,
+      coarseHexesWithOverrides,
       interactionMode,
       calibrationPoints,
       onScaleChange,
@@ -154,10 +159,12 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const imageRef = useRef<LoadedMapImage>(mapImage);
     const prevImageDimsRef = useRef<Size | null>(null);
     const hexConfigRef = useRef<HexGridConfig>(hexGridConfig);
+    const activeResolutionRef = useRef<HexResolutionMiles>(activeResolution);
     const calibrationRef = useRef<ScaleCalibration>(calibration);
     const overlayModeRef = useRef<HexOverlayMode>(overlayMode);
-    const hexRecordsRef = useRef<Readonly<Record<string, HexRecord>>>(hexRecords);
+    const hexLayersRef = useRef<MultiscaleHexLayers>(hexLayers);
     const selectedHexKeysRef = useRef<ReadonlySet<string>>(selectedHexKeys);
+    const coarseOverridesRef = useRef<ReadonlySet<string>>(coarseHexesWithOverrides);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
     const calibrationPointsRef = useRef(calibrationPoints);
 
@@ -180,15 +187,21 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
     imageRef.current = mapImage;
     hexConfigRef.current = hexGridConfig;
+    activeResolutionRef.current = activeResolution;
     calibrationRef.current = calibration;
     overlayModeRef.current = overlayMode;
-    hexRecordsRef.current = hexRecords;
+    hexLayersRef.current = hexLayers;
     selectedHexKeysRef.current = selectedHexKeys;
+    coarseOverridesRef.current = coarseHexesWithOverrides;
     interactionModeRef.current = interactionMode;
     calibrationPointsRef.current = calibrationPoints;
 
     const getImageSize = useCallback((): Size => {
       return { width: imageRef.current.width, height: imageRef.current.height };
+    }, []);
+
+    const getActiveGridConfig = useCallback((): HexGridConfig => {
+      return gridConfigForResolution(hexConfigRef.current, activeResolutionRef.current);
     }, []);
 
     const drawNow = useCallback(() => {
@@ -242,12 +255,14 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         viewport: viewportRef.current,
         hexGrid: {
           config: hexConfigRef.current,
+          activeResolution: activeResolutionRef.current,
           calibration: calibrationRef.current,
           hoveredHex: showHoverHex ? hoveredHexRef.current : null,
           highlightOrigin: mode === 'pick-origin',
           overlayMode: overlayModeRef.current,
-          hexRecords: hexRecordsRef.current,
+          hexLayers: hexLayersRef.current,
           selectedHexKeys: selectedHexKeysRef.current,
+          coarseHexesWithOverrides: coarseOverridesRef.current,
         },
         calibrationOverlay,
       });
@@ -316,7 +331,6 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       [fitToView, resetActualSize, zoomByCenter],
     );
 
-    // Refit when loading a map of different dimensions; preserve pan/zoom when comparing same-size maps
     useEffect(() => {
       const prev = prevImageDimsRef.current;
       const sameDims =
@@ -324,23 +338,26 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       prevImageDimsRef.current = { width: mapImage.width, height: mapImage.height };
 
       if (sizeRef.current.width > 0 && sizeRef.current.height > 0) {
-        if (sameDims) {
-          scheduleRender();
-        } else {
-          fitToView();
-        }
+        if (sameDims) scheduleRender();
+        else fitToView();
       }
     }, [mapImage.id, mapImage.width, mapImage.height, fitToView, scheduleRender]);
 
-    // Re-render whenever overlays, selection, hex records, or tools change
+    // Reset hovered hex on resolution change and redraw
+    useEffect(() => {
+      hoveredHexRef.current = null;
+      scheduleRender();
+    }, [activeResolution, scheduleRender]);
+
     useEffect(() => {
       scheduleRender();
     }, [
       hexGridConfig,
       calibration,
       overlayMode,
-      hexRecords,
+      hexLayers,
       selectedHexKeys,
+      coarseHexesWithOverrides,
       interactionMode,
       calibrationPoints,
       scheduleRender,
@@ -371,7 +388,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         cursorImagePointRef.current = imagePoint;
         const nextHex = imagePointToHex(
           imagePoint,
-          hexConfigRef.current,
+          getActiveGridConfig(),
           calibrationRef.current,
         );
         const hexChanged = !hexCoordEquals(hoveredHexRef.current, nextHex);
@@ -387,10 +404,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           scheduleRender();
         }
       },
-      [getImageSize, onCursorChange, scheduleRender],
+      [getActiveGridConfig, getImageSize, onCursorChange, scheduleRender],
     );
 
-    // Observe container resize and preserve map framing
     useEffect(() => {
       const container = containerRef.current;
       if (!container) return;
@@ -433,7 +449,6 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       };
     }, [getImageSize, onScaleChange, scheduleRender]);
 
-    // Wheel zoom (non-passive so browser zoom/scroll does not hijack map zoom)
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -469,7 +484,6 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       return () => canvas.removeEventListener('wheel', handleWheel);
     }, [applyViewport, getImageSize, updateCursorTracking]);
 
-    // Keyboard shortcuts including Space-pan, V/B modes, G grid, I inspector, Undo/Redo
     useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
         const target = event.target as HTMLElement | null;
@@ -651,7 +665,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         if (isBrushMode && isPointInsideImage(imagePt, getImageSize())) {
           const coord = imagePointToHex(
             imagePt,
-            hexConfigRef.current,
+            getActiveGridConfig(),
             calibrationRef.current,
           );
           onPaintHexes([coord], brushAction);
@@ -689,7 +703,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
               fromImagePt,
               currentImagePt,
               getImageSize(),
-              hexConfigRef.current,
+              getActiveGridConfig(),
               calibrationRef.current,
             );
             origin.lastBrushImagePoint = currentImagePt;
@@ -777,9 +791,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       const mode = interactionModeRef.current;
 
       if (mode === 'pick-origin' || mode === 'calibrate-scale') {
-        if (inside) {
-          onMapClick(imagePoint);
-        }
+        if (inside) onMapClick(imagePoint);
         return;
       }
 
@@ -787,7 +799,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         if (inside) {
           const coord = imagePointToHex(
             imagePoint,
-            hexConfigRef.current,
+            getActiveGridConfig(),
             calibrationRef.current,
           );
           onHexClick(coord, event.shiftKey);
@@ -804,9 +816,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     };
 
     const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
-      if (interactionModeRef.current !== 'select') {
-        return;
-      }
+      if (interactionModeRef.current !== 'select') return;
       const local = getLocalPoint(event);
       const size = sizeRef.current;
       const imageSize = getImageSize();

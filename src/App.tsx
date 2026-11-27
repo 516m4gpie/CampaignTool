@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  SUPPORTED_RESOLUTIONS,
+  countEditedHexesAcrossLayers,
+  createEmptyMultiscaleLayers,
   createHistoryState,
+  getLayerForResolution,
   hexKey,
   parseHexKey,
   pushHistoryState,
   redoHistoryState,
   undoHistoryState,
   updateHexRecords,
+  withUpdatedLayerForResolution,
   type HexRecord,
+  type HexResolutionMiles,
+  type MultiscaleHexLayers,
   type UndoRedoState,
 } from './campaign/hexData';
 import { GridControlsPanel } from './components/GridControlsPanel';
@@ -25,12 +32,20 @@ import {
 import {
   ARRAT_DEFAULT_CALIBRATION,
   ARRAT_DEFAULT_HEX_GRID,
+  computeHexMetrics,
   formatHexCoord,
   type AxialCoord,
   type HexGridConfig,
   type ScaleCalibration,
 } from './geometry/hexGrid';
-import type { HexOverlayMode } from './map/canvasRenderer';
+import {
+  computeCoarseHexesWithFineOverrides,
+  resolveHexAtResolution,
+} from './geometry/multiscale';
+import {
+  MIN_SCREEN_HEX_PX_FOR_GRID,
+  type HexOverlayMode,
+} from './map/canvasRenderer';
 import {
   fetchLocalReferenceMaps,
   loadImageFromFile,
@@ -47,7 +62,7 @@ import {
   parseAndMigrateCampaignDocument,
   saveCampaignToStorage,
   serializeCampaignDocument,
-  type CampaignDocumentV1,
+  type CampaignDocumentV2,
 } from './persistence/campaignFile';
 
 type ActiveDrawer = 'none' | 'inspector' | 'grid';
@@ -76,16 +91,28 @@ export function App() {
   const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  const [initialCampaign] = useState<CampaignDocumentV1>(() =>
+  const [initialCampaign] = useState<CampaignDocumentV2>(() =>
     loadCampaignFromStorage(window.localStorage),
   );
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
-  const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>(initialCampaign.grid);
+  const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>({
+    ...initialCampaign.grid,
+    hexMiles: 6,
+  });
+  const [activeResolution, setActiveResolution] = useState<HexResolutionMiles>(
+    initialCampaign.grid.hexMiles === 3 || initialCampaign.grid.hexMiles === 1
+      ? initialCampaign.grid.hexMiles
+      : 6,
+  );
   const [calibration, setCalibration] = useState<ScaleCalibration>(
     initialCampaign.calibration,
   );
-  const [hexHistory, setHexHistory] = useState<UndoRedoState<Record<string, HexRecord>>>(
-    () => createHistoryState(initialCampaign.hexes6mi),
+  const [hexHistory, setHexHistory] = useState<UndoRedoState<MultiscaleHexLayers>>(() =>
+    createHistoryState({
+      hexes6mi: initialCampaign.hexes6mi,
+      hexes3mi: initialCampaign.hexes3mi,
+      hexes1mi: initialCampaign.hexes1mi,
+    }),
   );
 
   const [overlayMode, setOverlayMode] = useState<HexOverlayMode>('terrain');
@@ -114,7 +141,24 @@ export function App() {
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [sampleNoticeDismissed, setSampleNoticeDismissed] = useState<boolean>(false);
 
-  const hexRecords = hexHistory.present;
+  const hexLayers = hexHistory.present;
+  const layerCounts = useMemo(() => countEditedHexesAcrossLayers(hexLayers), [hexLayers]);
+
+  const coarseHexesWithOverrides = useMemo(
+    () =>
+      computeCoarseHexesWithFineOverrides(
+        activeResolution,
+        hexLayers,
+        hexGridConfig,
+        calibration,
+      ),
+    [activeResolution, hexLayers, hexGridConfig, calibration],
+  );
+
+  const activeScreenHexPx =
+    computeHexMetrics(activeResolution, calibration.pixelsPerMile).flatToFlatPx * scale;
+  const gridTooDenseToDraw =
+    hexGridConfig.visible && activeScreenHexPx < MIN_SCREEN_HEX_PX_FOR_GRID;
 
   const selectedCoords = useMemo<AxialCoord[]>(() => {
     const coords: AxialCoord[] = [];
@@ -125,7 +169,7 @@ export function App() {
     return coords;
   }, [selectedHexKeys]);
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV1 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV2 => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -137,17 +181,27 @@ export function App() {
         height: mapImage.height,
       },
       calibration,
-      grid: hexGridConfig,
-      hexes6mi: hexRecords,
+      grid: { ...hexGridConfig, hexMiles: activeResolution },
+      hexes6mi: hexLayers.hexes6mi,
+      hexes3mi: hexLayers.hexes3mi,
+      hexes1mi: hexLayers.hexes1mi,
     };
-  }, [campaignName, mapImage.source, mapImage.name, mapImage.width, mapImage.height, calibration, hexGridConfig, hexRecords]);
+  }, [
+    campaignName,
+    mapImage.source,
+    mapImage.name,
+    mapImage.width,
+    mapImage.height,
+    calibration,
+    hexGridConfig,
+    activeResolution,
+    hexLayers,
+  ]);
 
-  // Auto-save campaign document to browser localStorage whenever data changes
   useEffect(() => {
     saveCampaignToStorage(window.localStorage, buildCurrentCampaignDocument());
   }, [buildCurrentCampaignDocument]);
 
-  // Auto-dismiss transient status toast
   useEffect(() => {
     if (!statusToast) return;
     const timer = window.setTimeout(() => setStatusToast(null), 4000);
@@ -171,7 +225,6 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-discover map images placed in the local gitignored references/ directory
   useEffect(() => {
     let cancelled = false;
     async function initLocalMaps() {
@@ -226,13 +279,28 @@ export function App() {
       const loaded = parseAndMigrateCampaignDocument(text);
       setCampaignName(loaded.campaignName);
       setCalibration(loaded.calibration);
-      setHexGridConfig(loaded.grid);
-      setHexHistory(createHistoryState(loaded.hexes6mi));
+      setHexGridConfig({ ...loaded.grid, hexMiles: 6 });
+      setActiveResolution(
+        loaded.grid.hexMiles === 3 || loaded.grid.hexMiles === 1
+          ? loaded.grid.hexMiles
+          : 6,
+      );
+      setHexHistory(
+        createHistoryState({
+          hexes6mi: loaded.hexes6mi,
+          hexes3mi: loaded.hexes3mi,
+          hexes1mi: loaded.hexes1mi,
+        }),
+      );
       setSelectedHexKeys(new Set());
       setInteractionMode('select');
       setCalibrationPoints({ pointA: null, pointB: null });
-      const hexCount = Object.keys(loaded.hexes6mi).length;
-      setStatusToast(`Loaded "${loaded.campaignName}" (${hexCount} edited hexes).`);
+      const counts = countEditedHexesAcrossLayers({
+        hexes6mi: loaded.hexes6mi,
+        hexes3mi: loaded.hexes3mi,
+        hexes1mi: loaded.hexes1mi,
+      });
+      setStatusToast(`Loaded "${loaded.campaignName}" (${counts.total} edited hexes).`);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'Failed to load campaign JSON file.',
@@ -253,12 +321,12 @@ export function App() {
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setStatusToast(`Saved ${filename} (${Object.keys(doc.hexes6mi).length} edited hexes).`);
-  }, [buildCurrentCampaignDocument]);
+    setStatusToast(`Saved ${filename} (${layerCounts.total} edited hexes).`);
+  }, [buildCurrentCampaignDocument, layerCounts.total]);
 
   const handleResetCampaign = useCallback(() => {
     setCampaignName('Arrat Campaign');
-    setHexHistory(createHistoryState({}));
+    setHexHistory(createHistoryState(createEmptyMultiscaleLayers()));
     setSelectedHexKeys(new Set());
     setStatusToast('Cleared campaign hex data.');
   }, []);
@@ -294,8 +362,14 @@ export function App() {
     }
   };
 
+  const handleSwitchResolution = useCallback((nextRes: HexResolutionMiles) => {
+    setActiveResolution(nextRes);
+    setSelectedHexKeys(new Set());
+    setHoveredHex(null);
+  }, []);
+
   const handleUpdateGridConfig = useCallback((patch: Partial<HexGridConfig>) => {
-    setHexGridConfig((prev) => ({ ...prev, ...patch }));
+    setHexGridConfig((prev) => ({ ...prev, ...patch, hexMiles: 6 }));
   }, []);
 
   const handleToggleGrid = useCallback(() => {
@@ -335,7 +409,7 @@ export function App() {
       const result = detectHexGridFromSingleImage(
         mapImage.element,
         { width: mapImage.width, height: mapImage.height },
-        hexGridConfig.hexMiles,
+        6,
       );
       applyDetectionResult(result);
     } catch (err) {
@@ -345,7 +419,7 @@ export function App() {
     } finally {
       setIsDetectingGrid(false);
     }
-  }, [applyDetectionResult, hexGridConfig.hexMiles, mapImage]);
+  }, [applyDetectionResult, mapImage]);
 
   const runPairedDetection = useCallback(
     async (partnerLoader: () => Promise<LoadedMapImage>) => {
@@ -360,7 +434,7 @@ export function App() {
           { width: mapImage.width, height: mapImage.height },
           partner.element,
           { width: partner.width, height: partner.height },
-          hexGridConfig.hexMiles,
+          6,
         );
         applyDetectionResult(result);
       } catch (err) {
@@ -372,7 +446,7 @@ export function App() {
         setIsDetectingGrid(false);
       }
     },
-    [applyDetectionResult, hexGridConfig.hexMiles, mapImage],
+    [applyDetectionResult, mapImage],
   );
 
   const handleDetectFromPairedLocalUrl = useCallback(
@@ -442,14 +516,40 @@ export function App() {
     setSelectedHexKeys(new Set());
   }, []);
 
+  /**
+   * Edits selected hexes on the active resolution layer.
+   * When creating a brand-new 3-mile or 1-mile override on an inherited hex,
+   * seeds from the hex's resolved inherited view so partial edits (e.g. toggling
+   * Major River or changing terrain) preserve inherited properties cleanly.
+   */
   const handleUpdateSelectedHexes = useCallback(
     (updater: (current: HexRecord) => HexRecord) => {
       if (selectedCoords.length === 0) return;
-      setHexHistory((prev) =>
-        pushHistoryState(prev, updateHexRecords(prev.present, selectedCoords, updater)),
-      );
+      setHexHistory((prev) => {
+        const layers = prev.present;
+        const activeLayer = getLayerForResolution(layers, activeResolution);
+        const updatedLayer = updateHexRecords(activeLayer, selectedCoords, (storedOrDefault) => {
+          const key = hexKey({ q: storedOrDefault.q, r: storedOrDefault.r });
+          const hasDirect = key in activeLayer;
+          const baseRecord =
+            hasDirect || activeResolution === 6
+              ? storedOrDefault
+              : resolveHexAtResolution(
+                  { q: storedOrDefault.q, r: storedOrDefault.r },
+                  activeResolution,
+                  layers,
+                  hexGridConfig,
+                  calibration,
+                ).record;
+          return updater(baseRecord);
+        });
+        return pushHistoryState(
+          prev,
+          withUpdatedLayerForResolution(layers, activeResolution, updatedLayer),
+        );
+      });
     },
-    [selectedCoords],
+    [selectedCoords, activeResolution, hexGridConfig, calibration],
   );
 
   const handleUndo = useCallback(() => {
@@ -598,6 +698,22 @@ export function App() {
             onChange={handleCampaignFileInputChange}
           />
 
+          <div className="control-group" role="group" aria-label="Hex resolution">
+            {SUPPORTED_RESOLUTIONS.map((res) => (
+              <button
+                key={res}
+                id={`res-${res}-btn`}
+                type="button"
+                className={`btn btn-group-item${activeResolution === res ? ' btn-toggled' : ''}`}
+                aria-pressed={activeResolution === res}
+                title={`Switch hex grid view to ${res}-mile resolution (preserves all campaign data)`}
+                onClick={() => handleSwitchResolution(res)}
+              >
+                {res}m
+              </button>
+            ))}
+          </div>
+
           <div className="control-group" role="group" aria-label="Selection tools">
             <button
               id="tool-select-btn"
@@ -644,7 +760,7 @@ export function App() {
             type="button"
             className={`btn${hexGridConfig.visible ? ' btn-toggled' : ''}`}
             aria-pressed={hexGridConfig.visible}
-            title="Toggle 6-mile hex grid (G)"
+            title="Toggle hex grid (G)"
             onClick={handleToggleGrid}
           >
             Grid
@@ -742,10 +858,12 @@ export function App() {
           ref={viewportRef}
           mapImage={mapImage}
           hexGridConfig={hexGridConfig}
+          activeResolution={activeResolution}
           calibration={calibration}
           overlayMode={overlayMode}
-          hexRecords={hexRecords}
+          hexLayers={hexLayers}
           selectedHexKeys={selectedHexKeys}
+          coarseHexesWithOverrides={coarseHexesWithOverrides}
           interactionMode={interactionMode}
           calibrationPoints={calibrationPoints}
           onScaleChange={setScale}
@@ -768,9 +886,9 @@ export function App() {
           <div id="mode-banner" className="mode-banner" role="status" aria-live="polite">
             <span>
               {interactionMode === 'paint-select'
-                ? 'Brush Select: Draw over hexes to select them (Alt-drag to erase · Space/Middle-drag to pan).'
+                ? `Brush Select (${activeResolution}-mi): Draw over hexes to select (Alt-drag to erase · Space/Middle-drag to pan).`
                 : interactionMode === 'paint-deselect'
-                  ? 'Brush Erase: Draw over hexes to remove them from selection.'
+                  ? `Brush Erase (${activeResolution}-mi): Draw over hexes to remove them from selection.`
                   : interactionMode === 'pick-origin'
                     ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
                     : !calibrationPoints.pointA
@@ -806,9 +924,26 @@ export function App() {
           </div>
         )}
 
+        {gridTooDenseToDraw && interactionMode === 'select' && (
+          <div id="dense-grid-notice" className="mode-banner" role="status">
+            <span>
+              Zoom in to view the {activeResolution}-mile hex grid (currently{' '}
+              {activeScreenHexPx.toFixed(1)} px/hex on screen).
+            </span>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => viewportRef.current?.resetActualSize()}
+            >
+              Zoom 100%
+            </button>
+          </div>
+        )}
+
         {mapImage.source === 'sample' &&
           !sampleNoticeDismissed &&
-          interactionMode === 'select' && (
+          interactionMode === 'select' &&
+          !gridTooDenseToDraw && (
             <aside
               id="sample-map-notice"
               className="floating-notice"
@@ -890,7 +1025,10 @@ export function App() {
           <HexInspectorPanel
             campaignName={campaignName}
             onChangeCampaignName={setCampaignName}
-            hexRecords={hexRecords}
+            activeResolution={activeResolution}
+            hexLayers={hexLayers}
+            hexGridConfig={hexGridConfig}
+            calibration={calibration}
             selectedCoords={selectedCoords}
             canUndo={hexHistory.past.length > 0}
             canRedo={hexHistory.future.length > 0}
@@ -915,7 +1053,9 @@ export function App() {
             ·
           </span>
           <span id="cursor-hex-readout" className="hud-hex">
-            {hoveredHex ? `Hex (6 mi): ${formatHexCoord(hoveredHex)}` : 'Hex (6 mi): —'}
+            {hoveredHex
+              ? `Hex (${activeResolution} mi): ${formatHexCoord(hoveredHex)}`
+              : `Hex (${activeResolution} mi): —`}
           </span>
           <span className="hud-separator" aria-hidden="true">
             ·
@@ -927,7 +1067,7 @@ export function App() {
             ·
           </span>
           <span id="campaign-count-readout" className="hud-scale">
-            {Object.keys(hexRecords).length} edited
+            {layerCounts.total} edited
           </span>
           <span className="hud-separator" aria-hidden="true">
             ·

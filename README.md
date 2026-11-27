@@ -2,7 +2,7 @@
 
 Local, single-user GM application for the C1028 (Arrat) ACKS II campaign.
 
-**Current increment (Stage 3):** Interactive map image viewer with pan/zoom, read-only local map loading, scale calibration, configurable 6-mile hex grid, single & draw-over bulk hex selection, civilization/domain eligibility & terrain/tags/notes editing, and versioned campaign JSON persistence. Automatic grid detection (Stage 2b), 3-mile/1-mile grids, settlements, politics, demographics, and domain calculations are planned for later stages (see `ROADMAP.md` and `PROJECT.md`).
+**Current increment (Stage 4):** Interactive map viewer with pan/zoom, read-only local map loading, scale calibration, automatic hex grid detection (paired or single hexmap), non-nesting **6-mile, 3-mile, and 1-mile** hex grids anchored to one pixel space, single & draw-over bulk hex selection, civilization/domain eligibility, terrain/river/maritime/tags/notes editing, and versioned campaign JSON persistence (`schemaVersion: 2`). Settlements, domains/politics (including half-hex borders), demographics, and domain calculations are planned for later stages (see `ROADMAP.md` and `PROJECT.md`).
 
 ---
 
