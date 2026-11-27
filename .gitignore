@@ -1,0 +1,23 @@
+# Dependencies and build outputs
+node_modules/
+dist/
+*.local
+
+# Private reference materials (maps, rulebooks, campaign files)
+references/*
+!references/.gitkeep
+local_maps/
+*.pdf
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+npm-debug.log*
+
+# Test artifacts
+coverage/
+test-results/
+playwright-report/
