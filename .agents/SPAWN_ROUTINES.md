@@ -70,11 +70,11 @@ Use **only** when the current authorized increment requires verifying ACKS II ru
 
 ---
 
-## 2. Routine: Spawning `reviewer` (Focused Code & Data Audit)
+## 2. Routine: Spawning `reviewer` (Focused Bug & Data Audit)
 
 Use after implementing and locally testing a non-trivial **application code, data-model, persistence, or test** increment, **before** creating the final Git commit (or before pushing).
 
-> **When NOT to use `reviewer`:** Because `reviewer` runs on a simpler `flash` model tier, do **not** invoke it to review meta-procedures (such as `.agents/` definitions, spawn routines, or `AGENTS.md` orchestration policies) or trivial documentation-only edits. The primary agent owns meta-procedural review directly.
+> **When NOT to use `reviewer`:** Because `reviewer` runs on a simpler `flash` model tier, do **not** invoke it to review overall project architecture, project/iteration scope, meta-procedures (`.agents/` definitions, spawn routines, `AGENTS.md` policies), or trivial documentation-only edits. The primary agent owns architecture, scope, and meta-procedural decisions directly.
 
 ### Step A — Prepare Scoped Diff Context (Primary Agent)
 Because `reviewer` is structurally read-only (`enable_write_tools: false`, no shell access), capture the exact change scope first:
@@ -101,11 +101,8 @@ git diff -- <changed files>
    Then invoke `TypeName: "c1028_reviewer"` with `Model: "flash"`, `Workspace: "inherit"`.
 3. `Prompt` template:
   ```text
-  Review ONLY the current iteration's changes for C1028 (<Stage / Increment name>).
-  Do NOT modify any files or review unrelated historical code.
-
-  Acceptance criteria for this increment:
-  - <bullet list>
+  Review ONLY the current iteration's code, data, and test changes for C1028 (<Stage / Increment name>).
+  Do NOT modify any files, review unrelated historical code, or critique overall architecture/scope.
 
   Changed / added files:
   - <exact absolute file paths>
@@ -113,8 +110,8 @@ git diff -- <changed files>
   Diff summary (`git diff --stat` / key hunks):
   <paste concise summary>
 
-  Focus on: bugs, data-integrity/conservation issues, save migration safety,
-  domain invariants in AGENTS.md/PROJECT.md, and missing deterministic edge-case tests.
+  Focus strictly on concrete local bugs, data/serialization/migration issues,
+  calculation boundary errors (NaN/0/off-by-one/double-counting), and missing edge-case tests.
   Return the structured Verdict + Findings report and stop.
   ```
 
