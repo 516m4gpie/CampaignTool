@@ -260,9 +260,11 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
 
     const migratedV2 = parseAndMigrateCampaignDocument(legacyV2Json);
-    expect(migratedV2.schemaVersion).toBe(3);
+    expect(migratedV2.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migratedV2.hexes3mi['2,1'].hasRiver).toBe(true);
     expect(migratedV2.settlements).toEqual([]);
+    expect(migratedV2.domains).toEqual([]);
+    expect(migratedV2.domainTerritories).toEqual([]);
 
     // Populate v3 settlements, features, and custom templates and round-trip
     migratedV2.settlements = [
@@ -298,8 +300,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     ];
 
-    const v3Json = serializeCampaignDocument(migratedV2);
-    const reparsed = parseAndMigrateCampaignDocument(v3Json);
+    const v4Json = serializeCampaignDocument(migratedV2);
+    const reparsed = parseAndMigrateCampaignDocument(v4Json);
+    expect(reparsed.schemaVersion).toBe(4);
     expect(reparsed.settlements).toHaveLength(1);
     expect(reparsed.settlements[0].name).toBe('Sloven Pass');
     expect(reparsed.settlements[0].marketClassOverride).toBe('II');
@@ -307,6 +310,132 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.features[0].subtypeId).toBe('valuable:ore');
     expect(reparsed.customFeatureTemplates).toHaveLength(1);
     expect(reparsed.customFeatureTemplates[0].name).toBe('Abbey');
+  });
+
+  it('migrates schemaVersion 3 losslessly to schemaVersion 4 and round-trips domains, half-hex territories, and settlement overrides', () => {
+    const legacyV3Json = JSON.stringify({
+      schemaVersion: 3,
+      app: 'C1028',
+      campaignName: 'Arrat v3',
+      updatedAt: '2026-11-27T17:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {
+        '4,5': {
+          id: '4,5',
+          q: 4,
+          r: 5,
+          name: 'River March',
+          civilized: true,
+          domainsEnabledOverride: null,
+          terrain: 'farmland',
+          hasRiver: true,
+          hasMaritimeAccess: false,
+          tags: [],
+          notes: '',
+        },
+      },
+      hexes3mi: {},
+      hexes1mi: {},
+      settlements: [
+        {
+          id: 'stl-sp',
+          name: 'Sloven Pass',
+          x: 1315,
+          y: 2265,
+          settlementType: 'city',
+          urbanFamilies: 2600,
+          marketClassOverride: 'II',
+          isFortified: true,
+          source: 'recognized',
+          tags: [],
+          notes: '',
+        },
+      ],
+      features: [],
+      customFeatureTemplates: [],
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV3Json);
+    expect(migrated.schemaVersion).toBe(4);
+    expect(migrated.hexes6mi['4,5'].hasRiver).toBe(true);
+    expect(migrated.settlements[0].domainIdOverride).toBeNull();
+    expect(migrated.domains).toEqual([]);
+    expect(migrated.domainTerritories).toEqual([]);
+
+    // Populate v4 domains, full + half-hex territories, and settlement override
+    migrated.domains = [
+      {
+        id: 'dom-west',
+        name: 'Barony of Westmarch',
+        kind: 'barony',
+        customKindLabel: '',
+        classification: 'civilized',
+        color: '#3e78b2',
+        seatSettlementId: 'stl-sp',
+        tags: ['crown-march'],
+        notes: 'Holds west bank of the river.',
+      },
+      {
+        id: 'dom-east',
+        name: 'Free City of Sloven Pass',
+        kind: 'free_city',
+        customKindLabel: 'Imperial Free City',
+        classification: 'civilized',
+        color: '#c94c4c',
+        seatSettlementId: 'stl-sp',
+        tags: [],
+        notes: '',
+      },
+    ];
+    migrated.settlements[0].domainIdOverride = 'dom-east';
+    migrated.domainTerritories = [
+      {
+        id: '6:4,5:half:vertical:negative',
+        domainId: 'dom-west',
+        resolution: 6,
+        q: 4,
+        r: 5,
+        part: { kind: 'half', axis: 'vertical', side: 'negative' },
+      },
+      {
+        id: '6:4,5:half:vertical:positive',
+        domainId: 'dom-east',
+        resolution: 6,
+        q: 4,
+        r: 5,
+        part: { kind: 'half', axis: 'vertical', side: 'positive' },
+      },
+      {
+        id: '1:0,0:full',
+        domainId: 'dom-east',
+        resolution: 1,
+        q: 0,
+        r: 0,
+        part: { kind: 'full' },
+      },
+      // Orphaned territory piece referencing non-existent domain should be stripped
+      {
+        id: '6:9,9:full',
+        domainId: 'dom-ghost',
+        resolution: 6,
+        q: 9,
+        r: 9,
+        part: { kind: 'full' },
+      },
+    ];
+
+    const v4Raw = serializeCampaignDocument(migrated);
+    const reparsed = parseAndMigrateCampaignDocument(v4Raw);
+    expect(reparsed.domains).toHaveLength(2);
+    expect(reparsed.domainTerritories).toHaveLength(3);
+    expect(reparsed.domainTerritories.some((t) => t.domainId === 'dom-ghost')).toBe(false);
+    expect(reparsed.settlements[0].domainIdOverride).toBe('dom-east');
+    const halfWest = reparsed.domainTerritories.find(
+      (t) => t.domainId === 'dom-west' && t.q === 4 && t.r === 5,
+    );
+    expect(halfWest?.part).toEqual({ kind: 'half', axis: 'vertical', side: 'negative' });
   });
 
   it('rejects malformed JSON and unsupported future schema versions', () => {
@@ -323,7 +452,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     ).toThrow(/Unsupported campaign file/i);
   });
 
-  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v3 campaign storage is absent', () => {
+  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v4 campaign storage is absent', () => {
     const store = new Map<string, string>();
     const fakeStorage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -358,8 +487,10 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(migrated.hexes1mi).toEqual({});
     expect(migrated.settlements).toEqual([]);
     expect(migrated.features).toEqual([]);
+    expect(migrated.domains).toEqual([]);
+    expect(migrated.domainTerritories).toEqual([]);
 
-    // Saving v3 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
+    // Saving v4 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
     migrated.hexes6mi = updateHexRecords(migrated.hexes6mi, [{ q: 2, r: 3 }], (r) =>
       setHexCivilizedStatus(r, true),
     );

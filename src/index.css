@@ -1155,6 +1155,351 @@ body,
   gap: 6px;
 }
 
+/* Stage 6: Domains & Direct Political Ownership */
+.control-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.section-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-subtitle {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.domain-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.input-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.input-inline .color-input {
+  width: 34px;
+  flex-shrink: 0;
+}
+
+.grid-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.checkbox-row input[type='checkbox'] {
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.domain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.domain-list-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(24, 28, 35, 0.72);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.domain-list-item:hover {
+  border-color: rgba(201, 166, 107, 0.45);
+  background: rgba(34, 39, 49, 0.9);
+}
+
+.domain-list-item.is-selected {
+  border-color: var(--accent);
+  background: rgba(201, 166, 107, 0.14);
+}
+
+.domain-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  flex-shrink: 0;
+}
+
+.domain-list-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.domain-list-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.domain-list-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.brush-shape-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.banner-brush-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.summary-dl {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.summary-dl-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.summary-dl-row dt {
+  color: var(--text-muted);
+}
+
+.summary-dl-row dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: right;
+}
+
+.muted-inline {
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.mini-entity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mini-entity-pill {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(20, 23, 29, 0.72);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mini-entity-pill:hover {
+  border-color: rgba(201, 166, 107, 0.5);
+  background: rgba(201, 166, 107, 0.12);
+}
+
+.palette-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.palette-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  cursor: pointer;
+  padding: 0;
+}
+
+.palette-swatch.is-active {
+  outline: 2px solid #fff2cf;
+  outline-offset: 1px;
+}
+
+.palette-row .color-input {
+  width: 28px;
+  height: 22px;
+}
+
+.mono-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.notes-input {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: #171a20;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  resize: vertical;
+}
+
+.hint-text {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.tag-remove {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.danger-row {
+  padding-top: 4px;
+}
+
+.ownership-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ownership-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(22, 26, 33, 0.78);
+}
+
+.ownership-name-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  flex: 1;
+}
+
+.ownership-name-btn:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.ownership-part-badge {
+  font-size: 10.5px;
+  color: #e6cca0;
+  background: rgba(201, 166, 107, 0.16);
+  border: 1px solid rgba(201, 166, 107, 0.34);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.ownership-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.half-hex-inspector-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed rgba(201, 166, 107, 0.32);
+  background: rgba(20, 24, 30, 0.55);
+}
+
+.overlap-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 @media (max-width: 1440px) {
   .source-tag {
     display: none;

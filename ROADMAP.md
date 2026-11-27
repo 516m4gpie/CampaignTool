@@ -11,7 +11,7 @@ Stages follow `PROJECT.md` Section 16. Only explicitly authorized stages are imp
 | 3 | Hex selection (single & draw-over bulk), civilization/domain eligibility, terrain/tags/notes editing, and versioned persistence | Completed |
 | 4 | Additional 3-mile and 1-mile grid resolutions | Completed (exact convex polygon intersections, sparse overrides, river/maritime flags, v2 schema) |
 | 5 | Settlements and geographical features | Completed (ACKS II settlement types/market classes/urban revenue, map label recognition, draggable markers, Judges Journal features + custom templates, expanded ACKS II terrain types, v3 schema) |
-| 6 | Domains and direct political ownership | Planned |
+| 6 | Domains and direct political ownership | Completed (flexible polity types, full & horizontal/vertical/diagonal half-hex territory assignment & live preview, exact multiscale enclave area conservation, contiguous political borders & Political overlay, settlement jurisdiction overrides, v4 schema) |
 | 7 | Rulers, titles, vassalage, and political map modes | Planned |
 | 8 | Demographics, serfdom, and ecclesiastical estates | Planned |
 | 9 | Mines, quarries, and development | Planned |

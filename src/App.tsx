@@ -6,6 +6,8 @@ import {
   createHistoryState,
   getLayerForResolution,
   hexKey,
+  isHexDomainsEnabled,
+  normalizeTags,
   parseHexKey,
   pushHistoryState,
   redoHistoryState,
@@ -26,6 +28,7 @@ import {
   type GeoFeatureRecord,
   type SettlementRecord,
 } from './campaign/worldEntities';
+import { DomainsPanel } from './components/DomainsPanel';
 import { GridControlsPanel } from './components/GridControlsPanel';
 import { HexInspectorPanel } from './components/HexInspectorPanel';
 import {
@@ -75,10 +78,23 @@ import {
   parseAndMigrateCampaignDocument,
   saveCampaignToStorage,
   serializeCampaignDocument,
-  type CampaignDocumentV3,
+  type CampaignDocumentV4,
 } from './persistence/campaignFile';
+import {
+  HEX_SPLIT_AXES,
+  assignTerritoryPieces,
+  buildDomainRenderGeometry,
+  computeDomainSummaries,
+  removeDomainCascade,
+  unassignTerritoryPieces,
+  type DomainBrushShape,
+  type DomainClassification,
+  type DomainKind,
+  type DomainRecord,
+  type TerritoryTarget,
+} from './politics/domains';
 
-type ActiveDrawer = 'none' | 'inspector' | 'grid';
+type ActiveDrawer = 'none' | 'inspector' | 'domains' | 'grid';
 
 function formatZoomPercent(scale: number): string {
   const pct = scale * 100;
@@ -104,7 +120,7 @@ export function App() {
   const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  const [initialCampaign] = useState<CampaignDocumentV3>(() =>
+  const [initialCampaign] = useState<CampaignDocumentV4>(() =>
     loadCampaignFromStorage(window.localStorage),
   );
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
@@ -130,10 +146,19 @@ export function App() {
       settlements: initialCampaign.settlements,
       features: initialCampaign.features,
       customFeatureTemplates: initialCampaign.customFeatureTemplates,
+      domains: initialCampaign.domains,
+      domainTerritories: initialCampaign.domainTerritories,
     }),
   );
 
   const [overlayMode, setOverlayMode] = useState<HexOverlayMode>('terrain');
+  const [showDomainBorders, setShowDomainBorders] = useState<boolean>(true);
+  const [activeDomainId, setActiveDomainId] = useState<string | null>(
+    initialCampaign.domains[0]?.id ?? null,
+  );
+  const [domainBrushShape, setDomainBrushShape] = useState<DomainBrushShape>('full');
+  const [autoEnableUncivilizedDomains, setAutoEnableUncivilizedDomains] =
+    useState<boolean>(false);
   const [showSettlements, setShowSettlements] = useState<boolean>(true);
   const [showFeatures, setShowFeatures] = useState<boolean>(true);
   const [selectedEntity, setSelectedEntity] = useState<WorldEntityRef | null>(null);
@@ -168,6 +193,37 @@ export function App() {
   const settlements = world.settlements;
   const features = world.features;
   const customFeatureTemplates = world.customFeatureTemplates;
+  const domains = world.domains;
+  const domainTerritories = world.domainTerritories;
+
+  const activeDomain = useMemo(
+    () => domains.find((d) => d.id === activeDomainId) ?? null,
+    [domains, activeDomainId],
+  );
+
+  const domainGeometries = useMemo(
+    () =>
+      buildDomainRenderGeometry(
+        domains,
+        domainTerritories,
+        hexGridConfig,
+        calibration,
+      ),
+    [domains, domainTerritories, hexGridConfig, calibration],
+  );
+
+  const domainSummaries = useMemo(
+    () =>
+      computeDomainSummaries(
+        domains,
+        domainTerritories,
+        settlements,
+        features,
+        hexGridConfig,
+        calibration,
+      ),
+    [domains, domainTerritories, settlements, features, hexGridConfig, calibration],
+  );
 
   const layerCounts = useMemo(() => countEditedHexesAcrossLayers(hexLayers), [hexLayers]);
 
@@ -196,7 +252,7 @@ export function App() {
     return coords;
   }, [selectedHexKeys]);
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV3 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV4 => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -215,6 +271,8 @@ export function App() {
       settlements,
       features,
       customFeatureTemplates,
+      domains,
+      domainTerritories,
     };
   }, [
     campaignName,
@@ -229,6 +287,8 @@ export function App() {
     settlements,
     features,
     customFeatureTemplates,
+    domains,
+    domainTerritories,
   ]);
 
   useEffect(() => {
@@ -328,8 +388,11 @@ export function App() {
           settlements: loaded.settlements,
           features: loaded.features,
           customFeatureTemplates: loaded.customFeatureTemplates,
+          domains: loaded.domains,
+          domainTerritories: loaded.domainTerritories,
         }),
       );
+      setActiveDomainId(loaded.domains[0]?.id ?? null);
       setSelectedHexKeys(new Set());
       setSelectedEntity(null);
       setInteractionMode('select');
@@ -340,7 +403,7 @@ export function App() {
         hexes1mi: loaded.hexes1mi,
       });
       setStatusToast(
-        `Loaded "${loaded.campaignName}" (${loaded.settlements.length} settlements, ${loaded.features.length} features, ${counts.total} hexes).`,
+        `Loaded "${loaded.campaignName}" (${loaded.domains.length} domains, ${loaded.settlements.length} settlements, ${loaded.features.length} features, ${counts.total} hexes).`,
       );
     } catch (err) {
       setErrorMessage(
@@ -363,9 +426,15 @@ export function App() {
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatusToast(
-      `Saved ${filename} (${settlements.length} settlements, ${features.length} features, ${layerCounts.total} hexes).`,
+      `Saved ${filename} (${domains.length} domains, ${settlements.length} settlements, ${features.length} features, ${layerCounts.total} hexes).`,
     );
-  }, [buildCurrentCampaignDocument, settlements.length, features.length, layerCounts.total]);
+  }, [
+    buildCurrentCampaignDocument,
+    domains.length,
+    settlements.length,
+    features.length,
+    layerCounts.total,
+  ]);
 
   const handleResetCampaign = useCallback(() => {
     setCampaignName('Arrat Campaign');
@@ -375,11 +444,15 @@ export function App() {
         settlements: [],
         features: [],
         customFeatureTemplates: [],
+        domains: [],
+        domainTerritories: [],
       }),
     );
+    setActiveDomainId(null);
     setSelectedHexKeys(new Set());
     setSelectedEntity(null);
-    setStatusToast('Cleared campaign hexes, settlements, and features.');
+    setInteractionMode('select');
+    setStatusToast('Cleared campaign hexes, domains, settlements, and features.');
   }, []);
 
   const handleMapFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -807,15 +880,23 @@ export function App() {
       }
       const targetKey = hexKey(coord);
       setWorldHistory((prev) => {
-        const remaining = prev.present.settlements.filter(
-          (s) =>
-            hexKey(getEntityHexCoord(s, hexGridConfig, activeResolution, calibration)) !==
-            targetKey,
-        );
-        if (remaining.length === prev.present.settlements.length) return prev;
+        const removedIds = new Set<string>();
+        const remaining = prev.present.settlements.filter((s) => {
+          const sameHex =
+            hexKey(getEntityHexCoord(s, hexGridConfig, activeResolution, calibration)) ===
+            targetKey;
+          if (sameHex) removedIds.add(s.id);
+          return !sameHex;
+        });
+        if (removedIds.size === 0) return prev;
         return pushHistoryState(prev, {
           ...prev.present,
           settlements: remaining,
+          domains: prev.present.domains.map((d) =>
+            d.seatSettlementId && removedIds.has(d.seatSettlementId)
+              ? { ...d, seatSettlementId: null }
+              : d,
+          ),
         });
       });
       setSelectedEntity((curr) => (curr?.kind === 'settlement' ? null : curr));
@@ -842,6 +923,9 @@ export function App() {
       pushHistoryState(prev, {
         ...prev.present,
         settlements: prev.present.settlements.filter((s) => s.id !== id),
+        domains: prev.present.domains.map((d) =>
+          d.seatSettlementId === id ? { ...d, seatSettlementId: null } : d,
+        ),
       }),
     );
     setSelectedEntity((curr) =>
@@ -969,6 +1053,271 @@ export function App() {
         ),
       });
     });
+  }, []);
+
+  // -------------------------------------------------------------------------
+  // Stage 6: Domains & Direct Political Ownership Handlers
+  // -------------------------------------------------------------------------
+
+  const handleCreateDomain = useCallback(
+    (input: {
+      name: string;
+      kind: DomainKind;
+      classification: DomainClassification;
+      color: string;
+    }) => {
+      const created: DomainRecord = {
+        id: createStableId('dom'),
+        name: input.name.trim() || 'New Domain',
+        kind: input.kind,
+        customKindLabel: '',
+        classification: input.classification,
+        color: input.color,
+        seatSettlementId: null,
+        tags: [],
+        notes: '',
+      };
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          domains: [...prev.present.domains, created],
+        }),
+      );
+      setActiveDomainId(created.id);
+      setShowDomainBorders(true);
+      setStatusToast(`Created domain "${created.name}".`);
+    },
+    [],
+  );
+
+  const handleUpdateDomain = useCallback(
+    (id: string, patch: Partial<DomainRecord>) => {
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          domains: prev.present.domains.map((d) => {
+            if (d.id !== id) return d;
+            const next = { ...d, ...patch };
+            return {
+              ...next,
+              tags: normalizeTags(next.tags),
+            };
+          }),
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteDomain = useCallback(
+    (id: string) => {
+      const deleted = domains.find((d) => d.id === id);
+      const remaining = domains.filter((d) => d.id !== id);
+      setWorldHistory((prev) => {
+        const cleaned = removeDomainCascade(
+          prev.present.domains,
+          prev.present.domainTerritories,
+          prev.present.settlements,
+          id,
+        );
+        return pushHistoryState(prev, {
+          ...prev.present,
+          domains: cleaned.domains,
+          domainTerritories: cleaned.territories,
+          settlements: cleaned.settlements,
+        });
+      });
+      if (activeDomainId === id) {
+        setActiveDomainId(remaining[0]?.id ?? null);
+        if (interactionMode === 'paint-domain' || interactionMode === 'erase-domain') {
+          setInteractionMode('select');
+        }
+      }
+      if (deleted) {
+        setStatusToast(`Deleted domain "${deleted.name}" and unassigned its territory.`);
+      }
+    },
+    [domains, activeDomainId, interactionMode],
+  );
+
+  const handleAssignDomainTargets = useCallback(
+    (
+      domainId: string,
+      targets: TerritoryTarget[],
+      options?: { splitOwnFull?: boolean },
+    ) => {
+      if (!domainId || targets.length === 0) return;
+
+      const eligibleTargets: TerritoryTarget[] = [];
+      const coordsToAutoEnable: Record<HexResolutionMiles, AxialCoord[]> = {
+        6: [],
+        3: [],
+        1: [],
+      };
+      let skippedCount = 0;
+
+      for (const target of targets) {
+        const resolved = resolveHexAtResolution(
+          target.coord,
+          target.resolution,
+          hexLayers,
+          hexGridConfig,
+          calibration,
+        );
+        if (isHexDomainsEnabled(resolved.record)) {
+          eligibleTargets.push(target);
+        } else if (autoEnableUncivilizedDomains) {
+          eligibleTargets.push(target);
+          coordsToAutoEnable[target.resolution].push(target.coord);
+        } else {
+          skippedCount += 1;
+        }
+      }
+
+      if (eligibleTargets.length === 0) {
+        if (skippedCount > 0) {
+          setStatusToast(
+            `Skipped ${skippedCount} non-civilized hex${skippedCount === 1 ? '' : 'es'} (domains disabled). Mark hexes Civilized or enable "Auto-enable domains on non-civilized hexes" in Domains.`,
+          );
+        }
+        return;
+      }
+
+      setWorldHistory((prev) => {
+        let nextLayers = prev.present.hexLayers;
+        for (const res of [6, 3, 1] as const) {
+          const toEnable = coordsToAutoEnable[res];
+          if (toEnable.length === 0) continue;
+          const activeLayer = getLayerForResolution(nextLayers, res);
+          const updatedLayer = updateHexRecords(activeLayer, toEnable, (rec) => ({
+            ...rec,
+            domainsEnabledOverride: true,
+          }));
+          nextLayers = withUpdatedLayerForResolution(nextLayers, res, updatedLayer);
+        }
+
+        const nextTerritories = assignTerritoryPieces(
+          prev.present.domainTerritories,
+          domainId,
+          eligibleTargets,
+          options,
+        );
+
+        const territoriesUnchanged =
+          nextTerritories.length === prev.present.domainTerritories.length &&
+          nextTerritories.every(
+            (p, idx) =>
+              p.id === prev.present.domainTerritories[idx].id &&
+              p.domainId === prev.present.domainTerritories[idx].domainId,
+          );
+        if (territoriesUnchanged && nextLayers === prev.present.hexLayers) {
+          return prev;
+        }
+
+        return pushHistoryState(prev, {
+          ...prev.present,
+          hexLayers: nextLayers,
+          domainTerritories: nextTerritories,
+        });
+      });
+
+      setShowDomainBorders(true);
+      if (skippedCount > 0) {
+        setStatusToast(
+          `Assigned ${eligibleTargets.length} piece${eligibleTargets.length === 1 ? '' : 's'} (skipped ${skippedCount} non-civilized hex${skippedCount === 1 ? '' : 'es'}).`,
+        );
+      }
+    },
+    [hexLayers, hexGridConfig, calibration, autoEnableUncivilizedDomains],
+  );
+
+  const handleUnassignDomainTargets = useCallback(
+    (targets: TerritoryTarget[], filterDomainId?: string) => {
+      if (targets.length === 0) return;
+      setWorldHistory((prev) => {
+        const nextTerritories = unassignTerritoryPieces(
+          prev.present.domainTerritories,
+          targets,
+          filterDomainId,
+        );
+        const unchanged =
+          nextTerritories.length === prev.present.domainTerritories.length &&
+          nextTerritories.every(
+            (p, idx) =>
+              p.id === prev.present.domainTerritories[idx].id &&
+              p.domainId === prev.present.domainTerritories[idx].domainId,
+          );
+        if (unchanged) return prev;
+        return pushHistoryState(prev, {
+          ...prev.present,
+          domainTerritories: nextTerritories,
+        });
+      });
+    },
+    [],
+  );
+
+  const handlePaintDomainTargets = useCallback(
+    (targets: TerritoryTarget[], action: 'assign' | 'unassign') => {
+      if (action === 'assign') {
+        if (!activeDomainId) {
+          setStatusToast('Create or select a domain before painting territory.');
+          return;
+        }
+        handleAssignDomainTargets(activeDomainId, targets);
+      } else {
+        handleUnassignDomainTargets(targets);
+      }
+    },
+    [activeDomainId, handleAssignDomainTargets, handleUnassignDomainTargets],
+  );
+
+  const handleFocusDomain = useCallback(
+    (id: string) => {
+      const summary = domainSummaries.get(id);
+      if (!summary?.focusPoint) return;
+      viewportRef.current?.focusImagePoint(summary.focusPoint, 0.55);
+    },
+    [domainSummaries],
+  );
+
+  const handleSelectDomainHexes = useCallback(
+    (id: string) => {
+      const keys = new Set<string>();
+      for (const piece of domainTerritories) {
+        if (piece.domainId === id && piece.resolution === activeResolution) {
+          keys.add(hexKey({ q: piece.q, r: piece.r }));
+        }
+      }
+      setSelectedEntity(null);
+      setSelectedHexKeys(keys);
+      if (keys.size > 0) {
+        setActiveDrawer('inspector');
+      }
+    },
+    [domainTerritories, activeResolution],
+  );
+
+  const handleAssignSelectedHexesToDomain = useCallback(
+    (id: string) => {
+      if (selectedCoords.length === 0) return;
+      handleAssignDomainTargets(
+        id,
+        selectedCoords.map((coord) => ({
+          resolution: activeResolution,
+          coord,
+          part: { kind: 'full' },
+        })),
+      );
+    },
+    [selectedCoords, activeResolution, handleAssignDomainTargets],
+  );
+
+  const handleOpenDomainsDrawer = useCallback((focusDomainId?: string) => {
+    if (focusDomainId) {
+      setActiveDomainId(focusDomainId);
+    }
+    setActiveDrawer('domains');
   }, []);
 
   const handleUndo = useCallback(() => {
@@ -1228,6 +1577,7 @@ export function App() {
             onChange={(e) => setOverlayMode(e.target.value as HexOverlayMode)}
           >
             <option value="terrain">Overlay: Terrain</option>
+            <option value="political">Overlay: Political</option>
             <option value="civilization">Overlay: Civilized</option>
             <option value="none">Overlay: None</option>
           </select>
@@ -1255,6 +1605,20 @@ export function App() {
             }
           >
             Scale
+          </button>
+
+          <button
+            id="open-domains-panel-btn"
+            type="button"
+            className={`btn${activeDrawer === 'domains' ? ' btn-toggled' : ''}`}
+            aria-expanded={activeDrawer === 'domains'}
+            aria-controls="domains-panel"
+            title="Open Domains & Direct Political Ownership (D)"
+            onClick={() =>
+              setActiveDrawer((curr) => (curr === 'domains' ? 'none' : 'domains'))
+            }
+          >
+            Domains{domains.length > 0 ? ` (${domains.length})` : ''}
           </button>
 
           <button
@@ -1342,6 +1706,11 @@ export function App() {
           settlements={settlements}
           features={features}
           customFeatureTemplates={customFeatureTemplates}
+          domainGeometries={domainGeometries}
+          showDomainBorders={showDomainBorders}
+          activeDomainId={activeDomainId}
+          activeDomainColor={activeDomain?.color ?? '#c9a66b'}
+          domainBrushShape={domainBrushShape}
           showSettlements={showSettlements}
           showFeatures={showFeatures}
           selectedEntity={selectedEntity}
@@ -1355,12 +1724,16 @@ export function App() {
           onEntityClick={handleEntityClick}
           onEntityMove={handleEntityMove}
           onPaintHexes={handlePaintHexes}
+          onPaintDomainTargets={handlePaintDomainTargets}
           onClearSelection={handleClearSelection}
           onMapClick={handleMapClick}
           onToggleGridShortcut={handleToggleGrid}
           onModeShortcut={setInteractionMode}
           onToggleInspectorShortcut={() =>
             setActiveDrawer((curr) => (curr === 'inspector' ? 'none' : 'inspector'))
+          }
+          onToggleDomainsShortcut={() =>
+            setActiveDrawer((curr) => (curr === 'domains' ? 'none' : 'domains'))
           }
           onUndoShortcut={handleUndo}
           onRedoShortcut={handleRedo}
@@ -1374,17 +1747,21 @@ export function App() {
                 ? `Brush Select (${activeResolution}-mi): Draw over hexes to select (Alt-drag to erase · Space/Middle-drag to pan).`
                 : interactionMode === 'paint-deselect'
                   ? `Brush Erase (${activeResolution}-mi): Draw over hexes to remove them from selection.`
-                  : interactionMode === 'place-settlement'
-                    ? 'Place Settlement: Click any location on the map to place a settlement marker.'
-                    : interactionMode === 'place-feature'
-                      ? 'Place Geographical Feature: Click any location on the map to place a feature marker.'
-                      : interactionMode === 'pick-origin'
-                        ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
-                        : !calibrationPoints.pointA
-                          ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
-                          : !calibrationPoints.pointB
-                            ? 'Scale Calibration: Click Point B of the known distance.'
-                            : 'Scale Calibration: Enter known miles in the Scale panel and click Apply.'}
+                  : interactionMode === 'paint-domain'
+                    ? `Assign Territory (${activeResolution}-mi) → ${activeDomain?.name ?? 'Select a domain'}: Click or drag to assign (Alt-drag to erase).`
+                    : interactionMode === 'erase-domain'
+                      ? `Erase Domain Territory (${activeResolution}-mi): Click or drag over full or half-hexes to unassign.`
+                      : interactionMode === 'place-settlement'
+                        ? 'Place Settlement: Click any location on the map to place a settlement marker.'
+                        : interactionMode === 'place-feature'
+                          ? 'Place Geographical Feature: Click any location on the map to place a feature marker.'
+                          : interactionMode === 'pick-origin'
+                            ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
+                            : !calibrationPoints.pointA
+                              ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
+                              : !calibrationPoints.pointB
+                                ? 'Scale Calibration: Click Point B of the known distance.'
+                                : 'Scale Calibration: Enter known miles in the Scale panel and click Apply.'}
             </span>
             {isBrushActive && (
               <button
@@ -1399,6 +1776,40 @@ export function App() {
               >
                 {interactionMode === 'paint-deselect' ? 'Erasing' : 'Erase Mode'}
               </button>
+            )}
+            {(interactionMode === 'paint-domain' || interactionMode === 'erase-domain') && (
+              <div className="banner-brush-controls">
+                <button
+                  type="button"
+                  className={`btn btn-xs${domainBrushShape === 'full' ? ' btn-toggled' : ''}`}
+                  onClick={() => setDomainBrushShape('full')}
+                >
+                  Full
+                </button>
+                {HEX_SPLIT_AXES.map((a) => (
+                  <button
+                    key={a.axis}
+                    type="button"
+                    className={`btn btn-xs${domainBrushShape === a.axis ? ' btn-toggled' : ''}`}
+                    title={a.label}
+                    onClick={() => setDomainBrushShape(a.axis)}
+                  >
+                    {a.shortLabel}
+                  </button>
+                ))}
+                <button
+                  id="toggle-domain-erase-btn"
+                  type="button"
+                  className={`btn btn-xs${interactionMode === 'erase-domain' ? ' btn-toggled' : ''}`}
+                  onClick={() =>
+                    setInteractionMode((curr) =>
+                      curr === 'erase-domain' ? 'paint-domain' : 'erase-domain',
+                    )
+                  }
+                >
+                  {interactionMode === 'erase-domain' ? 'Erasing' : 'Erase'}
+                </button>
+              </div>
             )}
             <button
               type="button"
@@ -1510,6 +1921,41 @@ export function App() {
           />
         )}
 
+        {activeDrawer === 'domains' && (
+          <DomainsPanel
+            activeResolution={activeResolution}
+            overlayMode={overlayMode}
+            showDomainBorders={showDomainBorders}
+            domains={domains}
+            territories={domainTerritories}
+            domainSummaries={domainSummaries}
+            settlements={settlements}
+            activeDomainId={activeDomainId}
+            domainBrushShape={domainBrushShape}
+            autoEnableUncivilizedDomains={autoEnableUncivilizedDomains}
+            interactionMode={interactionMode}
+            selectedHexCount={selectedCoords.length}
+            canUndo={worldHistory.past.length > 0}
+            canRedo={worldHistory.future.length > 0}
+            onSelectDomain={setActiveDomainId}
+            onCreateDomain={handleCreateDomain}
+            onUpdateDomain={handleUpdateDomain}
+            onDeleteDomain={handleDeleteDomain}
+            onFocusDomain={handleFocusDomain}
+            onSelectDomainHexes={handleSelectDomainHexes}
+            onAssignSelectedHexesToDomain={handleAssignSelectedHexesToDomain}
+            onChangeDomainBrushShape={setDomainBrushShape}
+            onToggleAutoEnableUncivilized={setAutoEnableUncivilizedDomains}
+            onToggleShowDomainBorders={setShowDomainBorders}
+            onChangeOverlayMode={setOverlayMode}
+            onChangeInteractionMode={setInteractionMode}
+            onFocusEntity={handleFocusEntity}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onClose={() => setActiveDrawer('none')}
+          />
+        )}
+
         {activeDrawer === 'inspector' && (
           <HexInspectorPanel
             campaignName={campaignName}
@@ -1519,6 +1965,9 @@ export function App() {
             settlements={settlements}
             features={features}
             customFeatureTemplates={customFeatureTemplates}
+            domains={domains}
+            domainTerritories={domainTerritories}
+            activeDomainId={activeDomainId}
             showSettlements={showSettlements}
             showFeatures={showFeatures}
             selectedEntity={selectedEntity}
@@ -1530,6 +1979,9 @@ export function App() {
             canUndo={worldHistory.past.length > 0}
             canRedo={worldHistory.future.length > 0}
             onUpdateSelectedHexes={handleUpdateSelectedHexes}
+            onAssignDomainTargets={handleAssignDomainTargets}
+            onUnassignDomainTargets={handleUnassignDomainTargets}
+            onOpenDomainsDrawer={handleOpenDomainsDrawer}
             onToggleSettlementPresence={handleToggleSettlementPresence}
             onAddSettlementOnHex={handleAddSettlementOnHex}
             onUpdateSettlement={handleUpdateSettlement}
@@ -1580,13 +2032,14 @@ export function App() {
             ·
           </span>
           <span id="campaign-count-readout" className="hud-scale">
-            {settlements.length} towns · {features.length} features · {layerCounts.total} hexes
+            {domains.length} domains · {settlements.length} towns · {features.length} features ·{' '}
+            {layerCounts.total} hexes
           </span>
           <span className="hud-separator" aria-hidden="true">
             ·
           </span>
           <span className="hud-hint">
-            Click hex/pin · Drag pin to move · B: brush · G: grid · I: inspector
+            Click hex/pin · Drag pin · B: brush · D: domains · G: grid · I: inspector
           </span>
         </footer>
 

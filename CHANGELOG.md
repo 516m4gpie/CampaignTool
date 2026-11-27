@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased — 2026-11-27 (Documentation: GM rules adjudication)
+## 0.6.0 — 2026-11-27 (Stage 6: Domains & Direct Political Ownership with Full/Half-Hex Territory)
+
+- Added pure political domain & direct territory module (`src/politics/domains.ts`) supporting flexible polity types (knightly estate, barony, county, duchy, kingdom, free city, ecclesiastical, tribal/wilderness, or custom label), ACKS II classifications (`civilized`, `borderlands`, `outlands`), heraldic colors, capital/seat settlement links, and derived non-duplicated direct holdings summaries.
+- Implemented full-hex and exact 50/50 **half-hex** territory ownership across horizontal (`N/S`), vertical (`W/E`), and both diagonal (`╱ NW/SE`, `╲ SW/NE`) axes across `6-mi`, `3-mi`, and `1-mi` grids (`assignTerritoryPieces`, `unassignTerritoryPieces`): painting a half-hex onto another domain's full hex automatically splits it into exact complementary halves, owning both halves coalesces back to a full hex, and finer-resolution enclaves carve exact geometric area from coarser holdings via convex inclusion-exclusion (`computeEffectivePieceAreas`) with zero territory duplication or loss.
+- Added contiguous outer political border extraction (`buildDomainRenderGeometry`) and **Political** map overlay mode (`src/map/canvasRenderer.ts`), optional always-on domain borders & centroid labels, and live cursor-reactive full/half-hex paint & erase previews with directional badges.
+- Added **Domains** drawer (`src/components/DomainsPanel.tsx`, shortcut `D`), domain territory paint/erase tools (`src/components/MapViewport.tsx`), **Direct Political Ownership** full/half-hex split & assign controls in `HexInspectorPanel.tsx`, and optional per-settlement direct domain jurisdiction override in `WorldEntitiesSection.tsx` (e.g. for Free Cities). Respects Stage 3 domain-eligibility rules by default with an explicit toggle to auto-enable non-civilized hexes for wilderness/orc realms.
+- Upgraded campaign persistence to `schemaVersion: 4` (`src/persistence/campaignFile.ts`) with lossless automatic migration from v3, v2, v1, and Stage 2 storage, orphan reference cleanup, and unified undo/redo support.
+- Added deterministic unit tests (`tests/domains.test.ts` and v3→v4 tests in `tests/campaignPersistence.test.ts`).
+
+## 0.5.1 — 2026-11-27 (Documentation: GM rules adjudication)
 
 - Recorded GM rulings on the Stage 5 open rule questions, follow-up clarifications, and serfdom/church-property homebrew in `RULES.md` §3 (complete terrain × river land value table including `scrubland`/`dense_forest` `3d3` and `tundra` `2d3`; Wasteland & per-hex BtA/JJ ore mode; C1028 limits of growth `340/700/1,400` with ACKS II advancement thresholds and major-river multiplier; `JJ` p. 404 5% non-human diversity & elven/dwarven `+0.5 gp` urban bonuses; separate city morale score; church-family freeholder secular revenue vs. pooled serfdom morale/land value; settlement "customize" toggle). Added historical medieval mining productivity research side-project and random terrain-feature generation to `ROADMAP.md`; updated `PROJECT.md` §§3, 5, 7–9, 18. No code changes.
 

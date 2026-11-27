@@ -26,7 +26,17 @@ import {
 } from '../campaign/worldEntities';
 import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
 import { resolveHexAtResolution, type ResolvedHexView } from '../geometry/multiscale';
+import type { HexHalfSide, HexSplitAxis } from '../geometry/polygonIntersection';
 import type { WorldEntityRef } from '../map/canvasRenderer';
+import {
+  HEX_SPLIT_AXES,
+  findDirectDomainAtPoint,
+  formatHexPartLabel,
+  inspectHexOwnership,
+  type DomainRecord,
+  type DomainTerritoryPiece,
+  type TerritoryTarget,
+} from '../politics/domains';
 import type { MapInteractionMode } from './MapViewport';
 import {
   HexSettlementsAndFeaturesSection,
@@ -41,6 +51,9 @@ interface HexInspectorPanelProps {
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
+  domains: readonly DomainRecord[];
+  domainTerritories: readonly DomainTerritoryPiece[];
+  activeDomainId: string | null;
   showSettlements: boolean;
   showFeatures: boolean;
   selectedEntity: WorldEntityRef | null;
@@ -52,6 +65,13 @@ interface HexInspectorPanelProps {
   canUndo: boolean;
   canRedo: boolean;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
+  onAssignDomainTargets: (
+    domainId: string,
+    targets: TerritoryTarget[],
+    options?: { splitOwnFull?: boolean },
+  ) => void;
+  onUnassignDomainTargets: (targets: TerritoryTarget[]) => void;
+  onOpenDomainsDrawer: (focusDomainId?: string) => void;
   onToggleSettlementPresence: (coord: AxialCoord, present: boolean) => void;
   onAddSettlementOnHex: (coord: AxialCoord) => void;
   onUpdateSettlement: (id: string, patch: Partial<SettlementRecord>) => void;
@@ -104,6 +124,9 @@ export function HexInspectorPanel({
   settlements,
   features,
   customFeatureTemplates,
+  domains,
+  domainTerritories,
+  activeDomainId,
   showSettlements,
   showFeatures,
   selectedEntity,
@@ -115,6 +138,9 @@ export function HexInspectorPanel({
   canUndo,
   canRedo,
   onUpdateSelectedHexes,
+  onAssignDomainTargets,
+  onUnassignDomainTargets,
+  onOpenDomainsDrawer,
   onToggleSettlementPresence,
   onAddSettlementOnHex,
   onUpdateSettlement,
@@ -142,6 +168,24 @@ export function HexInspectorPanel({
   const [tagInput, setTagInput] = useState('');
   const [bulkNoteInput, setBulkNoteInput] = useState('');
   const [confirmResetCampaign, setConfirmResetCampaign] = useState(false);
+  const [assignDomainId, setAssignDomainId] = useState<string>(
+    activeDomainId ?? domains[0]?.id ?? '',
+  );
+  const [splitAxis, setSplitAxis] = useState<HexSplitAxis>('vertical');
+  const [splitSide, setSplitSide] = useState<HexHalfSide>('negative');
+
+  useEffect(() => {
+    if (activeDomainId && domains.some((d) => d.id === activeDomainId)) {
+      setAssignDomainId(activeDomainId);
+    } else if (!domains.some((d) => d.id === assignDomainId)) {
+      setAssignDomainId(domains[0]?.id ?? '');
+    }
+  }, [activeDomainId, domains, assignDomainId]);
+
+  const domainById = useMemo(
+    () => new Map(domains.map((d) => [d.id, d])),
+    [domains],
+  );
 
   const riverCheckboxRef = useRef<HTMLInputElement | null>(null);
   const maritimeCheckboxRef = useRef<HTMLInputElement | null>(null);
@@ -606,6 +650,274 @@ export function HexInspectorPanel({
               </label>
             </section>
 
+            {/* Direct Political Ownership (Full & Half-Hex) */}
+            <section id="hex-political-ownership-section" className="drawer-section">
+              <div className="field-label-row">
+                <h3 className="section-heading">Direct Political Ownership</h3>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => onOpenDomainsDrawer(assignDomainId || undefined)}
+                >
+                  Domains…
+                </button>
+              </div>
+
+              {isSingle && singleView && (() => {
+                const ownership = inspectHexOwnership(
+                  singleView.coord,
+                  activeResolution,
+                  domainTerritories,
+                  hexGridConfig,
+                  calibration,
+                );
+                const axisMeta =
+                  HEX_SPLIT_AXES.find((a) => a.axis === splitAxis) ?? HEX_SPLIT_AXES[0];
+
+                return (
+                  <>
+                    {ownership.directPieces.length > 0 ? (
+                      <div className="ownership-list">
+                        {ownership.directPieces.map((piece) => {
+                          const dom = domainById.get(piece.domainId);
+                          return (
+                            <div key={piece.id} className="ownership-row">
+                              <span
+                                className="domain-swatch"
+                                style={{ backgroundColor: dom?.color ?? '#c9a66b' }}
+                              />
+                              <button
+                                type="button"
+                                className="ownership-name-btn"
+                                onClick={() => onOpenDomainsDrawer(piece.domainId)}
+                              >
+                                {dom?.name ?? piece.domainId}
+                              </button>
+                              <span className="ownership-part-badge">
+                                {formatHexPartLabel(piece.part)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="field-hint">
+                        No direct {activeResolution}-mi domain owner on this hex.
+                      </p>
+                    )}
+
+                    {ownership.crossResolutionOverlaps.length > 0 && (
+                      <div className="overlap-notes">
+                        {ownership.crossResolutionOverlaps.map(({ piece, fractionOfHex }) => {
+                          const dom = domainById.get(piece.domainId);
+                          return (
+                            <div key={piece.id} className="field-hint">
+                              Overlaps {piece.resolution}-mi{' '}
+                              <strong>{dom?.name ?? piece.domainId}</strong> (
+                              {formatHexPartLabel(piece.part)},{' '}
+                              {Math.round(fractionOfHex * 100)}%)
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {domains.length > 0 ? (
+                      <div className="ownership-controls">
+                        <div className="field-block">
+                          <label htmlFor="inspector-domain-select">Target domain</label>
+                          <select
+                            id="inspector-domain-select"
+                            className="select-input"
+                            value={assignDomainId}
+                            onChange={(e) => setAssignDomainId(e.target.value)}
+                          >
+                            {domains.map((dom) => (
+                              <option key={dom.id} value={dom.id}>
+                                {dom.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="button-row">
+                          <button
+                            id="inspector-assign-full-hex-btn"
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            disabled={!assignDomainId}
+                            onClick={() =>
+                              onAssignDomainTargets(assignDomainId, [
+                                {
+                                  resolution: activeResolution,
+                                  coord: singleView.coord,
+                                  part: { kind: 'full' },
+                                },
+                              ])
+                            }
+                          >
+                            Assign Full Hex
+                          </button>
+                          <button
+                            id="inspector-clear-ownership-btn"
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={ownership.directPieces.length === 0}
+                            onClick={() =>
+                              onUnassignDomainTargets([
+                                {
+                                  resolution: activeResolution,
+                                  coord: singleView.coord,
+                                  part: { kind: 'full' },
+                                },
+                              ])
+                            }
+                          >
+                            Clear Owner
+                          </button>
+                        </div>
+
+                        <div className="half-hex-inspector-box">
+                          <span className="field-label">Split &amp; Assign Half-Hex</span>
+                          <div className="two-col-inputs">
+                            <select
+                              id="inspector-split-axis-select"
+                              className="select-input"
+                              aria-label="Half-hex split axis"
+                              value={splitAxis}
+                              onChange={(e) =>
+                                setSplitAxis(e.target.value as HexSplitAxis)
+                              }
+                            >
+                              {HEX_SPLIT_AXES.map((a) => (
+                                <option key={a.axis} value={a.axis}>
+                                  {a.label}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              id="inspector-split-side-select"
+                              className="select-input"
+                              aria-label="Half-hex side"
+                              value={splitSide}
+                              onChange={(e) =>
+                                setSplitSide(e.target.value as HexHalfSide)
+                              }
+                            >
+                              <option value="negative">{axisMeta.negativeLabel}</option>
+                              <option value="positive">{axisMeta.positiveLabel}</option>
+                            </select>
+                          </div>
+                          <button
+                            id="inspector-assign-half-hex-btn"
+                            type="button"
+                            className="btn btn-xs btn-full"
+                            disabled={!assignDomainId}
+                            onClick={() =>
+                              onAssignDomainTargets(
+                                assignDomainId,
+                                [
+                                  {
+                                    resolution: activeResolution,
+                                    coord: singleView.coord,
+                                    part: {
+                                      kind: 'half',
+                                      axis: splitAxis,
+                                      side: splitSide,
+                                    },
+                                  },
+                                ],
+                                { splitOwnFull: true },
+                              )
+                            }
+                          >
+                            Assign Half-Hex ({axisMeta.shortLabel}:{' '}
+                            {splitSide === 'negative'
+                              ? axisMeta.negativeLabel
+                              : axisMeta.positiveLabel}
+                            )
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-full"
+                        onClick={() => onOpenDomainsDrawer()}
+                      >
+                        Create a Domain to Assign Territory…
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
+
+              {!isSingle && selectedCoords.length > 1 && (
+                domains.length > 0 ? (
+                  <div className="ownership-controls">
+                    <div className="field-block">
+                      <label htmlFor="inspector-bulk-domain-select">Assign selected hexes</label>
+                      <select
+                        id="inspector-bulk-domain-select"
+                        className="select-input"
+                        value={assignDomainId}
+                        onChange={(e) => setAssignDomainId(e.target.value)}
+                      >
+                        {domains.map((dom) => (
+                          <option key={dom.id} value={dom.id}>
+                            {dom.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="button-row">
+                      <button
+                        id="inspector-bulk-assign-domain-btn"
+                        type="button"
+                        className="btn btn-xs btn-primary"
+                        disabled={!assignDomainId}
+                        onClick={() =>
+                          onAssignDomainTargets(
+                            assignDomainId,
+                            selectedCoords.map((coord) => ({
+                              resolution: activeResolution,
+                              coord,
+                              part: { kind: 'full' },
+                            })),
+                          )
+                        }
+                      >
+                        Assign {selectedCoords.length} Hexes
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() =>
+                          onUnassignDomainTargets(
+                            selectedCoords.map((coord) => ({
+                              resolution: activeResolution,
+                              coord,
+                              part: { kind: 'full' },
+                            })),
+                          )
+                        }
+                      >
+                        Clear Ownership
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-full"
+                    onClick={() => onOpenDomainsDrawer()}
+                  >
+                    Create a Domain to Assign Territory…
+                  </button>
+                )
+              )}
+            </section>
+
             {/* Settlements & Geographical Features on Single Selected Hex */}
             {isSingle && singleView && (
               <HexSettlementsAndFeaturesSection
@@ -613,6 +925,16 @@ export function HexInspectorPanel({
                 hexSettlements={singleHexSettlements}
                 hexFeatures={singleHexFeatures}
                 customFeatureTemplates={customFeatureTemplates}
+                domains={domains}
+                resolveSettlementDomainName={(stl) => {
+                  const hit = findDirectDomainAtPoint(
+                    { x: stl.x, y: stl.y },
+                    domainTerritories,
+                    hexGridConfig,
+                    calibration,
+                  );
+                  return hit ? domainById.get(hit.domainId)?.name ?? null : null;
+                }}
                 selectedEntity={selectedEntity}
                 onToggleSettlementPresence={onToggleSettlementPresence}
                 onAddSettlementOnHex={onAddSettlementOnHex}

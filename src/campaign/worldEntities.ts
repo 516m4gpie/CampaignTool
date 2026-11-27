@@ -15,6 +15,7 @@ import type {
   DetectedSettlementCandidate,
   VisualSettlementHint,
 } from '../geometry/settlementDetector';
+import type { DomainRecord, DomainTerritoryPiece } from '../politics/domains';
 
 // ---------------------------------------------------------------------------
 // ACKS II Market Classes & Settlement Types (RR p. 352; JJ p. 200, 213)
@@ -289,6 +290,8 @@ export interface SettlementRecord {
   isFortified: boolean;
   /** Origin of the record ('manual' or 'recognized' from map image). */
   source: 'manual' | 'recognized';
+  /** Optional explicit direct domain ID override (null/undefined = derived from map coordinates). */
+  domainIdOverride?: string | null;
   tags: string[];
   notes: string;
 }
@@ -575,9 +578,11 @@ export interface CampaignWorldState {
   settlements: SettlementRecord[];
   features: GeoFeatureRecord[];
   customFeatureTemplates: CustomFeatureTemplate[];
+  domains: DomainRecord[];
+  domainTerritories: DomainTerritoryPiece[];
 }
 
-export function createStableId(prefix: 'stl' | 'ftr' | 'tpl'): string {
+export function createStableId(prefix: 'stl' | 'ftr' | 'tpl' | 'dom'): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }

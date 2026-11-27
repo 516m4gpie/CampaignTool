@@ -31,6 +31,7 @@ import {
   type ScaleCalibration,
 } from '../geometry/hexGrid';
 import type { WorldEntityRef } from '../map/canvasRenderer';
+import type { DomainRecord } from '../politics/domains';
 import type { MapInteractionMode } from './MapViewport';
 
 // ---------------------------------------------------------------------------
@@ -40,6 +41,8 @@ import type { MapInteractionMode } from './MapViewport';
 interface SettlementCardProps {
   settlement: SettlementRecord;
   isHighlighted: boolean;
+  domains?: readonly DomainRecord[];
+  derivedDomainName?: string | null;
   onUpdate: (id: string, patch: Partial<SettlementRecord>) => void;
   onDelete: (id: string) => void;
   onFocus: (settlement: SettlementRecord) => void;
@@ -48,6 +51,8 @@ interface SettlementCardProps {
 function SettlementEditorCard({
   settlement,
   isHighlighted,
+  domains = [],
+  derivedDomainName = null,
   onUpdate,
   onDelete,
   onFocus,
@@ -208,6 +213,31 @@ function SettlementEditorCard({
           onChange={(e) => onUpdate(settlement.id, { isFortified: e.target.checked })}
         />
       </label>
+
+      {domains.length > 0 && (
+        <div className="field-block">
+          <label htmlFor={`stl-dom-${settlement.id}`}>Direct domain jurisdiction</label>
+          <select
+            id={`stl-dom-${settlement.id}`}
+            className="select-input settlement-domain-select"
+            value={settlement.domainIdOverride ?? 'auto'}
+            onChange={(e) =>
+              onUpdate(settlement.id, {
+                domainIdOverride: e.target.value === 'auto' ? null : e.target.value,
+              })
+            }
+          >
+            <option value="auto">
+              Auto from territory ({derivedDomainName ?? 'Unclaimed'})
+            </option>
+            {domains.map((dom) => (
+              <option key={dom.id} value={dom.id}>
+                Override: {dom.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       <div className="revenue-summary-box" aria-label="ACKS II urban revenue summary">
         <div className="revenue-summary-row">
@@ -506,6 +536,8 @@ export interface HexSettlementsAndFeaturesSectionProps {
   hexSettlements: readonly SettlementRecord[];
   hexFeatures: readonly GeoFeatureRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
+  domains?: readonly DomainRecord[];
+  resolveSettlementDomainName?: (settlement: SettlementRecord) => string | null;
   selectedEntity: WorldEntityRef | null;
   onToggleSettlementPresence: (coord: AxialCoord, present: boolean) => void;
   onAddSettlementOnHex: (coord: AxialCoord) => void;
@@ -528,6 +560,8 @@ export function HexSettlementsAndFeaturesSection({
   hexSettlements,
   hexFeatures,
   customFeatureTemplates,
+  domains = [],
+  resolveSettlementDomainName,
   selectedEntity,
   onToggleSettlementPresence,
   onAddSettlementOnHex,
@@ -601,6 +635,8 @@ export function HexSettlementsAndFeaturesSection({
                 isHighlighted={
                   selectedEntity?.kind === 'settlement' && selectedEntity.id === stl.id
                 }
+                domains={domains}
+                derivedDomainName={resolveSettlementDomainName?.(stl) ?? null}
                 onUpdate={onUpdateSettlement}
                 onDelete={onDeleteSettlement}
                 onFocus={(s) => onFocusEntity({ kind: 'settlement', id: s.id })}

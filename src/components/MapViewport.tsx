@@ -29,10 +29,18 @@ import {
   hitTestWorldEntity,
   renderMapViewport,
   type CalibrationMeasureOverlay,
+  type DomainBrushPreview,
   type DraggingEntityPreview,
   type HexOverlayMode,
   type WorldEntityRef,
 } from '../map/canvasRenderer';
+import {
+  resolvePartSelectorForPoint,
+  territoryPieceKey,
+  type DomainBrushShape,
+  type DomainRenderGeometry,
+  type TerritoryTarget,
+} from '../politics/domains';
 import type { LoadedMapImage } from '../map/imageLoader';
 import {
   ZOOM_BUTTON_FACTOR,
@@ -54,6 +62,8 @@ export type MapInteractionMode =
   | 'select'
   | 'paint-select'
   | 'paint-deselect'
+  | 'paint-domain'
+  | 'erase-domain'
   | 'pick-origin'
   | 'calibrate-scale'
   | 'place-settlement'
@@ -77,6 +87,11 @@ interface MapViewportProps {
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
+  domainGeometries: readonly DomainRenderGeometry[];
+  showDomainBorders: boolean;
+  activeDomainId: string | null;
+  activeDomainColor: string;
+  domainBrushShape: DomainBrushShape;
   showSettlements: boolean;
   showFeatures: boolean;
   selectedEntity: WorldEntityRef | null;
@@ -90,11 +105,13 @@ interface MapViewportProps {
   onEntityClick: (entity: WorldEntityRef) => void;
   onEntityMove: (entity: WorldEntityRef, nextImagePoint: Point) => void;
   onPaintHexes: (coords: AxialCoord[], action: 'add' | 'remove') => void;
+  onPaintDomainTargets: (targets: TerritoryTarget[], action: 'assign' | 'unassign') => void;
   onClearSelection: () => void;
   onMapClick: (imagePoint: Point) => void;
   onToggleGridShortcut: () => void;
   onModeShortcut: (mode: MapInteractionMode) => void;
   onToggleInspectorShortcut: () => void;
+  onToggleDomainsShortcut: () => void;
   onUndoShortcut: () => void;
   onRedoShortcut: () => void;
   onEscapeShortcut: () => void;
@@ -143,6 +160,40 @@ function sampleHexesAlongSegment(
   return coords;
 }
 
+function sampleDomainTargetsAlongSegment(
+  fromImage: Point,
+  toImage: Point,
+  imageSize: Size,
+  resolution: HexResolutionMiles,
+  brushShape: DomainBrushShape,
+  config: HexGridConfig,
+  calibration: ScaleCalibration,
+): TerritoryTarget[] {
+  const { radiusPx } = computeHexMetrics(config.hexMiles, calibration.pixelsPerMile);
+  const stepPx = Math.max(3, radiusPx * 0.25);
+  const dist = Math.hypot(toImage.x - fromImage.x, toImage.y - fromImage.y);
+  const steps = Math.max(1, Math.ceil(dist / stepPx));
+
+  const seen = new Set<string>();
+  const targets: TerritoryTarget[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const pt: Point = {
+      x: fromImage.x + (toImage.x - fromImage.x) * t,
+      y: fromImage.y + (toImage.y - fromImage.y) * t,
+    };
+    if (!isPointInsideImage(pt, imageSize)) continue;
+    const coord = imagePointToHex(pt, config, calibration);
+    const part = resolvePartSelectorForPoint(pt, coord, brushShape, config, calibration);
+    const key = territoryPieceKey(resolution, coord, part);
+    if (!seen.has(key)) {
+      seen.add(key);
+      targets.push({ resolution, coord, part });
+    }
+  }
+  return targets;
+}
+
 export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
   function MapViewport(
     {
@@ -155,6 +206,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       settlements,
       features,
       customFeatureTemplates,
+      domainGeometries,
+      showDomainBorders,
+      activeDomainId,
+      activeDomainColor,
+      domainBrushShape,
       showSettlements,
       showFeatures,
       selectedEntity,
@@ -168,11 +224,13 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       onEntityClick,
       onEntityMove,
       onPaintHexes,
+      onPaintDomainTargets,
       onClearSelection,
       onMapClick,
       onToggleGridShortcut,
       onModeShortcut,
       onToggleInspectorShortcut,
+      onToggleDomainsShortcut,
       onUndoShortcut,
       onRedoShortcut,
       onEscapeShortcut,
@@ -194,6 +252,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const settlementsRef = useRef<readonly SettlementRecord[]>(settlements);
     const featuresRef = useRef<readonly GeoFeatureRecord[]>(features);
     const customTemplatesRef = useRef<readonly CustomFeatureTemplate[]>(customFeatureTemplates);
+    const domainGeometriesRef = useRef<readonly DomainRenderGeometry[]>(domainGeometries);
+    const showDomainBordersRef = useRef<boolean>(showDomainBorders);
+    const activeDomainIdRef = useRef<string | null>(activeDomainId);
+    const activeDomainColorRef = useRef<string>(activeDomainColor);
+    const domainBrushShapeRef = useRef<DomainBrushShape>(domainBrushShape);
     const showSettlementsRef = useRef<boolean>(showSettlements);
     const showFeaturesRef = useRef<boolean>(showFeatures);
     const selectedEntityRef = useRef<WorldEntityRef | null>(selectedEntity);
@@ -216,6 +279,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       button: number;
       isBrushStroke: boolean;
       brushAction: 'add' | 'remove';
+      isDomainBrushStroke: boolean;
+      domainBrushAction: 'assign' | 'unassign';
       lastBrushImagePoint: Point | null;
       hitEntity: WorldEntityRef | null;
       entityOriginImagePoint: Point | null;
@@ -234,6 +299,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     settlementsRef.current = settlements;
     featuresRef.current = features;
     customTemplatesRef.current = customFeatureTemplates;
+    domainGeometriesRef.current = domainGeometries;
+    showDomainBordersRef.current = showDomainBorders;
+    activeDomainIdRef.current = activeDomainId;
+    activeDomainColorRef.current = activeDomainColor;
+    domainBrushShapeRef.current = domainBrushShape;
     showSettlementsRef.current = showSettlements;
     showFeaturesRef.current = showFeatures;
     selectedEntityRef.current = selectedEntity;
@@ -284,6 +354,24 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         };
       }
 
+      const isDomainBrushMode = mode === 'paint-domain' || mode === 'erase-domain';
+      let brushPreview: DomainBrushPreview | null = null;
+      if (isDomainBrushMode && hoveredHexRef.current && cursorImagePointRef.current) {
+        const part = resolvePartSelectorForPoint(
+          cursorImagePointRef.current,
+          hoveredHexRef.current,
+          domainBrushShapeRef.current,
+          getActiveGridConfig(),
+          calibrationRef.current,
+        );
+        brushPreview = {
+          coord: hoveredHexRef.current,
+          part,
+          color: activeDomainColorRef.current,
+          isErase: mode === 'erase-domain',
+        };
+      }
+
       const showHoverHex =
         (hexConfigRef.current.visible ||
           mode === 'paint-select' ||
@@ -291,7 +379,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           selectedHexKeysRef.current.size > 0 ||
           draggingEntityRef.current !== null) &&
         mode !== 'pick-origin' &&
-        mode !== 'calibrate-scale';
+        mode !== 'calibrate-scale' &&
+        !isDomainBrushMode;
 
       renderMapViewport({
         ctx,
@@ -315,6 +404,12 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           selectedHexKeys: selectedHexKeysRef.current,
           coarseHexesWithOverrides: coarseOverridesRef.current,
         },
+        domains: {
+          geometries: domainGeometriesRef.current,
+          showBorders: showDomainBordersRef.current,
+          activeDomainId: activeDomainIdRef.current,
+          brushPreview,
+        },
         worldEntities: {
           settlements: settlementsRef.current,
           features: featuresRef.current,
@@ -327,7 +422,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         },
         calibrationOverlay,
       });
-    }, [getImageSize]);
+    }, [getActiveGridConfig, getImageSize]);
 
     const scheduleRender = useCallback(() => {
       if (rafIdRef.current === null) {
@@ -445,6 +540,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       settlements,
       features,
       customFeatureTemplates,
+      domainGeometries,
+      showDomainBorders,
+      activeDomainId,
+      activeDomainColor,
+      domainBrushShape,
       showSettlements,
       showFeatures,
       selectedEntity,
@@ -519,9 +619,13 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
         onCursorChange(imagePoint, nextHex);
 
+        const isDomainBrushMode =
+          interactionModeRef.current === 'paint-domain' ||
+          interactionModeRef.current === 'erase-domain';
         if (
           hexChanged ||
           entityChanged ||
+          isDomainBrushMode ||
           (interactionModeRef.current === 'calibrate-scale' &&
             calibrationPointsRef.current.pointA &&
             !calibrationPointsRef.current.pointB)
@@ -684,6 +788,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             event.preventDefault();
             onToggleInspectorShortcut();
             break;
+          case 'd':
+          case 'D':
+            event.preventDefault();
+            onToggleDomainsShortcut();
+            break;
           case 'Escape':
             onEscapeShortcut();
             break;
@@ -735,6 +844,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       onEscapeShortcut,
       onModeShortcut,
       onRedoShortcut,
+      onToggleDomainsShortcut,
       onToggleGridShortcut,
       onToggleInspectorShortcut,
       onUndoShortcut,
@@ -788,9 +898,16 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         !isMiddlePan &&
         !spaceHeldRef.current &&
         activePointersRef.current.size === 1;
+      const isDomainBrushMode =
+        (mode === 'paint-domain' || mode === 'erase-domain') &&
+        !isMiddlePan &&
+        !spaceHeldRef.current &&
+        activePointersRef.current.size === 1;
 
       const brushAction: 'add' | 'remove' =
         mode === 'paint-deselect' || event.altKey ? 'remove' : 'add';
+      const domainBrushAction: 'assign' | 'unassign' =
+        mode === 'erase-domain' || event.altKey ? 'unassign' : 'assign';
 
       if (activePointersRef.current.size === 1) {
         const imagePt = screenToImage(local, viewportRef.current);
@@ -816,7 +933,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           button: event.button,
           isBrushStroke: isBrushMode,
           brushAction,
-          lastBrushImagePoint: isBrushMode ? imagePt : null,
+          isDomainBrushStroke: isDomainBrushMode,
+          domainBrushAction,
+          lastBrushImagePoint: isBrushMode || isDomainBrushMode ? imagePt : null,
           hitEntity,
           entityOriginImagePoint: entityOrigin,
         };
@@ -828,6 +947,20 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             calibrationRef.current,
           );
           onPaintHexes([coord], brushAction);
+        } else if (isDomainBrushMode && isPointInsideImage(imagePt, getImageSize())) {
+          const activeCfg = getActiveGridConfig();
+          const coord = imagePointToHex(imagePt, activeCfg, calibrationRef.current);
+          const part = resolvePartSelectorForPoint(
+            imagePt,
+            coord,
+            domainBrushShapeRef.current,
+            activeCfg,
+            calibrationRef.current,
+          );
+          onPaintDomainTargets(
+            [{ resolution: activeResolutionRef.current, coord, part }],
+            domainBrushAction,
+          );
         }
       } else {
         pointerDownOriginRef.current = null;
@@ -874,6 +1007,27 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             origin.moved = true;
             if (touched.length > 0) {
               onPaintHexes(touched, origin.brushAction);
+            }
+          } else if (
+            origin &&
+            origin.id === event.pointerId &&
+            origin.isDomainBrushStroke
+          ) {
+            const currentImagePt = screenToImage(local, viewportRef.current);
+            const fromImagePt = origin.lastBrushImagePoint ?? currentImagePt;
+            const touched = sampleDomainTargetsAlongSegment(
+              fromImagePt,
+              currentImagePt,
+              getImageSize(),
+              activeResolutionRef.current,
+              domainBrushShapeRef.current,
+              getActiveGridConfig(),
+              calibrationRef.current,
+            );
+            origin.lastBrushImagePoint = currentImagePt;
+            origin.moved = true;
+            if (touched.length > 0) {
+              onPaintDomainTargets(touched, origin.domainBrushAction);
             }
           } else if (
             origin &&
@@ -972,6 +1126,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         origin.id === event.pointerId &&
         !origin.moved &&
         !origin.isBrushStroke &&
+        !origin.isDomainBrushStroke &&
         (event.pointerType !== 'mouse' || event.button === 0);
 
       activePointersRef.current.delete(event.pointerId);

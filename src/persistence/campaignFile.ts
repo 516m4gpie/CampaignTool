@@ -24,9 +24,20 @@ import {
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
+import type { HexPartSelector } from '../geometry/polygonIntersection';
+import {
+  DOMAIN_COLOR_PALETTE,
+  assignTerritoryPieces,
+  isHexHalfSide,
+  isHexSplitAxis,
+  sanitizeDomainRecord,
+  type DomainRecord,
+  type DomainTerritoryPiece,
+} from '../politics/domains';
 
-export const CAMPAIGN_SCHEMA_VERSION = 3;
-export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v3';
+export const CAMPAIGN_SCHEMA_VERSION = 4;
+export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v4';
+export const LEGACY_V3_STORAGE_KEY = 'c1028.campaign.v3';
 export const LEGACY_V2_STORAGE_KEY = 'c1028.campaign.v2';
 export const LEGACY_V1_STORAGE_KEY = 'c1028.campaign.v1';
 export const LEGACY_STAGE2_STORAGE_KEY = 'c1028.stage2.gridConfig.v1';
@@ -37,7 +48,7 @@ export interface CampaignMapReference {
   height: number;
 }
 
-export interface CampaignDocumentV3 {
+export interface CampaignDocumentV4 {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   app: 'C1028';
   campaignName: string;
@@ -57,9 +68,13 @@ export interface CampaignDocumentV3 {
   features: GeoFeatureRecord[];
   /** User-defined reusable custom geographical feature templates. */
   customFeatureTemplates: CustomFeatureTemplate[];
+  /** Political domains (estates, baronies, counties, duchies, free cities, ecclesiastical realms, etc.). */
+  domains: DomainRecord[];
+  /** Direct territorial holdings (full hexes and half-hexes across 6-mi / 3-mi / 1-mi grids). */
+  domainTerritories: DomainTerritoryPiece[];
 }
 
-export type CampaignDocument = CampaignDocumentV3;
+export type CampaignDocument = CampaignDocumentV4;
 
 function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
   if (raw === 3 || raw === 1) return raw;
@@ -69,7 +84,7 @@ function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
 export function createInitialCampaignDocument(
   overrides?: Partial<
     Pick<
-      CampaignDocumentV3,
+      CampaignDocumentV4,
       | 'campaignName'
       | 'mapReference'
       | 'calibration'
@@ -80,9 +95,11 @@ export function createInitialCampaignDocument(
       | 'settlements'
       | 'features'
       | 'customFeatureTemplates'
+      | 'domains'
+      | 'domainTerritories'
     >
   >,
-): CampaignDocumentV3 {
+): CampaignDocumentV4 {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -103,6 +120,8 @@ export function createInitialCampaignDocument(
     settlements: overrides?.settlements ?? [],
     features: overrides?.features ?? [],
     customFeatureTemplates: overrides?.customFeatureTemplates ?? [],
+    domains: overrides?.domains ?? [],
+    domainTerritories: overrides?.domainTerritories ?? [],
   };
 }
 
@@ -228,7 +247,10 @@ function sanitizeHexMap(raw: unknown): Record<string, HexRecord> {
   return result;
 }
 
-function sanitizeSettlements(raw: unknown): SettlementRecord[] {
+function sanitizeSettlements(
+  raw: unknown,
+  validDomainIds?: ReadonlySet<string>,
+): SettlementRecord[] {
   if (!Array.isArray(raw)) return [];
   const seenIds = new Set<string>();
   const result: SettlementRecord[] = [];
@@ -275,6 +297,12 @@ function sanitizeSettlements(raw: unknown): SettlementRecord[] {
         : null,
       isFortified: typeof obj.isFortified === 'boolean' ? obj.isFortified : false,
       source: obj.source === 'recognized' ? 'recognized' : 'manual',
+      domainIdOverride:
+        typeof obj.domainIdOverride === 'string' &&
+        obj.domainIdOverride.trim().length > 0 &&
+        (!validDomainIds || validDomainIds.has(obj.domainIdOverride.trim()))
+          ? obj.domainIdOverride.trim()
+          : null,
       tags: Array.isArray(obj.tags)
         ? normalizeTags(obj.tags.filter((t): t is string => typeof t === 'string'))
         : [],
@@ -390,22 +418,139 @@ function sortAndPruneHexMap(hexes: Readonly<Record<string, HexRecord>>): Record<
   return sorted;
 }
 
+function sanitizeDomains(
+  raw: unknown,
+  validSettlementIds?: ReadonlySet<string>,
+): DomainRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const result: DomainRecord[] = [];
+
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (typeof item !== 'object' || item === null) continue;
+    const obj = item as Record<string, unknown>;
+    const rawId =
+      typeof obj.id === 'string' && obj.id.trim().length > 0
+        ? obj.id.trim()
+        : `dom-imported-${i + 1}`;
+    if (seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
+
+    const fallbackColor = DOMAIN_COLOR_PALETTE[result.length % DOMAIN_COLOR_PALETTE.length];
+    const sanitized = sanitizeDomainRecord(
+      {
+        id: rawId,
+        name: typeof obj.name === 'string' ? obj.name : undefined,
+        kind: obj.kind as DomainRecord['kind'],
+        customKindLabel:
+          typeof obj.customKindLabel === 'string' ? obj.customKindLabel : undefined,
+        classification: obj.classification as DomainRecord['classification'],
+        color: typeof obj.color === 'string' ? obj.color : undefined,
+        seatSettlementId:
+          typeof obj.seatSettlementId === 'string' &&
+          obj.seatSettlementId.trim().length > 0 &&
+          (!validSettlementIds || validSettlementIds.has(obj.seatSettlementId.trim()))
+            ? obj.seatSettlementId.trim()
+            : null,
+        tags: Array.isArray(obj.tags)
+          ? obj.tags.filter((t): t is string => typeof t === 'string')
+          : [],
+        notes: typeof obj.notes === 'string' ? obj.notes : '',
+      },
+      fallbackColor,
+    );
+    result.push(sanitized);
+  }
+  return result;
+}
+
+function sanitizeHexPartSelector(raw: unknown): HexPartSelector | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.kind === 'full') {
+    return { kind: 'full' };
+  }
+  if (obj.kind === 'half' && isHexSplitAxis(obj.axis) && isHexHalfSide(obj.side)) {
+    return { kind: 'half', axis: obj.axis, side: obj.side };
+  }
+  return null;
+}
+
+function sanitizeDomainTerritories(
+  raw: unknown,
+  validDomainIds: ReadonlySet<string>,
+): DomainTerritoryPiece[] {
+  if (!Array.isArray(raw)) return [];
+  let territories: DomainTerritoryPiece[] = [];
+
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) continue;
+    const obj = item as Record<string, unknown>;
+    const domainId = typeof obj.domainId === 'string' ? obj.domainId.trim() : '';
+    if (!domainId || !validDomainIds.has(domainId)) continue;
+    const resolution = sanitizeResolutionMiles(obj.resolution);
+    const q = obj.q;
+    const r = obj.r;
+    if (
+      typeof q !== 'number' ||
+      typeof r !== 'number' ||
+      !Number.isSafeInteger(q) ||
+      !Number.isSafeInteger(r)
+    ) {
+      continue;
+    }
+    const part = sanitizeHexPartSelector(obj.part);
+    if (!part) continue;
+
+    // Run through assignTerritoryPieces so imported data preserves strict same-resolution non-overlap
+    territories = assignTerritoryPieces(territories, domainId, [
+      {
+        resolution,
+        coord: { q: q === 0 ? 0 : q, r: r === 0 ? 0 : r },
+        part,
+      },
+    ]);
+  }
+
+  return territories;
+}
+
+function sortTerritories(territories: readonly DomainTerritoryPiece[]): DomainTerritoryPiece[] {
+  return territories.slice().sort((a, b) => {
+    if (a.resolution !== b.resolution) return b.resolution - a.resolution;
+    if (a.q !== b.q) return a.q - b.q;
+    if (a.r !== b.r) return a.r - b.r;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 /**
- * Serializes a v3 campaign document (multiscale hexes + settlements + geographical
- * features + custom feature templates) to deterministic, human-readable JSON.
+ * Serializes a v4 campaign document (multiscale hexes + settlements + geographical
+ * features + custom feature templates + domains + full/half-hex territories) to
+ * deterministic, human-readable JSON.
  */
-export function serializeCampaignDocument(doc: CampaignDocumentV3): string {
-  const sortedSettlements = sanitizeSettlements(doc.settlements).sort((a, b) =>
-    a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+export function serializeCampaignDocument(doc: CampaignDocumentV4): string {
+  const prelimSettlements = sanitizeSettlements(doc.settlements);
+  const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
+  const sortedDomains = sanitizeDomains(doc.domains, validSettlementIds).sort(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
-  const sortedFeatures = sanitizeFeatures(doc.features).sort((a, b) =>
-    a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  const validDomainIds = new Set(sortedDomains.map((d) => d.id));
+  const sortedSettlements = sanitizeSettlements(doc.settlements, validDomainIds).sort(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  );
+  const sortedFeatures = sanitizeFeatures(doc.features).sort(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
   const sortedTemplates = sanitizeCustomFeatureTemplates(doc.customFeatureTemplates).sort(
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
+  const sortedTerritories = sortTerritories(
+    sanitizeDomainTerritories(doc.domainTerritories, validDomainIds),
+  );
 
-  const normalized: CampaignDocumentV3 = {
+  const normalized: CampaignDocumentV4 = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -423,16 +568,18 @@ export function serializeCampaignDocument(doc: CampaignDocumentV3): string {
     settlements: sortedSettlements,
     features: sortedFeatures,
     customFeatureTemplates: sortedTemplates,
+    domains: sortedDomains,
+    domainTerritories: sortedTerritories,
   };
 
   return `${JSON.stringify(normalized, null, 2)}\n`;
 }
 
 /**
- * Parses and validates/migrates a saved JSON campaign file (v1, v2, or v3 -> v3).
+ * Parses and validates/migrates a saved JSON campaign file (v1, v2, v3, or v4 -> v4).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
  */
-export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV3 {
+export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV4 {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -465,8 +612,18 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
       : {};
 
   // Lossless migrations:
-  // v1 -> v3: preserves hexes6mi (defaults hasRiver/hasMaritimeAccess=false), empty 3m/1m/entities
-  // v2 -> v3: preserves all 6m/3m/1m hexes, initializes empty settlements/features/templates
+  // v1 -> v4: preserves hexes6mi (defaults hasRiver/hasMaritimeAccess=false), empty 3m/1m/entities/domains
+  // v2 -> v4: preserves all 6m/3m/1m hexes, initializes empty settlements/features/templates/domains
+  // v3 -> v4: preserves all hexes, settlements, features & templates; initializes empty domains/territories
+  const prelimSettlements = version >= 3 ? sanitizeSettlements(obj.settlements) : [];
+  const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
+  const domains = version >= 4 ? sanitizeDomains(obj.domains, validSettlementIds) : [];
+  const validDomainIds = new Set(domains.map((d) => d.id));
+  const settlements =
+    version >= 3 ? sanitizeSettlements(obj.settlements, validDomainIds) : [];
+  const domainTerritories =
+    version >= 4 ? sanitizeDomainTerritories(obj.domainTerritories, validDomainIds) : [];
+
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -494,20 +651,27 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     hexes6mi: sanitizeHexMap(obj.hexes6mi),
     hexes3mi: version >= 2 ? sanitizeHexMap(obj.hexes3mi) : {},
     hexes1mi: version >= 2 ? sanitizeHexMap(obj.hexes1mi) : {},
-    settlements: version >= 3 ? sanitizeSettlements(obj.settlements) : [],
+    settlements,
     features: version >= 3 ? sanitizeFeatures(obj.features) : [],
     customFeatureTemplates:
       version >= 3 ? sanitizeCustomFeatureTemplates(obj.customFeatureTemplates) : [],
+    domains,
+    domainTerritories,
   };
 }
 
 /**
  * Loads the persisted campaign from browser storage, automatically migrating
- * v2, v1, or Stage 2 grid/calibration settings if v3 storage is absent.
+ * v3, v2, v1, or Stage 2 grid/calibration settings if v4 storage is absent.
  */
-export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV3 {
+export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV4 {
   try {
-    const savedV3 = storage.getItem(CAMPAIGN_STORAGE_KEY);
+    const savedV4 = storage.getItem(CAMPAIGN_STORAGE_KEY);
+    if (savedV4) {
+      return parseAndMigrateCampaignDocument(savedV4);
+    }
+
+    const savedV3 = storage.getItem(LEGACY_V3_STORAGE_KEY);
     if (savedV3) {
       return parseAndMigrateCampaignDocument(savedV3);
     }
@@ -542,7 +706,7 @@ export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): Camp
 
 export function saveCampaignToStorage(
   storage: Pick<Storage, 'setItem'>,
-  doc: CampaignDocumentV3,
+  doc: CampaignDocumentV4,
 ): void {
   try {
     storage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(doc));

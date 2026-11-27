@@ -29,6 +29,14 @@ import {
   resolveOverlayRecordFast,
 } from '../geometry/multiscale';
 import {
+  getHexPartPolygon,
+  type HexPartSelector,
+} from '../geometry/polygonIntersection';
+import {
+  formatHexPartShortLabel,
+  type DomainRenderGeometry,
+} from '../politics/domains';
+import {
   computeVisibleImageRect,
   imageToScreen,
   type Point,
@@ -38,7 +46,7 @@ import {
 
 export type RenderableMapSource = HTMLImageElement | HTMLCanvasElement;
 
-export type HexOverlayMode = 'none' | 'terrain' | 'civilization';
+export type HexOverlayMode = 'none' | 'terrain' | 'civilization' | 'political';
 
 export type WorldEntityRef =
   | { kind: 'settlement'; id: string }
@@ -61,6 +69,20 @@ export interface WorldEntitiesRenderState {
   selectedEntity?: WorldEntityRef | null;
   hoveredEntity?: WorldEntityRef | null;
   draggingEntity?: DraggingEntityPreview | null;
+}
+
+export interface DomainBrushPreview {
+  coord: AxialCoord;
+  part: HexPartSelector;
+  color: string;
+  isErase: boolean;
+}
+
+export interface DomainsRenderState {
+  geometries: readonly DomainRenderGeometry[];
+  showBorders: boolean;
+  activeDomainId?: string | null;
+  brushPreview?: DomainBrushPreview | null;
 }
 
 export interface HexGridRenderState {
@@ -90,6 +112,7 @@ export interface MapRenderParams {
   imageSize: Size;
   viewport: ViewportState;
   hexGrid?: HexGridRenderState;
+  domains?: DomainsRenderState;
   worldEntities?: WorldEntitiesRenderState;
   calibrationOverlay?: CalibrationMeasureOverlay | null;
 }
@@ -156,7 +179,9 @@ function drawHexGridLayer(
 
   const activeConfig = gridConfigForResolution(baseConfig, activeResolution);
   const hasSelection = Boolean(selectedHexKeys && selectedHexKeys.size > 0);
-  const hasOverlay = overlayMode !== 'none' && layersHaveAnyData(hexLayers);
+  const hasOverlay =
+    (overlayMode === 'terrain' || overlayMode === 'civilization') &&
+    layersHaveAnyData(hexLayers);
   const shouldDrawGridLines = activeConfig.visible && activeConfig.opacity > 0;
   const hasOverridePips = Boolean(
     coarseHexesWithOverrides && coarseHexesWithOverrides.size > 0,
@@ -816,6 +841,197 @@ function drawWorldEntitiesLayer(
   ctx.restore();
 }
 
+function hexColorToRgba(hex: string, alpha: number): string {
+  const cleaned = hex.replace('#', '');
+  if (cleaned.length !== 6) {
+    return `rgba(201, 166, 107, ${alpha})`;
+  }
+  const r = Number.parseInt(cleaned.slice(0, 2), 16);
+  const g = Number.parseInt(cleaned.slice(2, 4), 16);
+  const b = Number.parseInt(cleaned.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+    return `rgba(201, 166, 107, ${alpha})`;
+  }
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function traceImagePolygon(
+  ctx: CanvasRenderingContext2D,
+  vertices: readonly Point[],
+  viewport: ViewportState,
+): void {
+  if (vertices.length < 3) return;
+  const p0 = imageToScreen(vertices[0], viewport);
+  ctx.moveTo(p0.x, p0.y);
+  for (let i = 1; i < vertices.length; i++) {
+    const pi = imageToScreen(vertices[i], viewport);
+    ctx.lineTo(pi.x, pi.y);
+  }
+  ctx.closePath();
+}
+
+function drawDomainsLayer(
+  ctx: CanvasRenderingContext2D,
+  viewport: ViewportState,
+  viewportSize: Size,
+  mapBounds: { x: number; y: number; w: number; h: number },
+  domainsState: DomainsRenderState,
+  hexGrid: HexGridRenderState | undefined,
+): void {
+  const { geometries, showBorders, activeDomainId, brushPreview } = domainsState;
+  const isPoliticalMode = hexGrid?.overlayMode === 'political';
+  const shouldDrawDomains =
+    geometries.length > 0 && (isPoliticalMode || showBorders || Boolean(brushPreview));
+
+  if (!shouldDrawDomains && !brushPreview) {
+    return;
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
+  ctx.clip();
+
+  if (shouldDrawDomains) {
+    // Pass 1: Political territory fills grouped by resolution (6-mi -> 3-mi -> 1-mi)
+    // so finer enclaves render cleanly over coarser domains without visual bleeding.
+    for (const res of [6, 3, 1] as const) {
+      for (const geom of geometries) {
+        const isActive = geom.domain.id === activeDomainId;
+        const fillAlpha = isPoliticalMode
+          ? isActive
+            ? 0.44
+            : 0.32
+          : isActive
+            ? 0.14
+            : 0.06;
+        if (fillAlpha <= 0) continue;
+
+        let hasAnyForRes = false;
+        ctx.beginPath();
+        for (const poly of geom.polygons) {
+          if (poly.piece.resolution !== res) continue;
+          hasAnyForRes = true;
+          traceImagePolygon(ctx, poly.vertices, viewport);
+        }
+        if (hasAnyForRes) {
+          ctx.fillStyle = hexColorToRgba(geom.domain.color, fillAlpha);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Pass 2: Contiguous outer borders (dark ink casing + crisp heraldic border stroke)
+    for (const geom of geometries) {
+      if (geom.outerEdges.length === 0) continue;
+      const isActive = geom.domain.id === activeDomainId;
+
+      ctx.beginPath();
+      for (const [a, b] of geom.outerEdges) {
+        const sa = imageToScreen(a, viewport);
+        const sb = imageToScreen(b, viewport);
+        ctx.moveTo(sa.x, sa.y);
+        ctx.lineTo(sb.x, sb.y);
+      }
+
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(12, 15, 20, 0.78)';
+      ctx.lineWidth = isActive ? 4.4 : 3.2;
+      ctx.stroke();
+
+      ctx.strokeStyle = geom.domain.color;
+      ctx.lineWidth = isActive ? 2.6 : 1.9;
+      ctx.stroke();
+    }
+
+    // Pass 3: Domain name labels at area-weighted centroids
+    if (isPoliticalMode || showBorders) {
+      for (const geom of geometries) {
+        if (!geom.labelPoint || geom.polygons.length === 0) continue;
+        const sp = imageToScreen(geom.labelPoint, viewport);
+        if (
+          sp.x < -120 ||
+          sp.x > viewportSize.width + 120 ||
+          sp.y < -40 ||
+          sp.y > viewportSize.height + 40
+        ) {
+          continue;
+        }
+        const isActive = geom.domain.id === activeDomainId;
+        const fontSize = Math.min(18, Math.max(11, Math.round(11.5 + viewport.scale * 5.5)));
+        ctx.font = `700 ${fontSize}px Georgia, 'Palatino Linotype', serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3.8;
+        ctx.strokeStyle = 'rgba(12, 15, 20, 0.90)';
+        ctx.fillStyle = isActive ? '#fff2cf' : '#f0e4cc';
+        ctx.strokeText(geom.domain.name.toUpperCase(), sp.x, sp.y);
+        ctx.fillText(geom.domain.name.toUpperCase(), sp.x, sp.y);
+      }
+    }
+  }
+
+  // Pass 4: Live full-hex or half-hex territory paint/erase cursor preview
+  if (brushPreview && hexGrid) {
+    const activeCfg = gridConfigForResolution(hexGrid.config, hexGrid.activeResolution);
+    const fullVerts = getHexVertices(brushPreview.coord, activeCfg, hexGrid.calibration);
+    const center = hexToImagePoint(brushPreview.coord, activeCfg, hexGrid.calibration);
+    const previewPoly = getHexPartPolygon(fullVerts, center, brushPreview.part);
+
+    if (previewPoly.length >= 3) {
+      ctx.beginPath();
+      traceImagePolygon(ctx, previewPoly, viewport);
+      ctx.fillStyle = brushPreview.isErase
+        ? 'rgba(218, 92, 82, 0.34)'
+        : hexColorToRgba(brushPreview.color, 0.42);
+      ctx.fill();
+
+      ctx.strokeStyle = brushPreview.isErase ? '#f29a91' : '#fff0c8';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash(brushPreview.isErase ? [5, 4] : []);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Draw full hex outline subtly when in half-hex mode so split geometry is crystal clear
+      if (brushPreview.part.kind === 'half') {
+        ctx.beginPath();
+        traceImagePolygon(ctx, fullVerts, viewport);
+        ctx.strokeStyle = 'rgba(244, 232, 206, 0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Draw short side badge at polygon centroid
+        let cx = 0;
+        let cy = 0;
+        for (const pt of previewPoly) {
+          cx += pt.x;
+          cy += pt.y;
+        }
+        const badgePt = imageToScreen(
+          { x: cx / previewPoly.length, y: cy / previewPoly.length },
+          viewport,
+        );
+        const tag = brushPreview.isErase
+          ? `−${formatHexPartShortLabel(brushPreview.part)}`
+          : formatHexPartShortLabel(brushPreview.part);
+        ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(14, 17, 22, 0.92)';
+        ctx.fillStyle = brushPreview.isErase ? '#ffd4cf' : '#fff6dc';
+        ctx.strokeText(tag, badgePt.x, badgePt.y);
+        ctx.fillText(tag, badgePt.x, badgePt.y);
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
 export function renderMapViewport({
   ctx,
   viewportSize,
@@ -824,6 +1040,7 @@ export function renderMapViewport({
   imageSize,
   viewport,
   hexGrid,
+  domains,
   worldEntities,
   calibrationOverlay,
 }: MapRenderParams): void {
@@ -887,6 +1104,17 @@ export function renderMapViewport({
       viewportSize,
       imageSize,
       mapBounds,
+      hexGrid,
+    );
+  }
+
+  if (domains) {
+    drawDomainsLayer(
+      ctx,
+      viewport,
+      viewportSize,
+      mapBounds,
+      domains,
       hexGrid,
     );
   }
