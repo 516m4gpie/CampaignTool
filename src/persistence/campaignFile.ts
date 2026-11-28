@@ -27,13 +27,14 @@ import {
 import type { HexPartSelector } from '../geometry/polygonIntersection';
 import {
   DOMAIN_COLOR_PALETTE,
-  assignTerritoryPieces,
   isDomainClassification,
   isHexHalfSide,
   isHexSplitAxis,
+  normalizeTerritoryPieces,
   sanitizeDomainRecord,
   type DomainRecord,
   type DomainTerritoryPiece,
+  type TerritoryAssignmentEntry,
 } from '../politics/domains';
 import { normalizeRaceComposition } from '../simulation/demographics';
 import {
@@ -862,7 +863,7 @@ function sanitizeDomainTerritories(
   validDomainIds: ReadonlySet<string>,
 ): DomainTerritoryPiece[] {
   if (!Array.isArray(raw)) return [];
-  let territories: DomainTerritoryPiece[] = [];
+  const entries: TerritoryAssignmentEntry[] = [];
 
   for (const item of raw) {
     if (typeof item !== 'object' || item === null) continue;
@@ -883,17 +884,17 @@ function sanitizeDomainTerritories(
     const part = sanitizeHexPartSelector(obj.part);
     if (!part) continue;
 
-    // Run through assignTerritoryPieces so imported data preserves strict same-resolution non-overlap
-    territories = assignTerritoryPieces(territories, domainId, [
-      {
-        resolution,
-        coord: { q: q === 0 ? 0 : q, r: r === 0 ? 0 : r },
-        part,
-      },
-    ]);
+    entries.push({
+      domainId,
+      resolution,
+      coord: { q: q === 0 ? 0 : q, r: r === 0 ? 0 : r },
+      part,
+    });
   }
 
-  return territories;
+  // Run through cell-indexed normalizeTerritoryPieces in O(N) time to guarantee
+  // strict same-resolution non-overlap and identical split/coalesce semantics.
+  return normalizeTerritoryPieces(entries);
 }
 
 function sortTerritories(territories: readonly DomainTerritoryPiece[]): DomainTerritoryPiece[] {
@@ -905,13 +906,21 @@ function sortTerritories(territories: readonly DomainTerritoryPiece[]): DomainTe
   });
 }
 
+export interface SerializedCampaignPayload {
+  /** Deterministic pretty-printed v6 JSON string ready to persist. */
+  json: string;
+  /** Canonical JSON with the volatile top-level `updatedAt` normalized away for no-op comparison. */
+  contentKey: string;
+  /** Effective `updatedAt` timestamp written into `json`. */
+  savedAt: string;
+}
+
 /**
- * Serializes a v6 campaign document (multiscale hexes + demographics + land value +
- * settlements w/ Customize overrides + geographical features + custom templates +
- * domains w/ fiscal settings + full/half-hex territories + demographic rules config)
- * to deterministic, human-readable JSON.
+ * Normalizes and serializes a v6 campaign document once, returning both the
+ * persisted JSON and a volatile-timestamp-free `contentKey` so autosave can
+ * detect no-op writes without serializing the campaign twice.
  */
-export function serializeCampaignDocument(doc: CampaignDocumentV6): string {
+export function prepareSerializedCampaign(doc: CampaignDocumentV6): SerializedCampaignPayload {
   const prelimSettlements = sanitizeSettlements(doc.settlements);
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
   const sortedDomains = sanitizeDomains(doc.domains, validSettlementIds).sort(
@@ -930,12 +939,13 @@ export function serializeCampaignDocument(doc: CampaignDocumentV6): string {
   const sortedTerritories = sortTerritories(
     sanitizeDomainTerritories(doc.domainTerritories, validDomainIds),
   );
+  const savedAt = doc.updatedAt || new Date().toISOString();
 
   const normalized: CampaignDocumentV6 = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
-    updatedAt: doc.updatedAt || new Date().toISOString(),
+    updatedAt: savedAt,
     mapReference: {
       fileName: doc.mapReference.fileName,
       width: Math.max(0, Math.round(doc.mapReference.width)),
@@ -958,7 +968,22 @@ export function serializeCampaignDocument(doc: CampaignDocumentV6): string {
     demographicRules: sanitizeDemographicRules(doc.demographicRules),
   };
 
-  return `${JSON.stringify(normalized, null, 2)}\n`;
+  const json = `${JSON.stringify(normalized, null, 2)}\n`;
+  // Top-level 2-space-indented "updatedAt" cannot appear inside any JSON string
+  // (newlines/quotes are escaped) or nested object (indented >= 4 spaces).
+  const updatedAtLine = `\n  "updatedAt": ${JSON.stringify(savedAt)},\n`;
+  const contentKey = json.replace(updatedAtLine, '\n  "updatedAt": "1970-01-01T00:00:00.000Z",\n');
+  return { json, contentKey, savedAt };
+}
+
+/**
+ * Serializes a v6 campaign document (multiscale hexes + demographics + land value +
+ * settlements w/ Customize overrides + geographical features + custom templates +
+ * domains w/ fiscal settings + full/half-hex territories + demographic rules config)
+ * to deterministic, human-readable JSON.
+ */
+export function serializeCampaignDocument(doc: CampaignDocumentV6): string {
+  return prepareSerializedCampaign(doc).json;
 }
 
 /**
@@ -1169,6 +1194,11 @@ export interface SaveCampaignOptions {
    * unconditionally (explicit GM choice).
    */
   expectedRevision?: string | null;
+  /**
+   * Optional payload obtained from `prepareSerializedCampaign(doc)` so callers
+   * that inspect `contentKey` before saving do not serialize the document twice.
+   */
+  prepared?: SerializedCampaignPayload;
 }
 
 function generateRevisionToken(updatedAt: string): string {
@@ -1196,11 +1226,11 @@ export function saveCampaignToStorage(
         return { ok: false, reason: 'conflict', storedRevision: stored };
       }
     }
-    const serialized = serializeCampaignDocument(doc);
-    const revision = generateRevisionToken(doc.updatedAt);
-    storage.setItem(CAMPAIGN_STORAGE_KEY, serialized);
+    const prepared = options.prepared ?? prepareSerializedCampaign(doc);
+    const revision = generateRevisionToken(prepared.savedAt);
+    storage.setItem(CAMPAIGN_STORAGE_KEY, prepared.json);
     storage.setItem(CAMPAIGN_STORAGE_META_KEY, revision);
-    return { ok: true, revision, savedAt: doc.updatedAt };
+    return { ok: true, revision, savedAt: prepared.savedAt };
   } catch (err) {
     return { ok: false, reason: 'error', error: describeError(err) };
   }

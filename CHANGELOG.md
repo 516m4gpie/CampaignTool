@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.5 — 2026-11-28 (Review increment F: autosave & territory normalization performance)
+
+Addresses finding #14 of the external code review (completing all 15 review findings). Save format unchanged (`schemaVersion: 6`).
+
+- **O(N) cell-indexed territory normalization (`src/politics/domains.ts`, `src/persistence/campaignFile.ts`):** Added `normalizeTerritoryPieces` and converted `assignTerritoryPieces` / `unassignTerritoryPieces` to index pieces by `(resolution, q, r)` in a `Map` (`O(N)` normalization and `O(N + M)` batch edits instead of `O(N²)` rescans). On 8,000 non-overlapping 1-mile pieces, median serialization dropped from ~368 ms to ~16 ms and parse from ~356 ms to ~15 ms with linear scaling.
+- **Single-pass autosave serialization (`src/persistence/campaignFile.ts`):** Added `prepareSerializedCampaign` returning both canonical JSON and the top-level-`updatedAt`-normalized `contentKey` in one pass, reused by `saveCampaignToStorage` via optional `prepared` payload so autosave no longer serializes the campaign twice.
+- **Coalesced autosaves with synchronous unload/hide flush (`src/persistence/useCampaignAutosave.ts`):** Extracted `createCampaignAutosaveController` with a `300 ms` trailing debounce (`AUTOSAVE_DEBOUNCE_MS`) and lazy startup content-key initialization so rapid typing, slider drags, and territory brush strokes coalesce into one background write without blocking edits. Pending saves flush synchronously on `pagehide`, `visibilitychange` (`hidden`), and `beforeunload` (still warning on `beforeunload` if a flush fails or a conflict/recovery pause is active); external `storage` conflicts cancel pending timers immediately.
+
 ## 0.10.4 — 2026-11-28 (Review increments D & E: multiscale calculations & settlement income alignment)
 
 Addresses findings #7, #8, #9, #10, and #11 of the external code review. Save format unchanged (`schemaVersion: 6`).

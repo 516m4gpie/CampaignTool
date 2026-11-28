@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CAMPAIGN_STORAGE_META_KEY,
+  prepareSerializedCampaign,
   saveCampaignToStorage,
-  serializeCampaignDocument,
   type CampaignDocumentV6,
   type CampaignStorageReadFailure,
 } from './campaignFile';
+
+/**
+ * Default coalescing window for automatic browser saves. Rapid edits (typing,
+ * slider drags, territory brush strokes) coalesce into a single save shortly
+ * after the user pauses, while `pagehide`, `visibilitychange`, and
+ * `beforeunload` flush any pending save synchronously.
+ */
+export const AUTOSAVE_DEBOUNCE_MS = 300;
 
 /**
  * Browser autosave status. Anything other than `ok` means edits made in this
@@ -16,6 +24,179 @@ export type AutosaveState =
   | { kind: 'failed'; error: string; lastSavedAt: string | null }
   | { kind: 'paused-recovery'; failures: CampaignStorageReadFailure[]; lastSavedAt: null }
   | { kind: 'paused-conflict'; lastSavedAt: string | null };
+
+export interface CampaignAutosaveControllerArgs {
+  storage: Pick<Storage, 'getItem' | 'setItem'>;
+  initialFailures: CampaignStorageReadFailure[];
+  initialRevision: string | null;
+  /**
+   * Campaign as loaded from the current storage key, or `null` if it came from
+   * a legacy key / fresh start (and therefore must be written once).
+   */
+  initialStoredDocument: CampaignDocumentV6 | null;
+  /** Coalescing delay in milliseconds (defaults to `AUTOSAVE_DEBOUNCE_MS`). */
+  debounceMs?: number;
+  onStateChange?: (state: AutosaveState) => void;
+  scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  cancelTimer?: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface CampaignAutosaveController {
+  getState: () => AutosaveState;
+  hasPending: () => boolean;
+  schedule: (buildDocument: () => CampaignDocumentV6) => void;
+  /** Synchronously flushes any queued debounced autosave; returns `true` when state is `ok`. */
+  flush: () => boolean;
+  retry: (buildDocument?: () => CampaignDocumentV6) => void;
+  overwriteStorage: (buildDocument?: () => CampaignDocumentV6) => void;
+  handleExternalStorageEvent: (event: {
+    key: string | null;
+    newValue: string | null;
+    storageArea?: unknown;
+  }) => void;
+  dispose: () => void;
+}
+
+/**
+ * Pure, timer-injectable state machine for coalesced, conflict-aware browser
+ * autosave. Keeps rapid edits off the main thread while guaranteeing prompt
+ * persistence after edits finish or before the tab closes/hides.
+ */
+export function createCampaignAutosaveController({
+  storage,
+  initialFailures,
+  initialRevision,
+  initialStoredDocument,
+  debounceMs = AUTOSAVE_DEBOUNCE_MS,
+  onStateChange,
+  scheduleTimer = (fn, ms) => globalThis.setTimeout(fn, ms),
+  cancelTimer = (id) => globalThis.clearTimeout(id),
+}: CampaignAutosaveControllerArgs): CampaignAutosaveController {
+  let revision: string | null = initialRevision;
+  let paused = initialFailures.length > 0;
+  let lastSavedAt: string | null = null;
+  let state: AutosaveState =
+    initialFailures.length > 0
+      ? { kind: 'paused-recovery', failures: initialFailures, lastSavedAt: null }
+      : { kind: 'ok', lastSavedAt: null };
+
+  // Lazily initialized on the first save so startup mount does zero serialization.
+  let storedContentKey: string | null | undefined = undefined;
+  let latestBuildDocument: (() => CampaignDocumentV6) | null = null;
+  let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const setState = (next: AutosaveState) => {
+    state = next;
+    onStateChange?.(next);
+  };
+
+  const clearPendingTimer = () => {
+    if (pendingTimer !== null) {
+      cancelTimer(pendingTimer);
+      pendingTimer = null;
+    }
+  };
+
+  const ensureStoredContentKey = () => {
+    if (storedContentKey === undefined) {
+      storedContentKey = initialStoredDocument
+        ? prepareSerializedCampaign(initialStoredDocument).contentKey
+        : null;
+    }
+  };
+
+  const runSave = (mode: 'auto' | 'retry' | 'force') => {
+    if (!latestBuildDocument) return;
+    ensureStoredContentKey();
+
+    const doc = latestBuildDocument();
+    const prepared = prepareSerializedCampaign(doc);
+    if (mode === 'auto' && prepared.contentKey === storedContentKey) {
+      return;
+    }
+
+    const result = saveCampaignToStorage(storage, doc, {
+      ...(mode === 'force' ? {} : { expectedRevision: revision }),
+      prepared,
+    });
+
+    if (result.ok) {
+      storedContentKey = prepared.contentKey;
+      revision = result.revision;
+      lastSavedAt = result.savedAt;
+      paused = false;
+      setState({ kind: 'ok', lastSavedAt: result.savedAt });
+    } else if (result.reason === 'conflict') {
+      paused = true;
+      setState({ kind: 'paused-conflict', lastSavedAt });
+    } else {
+      setState({ kind: 'failed', error: result.error, lastSavedAt });
+    }
+  };
+
+  const schedule = (buildDocument: () => CampaignDocumentV6) => {
+    latestBuildDocument = buildDocument;
+    if (paused) return;
+    clearPendingTimer();
+    if (debounceMs <= 0) {
+      runSave('auto');
+      return;
+    }
+    pendingTimer = scheduleTimer(() => {
+      pendingTimer = null;
+      if (paused) return;
+      runSave('auto');
+    }, debounceMs);
+  };
+
+  const flush = (): boolean => {
+    if (pendingTimer === null) {
+      return state.kind === 'ok';
+    }
+    clearPendingTimer();
+    if (!paused) {
+      runSave('auto');
+    }
+    return state.kind === 'ok';
+  };
+
+  const retry = (buildDocument?: () => CampaignDocumentV6) => {
+    if (buildDocument) latestBuildDocument = buildDocument;
+    clearPendingTimer();
+    runSave('retry');
+  };
+
+  const overwriteStorage = (buildDocument?: () => CampaignDocumentV6) => {
+    if (buildDocument) latestBuildDocument = buildDocument;
+    clearPendingTimer();
+    runSave('force');
+  };
+
+  const handleExternalStorageEvent = (event: {
+    key: string | null;
+    newValue: string | null;
+    storageArea?: unknown;
+  }) => {
+    if (event.storageArea !== undefined && event.storageArea !== storage) return;
+    if (event.key !== CAMPAIGN_STORAGE_META_KEY && event.key !== null) return;
+    if (event.key === CAMPAIGN_STORAGE_META_KEY && event.newValue === revision) return;
+    clearPendingTimer();
+    if (paused) return;
+    paused = true;
+    setState({ kind: 'paused-conflict', lastSavedAt });
+  };
+
+  return {
+    getState: () => state,
+    hasPending: () => pendingTimer !== null,
+    schedule,
+    flush,
+    retry,
+    overwriteStorage,
+    handleExternalStorageEvent,
+    dispose: clearPendingTimer,
+  };
+}
 
 interface UseCampaignAutosaveArgs {
   storage: Storage;
@@ -30,16 +211,14 @@ interface UseCampaignAutosaveArgs {
   enabled: boolean;
   /** Must change identity whenever saved campaign content changes. */
   buildDocument: () => CampaignDocumentV6;
-}
-
-/** Serialization ignoring the volatile `updatedAt`, used to skip no-op writes. */
-function contentKey(doc: CampaignDocumentV6): string {
-  // Fixed placeholder: the serializer replaces an empty updatedAt with "now".
-  return serializeCampaignDocument({ ...doc, updatedAt: '1970-01-01T00:00:00.000Z' });
+  /** Optional override for the coalescing window (defaults to `AUTOSAVE_DEBOUNCE_MS`). */
+  debounceMs?: number;
 }
 
 export interface CampaignAutosaveControls {
   state: AutosaveState;
+  /** Synchronously flushes any pending debounced autosave. */
+  flush: () => boolean;
   /** Retries a failed save with the normal stale-tab check. */
   retry: () => void;
   /** Explicit GM choice: write this tab's campaign even over newer/unreadable storage. */
@@ -47,10 +226,11 @@ export interface CampaignAutosaveControls {
 }
 
 /**
- * Autosaves on every change of `buildDocument`, but never silently:
+ * Coalesces autosaves on rapid changes of `buildDocument` while never failing silently:
  * - pauses when startup could not read existing storage (no blank overwrite);
  * - pauses when another tab has written a newer revision (no stale overwrite);
- * - reports quota/storage errors instead of swallowing them.
+ * - reports quota/storage errors instead of swallowing them;
+ * - flushes pending saves synchronously on tab hide/close/reload.
  */
 export function useCampaignAutosave({
   storage,
@@ -59,81 +239,90 @@ export function useCampaignAutosave({
   initialStoredDocument,
   enabled,
   buildDocument,
+  debounceMs = AUTOSAVE_DEBOUNCE_MS,
 }: UseCampaignAutosaveArgs): CampaignAutosaveControls {
-  const revisionRef = useRef<string | null>(initialRevision);
   const [state, setState] = useState<AutosaveState>(() =>
     initialFailures.length > 0
       ? { kind: 'paused-recovery', failures: initialFailures, lastSavedAt: null }
       : { kind: 'ok', lastSavedAt: null },
   );
-  const pausedRef = useRef(initialFailures.length > 0);
-  const lastSavedAtRef = useRef<string | null>(null);
-  // Content currently in storage as far as this tab knows. Writes of identical
-  // content are skipped so merely opening a tab never displaces another tab.
-  const storedContentRef = useRef<string | null | undefined>(undefined);
-  if (storedContentRef.current === undefined) {
-    storedContentRef.current = initialStoredDocument ? contentKey(initialStoredDocument) : null;
-  }
 
-  const save = useCallback(
-    (mode: 'auto' | 'retry' | 'force') => {
-      const doc = buildDocument();
-      const key = contentKey(doc);
-      if (mode === 'auto' && key === storedContentRef.current) return;
-      const result = saveCampaignToStorage(
-        storage,
-        doc,
-        mode === 'force' ? {} : { expectedRevision: revisionRef.current },
-      );
-      if (result.ok) {
-        storedContentRef.current = key;
-        revisionRef.current = result.revision;
-        lastSavedAtRef.current = result.savedAt;
-        pausedRef.current = false;
-        setState({ kind: 'ok', lastSavedAt: result.savedAt });
-      } else if (result.reason === 'conflict') {
-        pausedRef.current = true;
-        setState({ kind: 'paused-conflict', lastSavedAt: lastSavedAtRef.current });
-      } else {
-        setState({ kind: 'failed', error: result.error, lastSavedAt: lastSavedAtRef.current });
-      }
-    },
-    [storage, buildDocument],
-  );
+  const buildDocumentRef = useRef(buildDocument);
+  buildDocumentRef.current = buildDocument;
+
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
+  const controllerRef = useRef<CampaignAutosaveController | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = createCampaignAutosaveController({
+      storage,
+      initialFailures,
+      initialRevision,
+      initialStoredDocument,
+      debounceMs,
+      onStateChange: setState,
+    });
+  }
+  const controller = controllerRef.current;
 
   useEffect(() => {
-    if (!enabled || pausedRef.current) return;
-    save('auto');
-  }, [save, enabled]);
+    if (!enabled) return;
+    controller.schedule(() => buildDocumentRef.current());
+  }, [controller, buildDocument, enabled]);
+
+  useEffect(() => {
+    return () => {
+      controller.dispose();
+    };
+  }, [controller]);
 
   // Detect writes from other tabs immediately, before this tab next edits.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.storageArea !== storage) return;
-      if (event.key !== CAMPAIGN_STORAGE_META_KEY && event.key !== null) return;
-      if (event.key === CAMPAIGN_STORAGE_META_KEY && event.newValue === revisionRef.current) return;
-      if (pausedRef.current) return;
-      pausedRef.current = true;
-      setState({ kind: 'paused-conflict', lastSavedAt: lastSavedAtRef.current });
+      controller.handleExternalStorageEvent(event);
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [storage]);
+  }, [controller]);
 
-  // Warn before closing/reloading while this tab holds unsaved edits.
-  const hasUnsaved = state.kind !== 'ok';
+  // Flush pending coalesced edits on hide/close/reload and warn if edits remain unsaved.
   useEffect(() => {
-    if (!hasUnsaved) return;
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
+    const onPageHide = () => {
+      if (enabledRef.current) {
+        controller.flush();
+      }
     };
+    const onVisibilityChange = () => {
+      if (enabledRef.current && document.visibilityState === 'hidden') {
+        controller.flush();
+      }
+    };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (enabledRef.current && controller.hasPending()) {
+        controller.flush();
+      }
+      if (controller.getState().kind !== 'ok') {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [hasUnsaved]);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [controller]);
 
-  const retry = useCallback(() => save('retry'), [save]);
-  const overwriteStorage = useCallback(() => save('force'), [save]);
+  const flush = useCallback(() => controller.flush(), [controller]);
+  const retry = useCallback(() => controller.retry(() => buildDocumentRef.current()), [controller]);
+  const overwriteStorage = useCallback(
+    () => controller.overwriteStorage(() => buildDocumentRef.current()),
+    [controller],
+  );
 
-  return { state, retry, overwriteStorage };
+  return { state, flush, retry, overwriteStorage };
 }

@@ -373,14 +373,17 @@ export function isPointInTerritoryPiece(
 // Territory Assignment & Conflict Resolution (Zero Same-Resolution Overlap)
 // ---------------------------------------------------------------------------
 
-function sameHexCell(
-  piece: Pick<DomainTerritoryPiece, 'resolution' | 'q' | 'r'>,
-  resolution: HexResolutionMiles,
-  coord: AxialCoord,
-): boolean {
+function normalizeCoordZero(coord: AxialCoord): AxialCoord {
+  return {
+    q: coord.q === 0 ? 0 : coord.q,
+    r: coord.r === 0 ? 0 : coord.r,
+  };
+}
+
+function territoryCellKey(resolution: HexResolutionMiles, coord: AxialCoord): string {
   const q = coord.q === 0 ? 0 : coord.q;
   const r = coord.r === 0 ? 0 : coord.r;
-  return piece.resolution === resolution && piece.q === q && piece.r === r;
+  return `${resolution}:${q},${r}`;
 }
 
 function makeTerritoryPiece(
@@ -389,16 +392,134 @@ function makeTerritoryPiece(
   coord: AxialCoord,
   part: HexPartSelector,
 ): DomainTerritoryPiece {
-  const q = coord.q === 0 ? 0 : coord.q;
-  const r = coord.r === 0 ? 0 : coord.r;
+  const normalized = normalizeCoordZero(coord);
   return {
-    id: territoryPieceKey(resolution, { q, r }, part),
+    id: territoryPieceKey(resolution, normalized, part),
     domainId,
     resolution,
-    q,
-    r,
+    q: normalized.q,
+    r: normalized.r,
     part,
   };
+}
+
+function applyTerritoryTargetToCell(
+  onCell: readonly DomainTerritoryPiece[],
+  domainId: string,
+  resolution: HexResolutionMiles,
+  coord: AxialCoord,
+  part: HexPartSelector,
+  options?: { splitOwnFull?: boolean },
+): DomainTerritoryPiece[] {
+  if (part.kind === 'full') {
+    return [makeTerritoryPiece(domainId, resolution, coord, { kind: 'full' })];
+  }
+
+  // Half-hex target
+  const { axis, side } = part;
+  const oppSide = oppositeHalfSide(side);
+  const fullExisting = onCell.find((p) => p.part.kind === 'full');
+
+  if (fullExisting) {
+    if (fullExisting.domainId === domainId && !options?.splitOwnFull) {
+      // Already owns the entire hex — preserve full ownership during painting
+      return [fullExisting];
+    }
+    // Split existing full hex: previous owner keeps complementary half (or drops it if splitOwnFull)
+    const next: DomainTerritoryPiece[] = [];
+    if (fullExisting.domainId !== domainId) {
+      next.push(
+        makeTerritoryPiece(fullExisting.domainId, resolution, coord, {
+          kind: 'half',
+          axis,
+          side: oppSide,
+        }),
+      );
+    }
+    next.push(makeTerritoryPiece(domainId, resolution, coord, part));
+    return next;
+  }
+
+  const sameAxisHalves = onCell.filter(
+    (p) => p.part.kind === 'half' && p.part.axis === axis,
+  );
+
+  if (sameAxisHalves.length > 0 && sameAxisHalves.length === onCell.length) {
+    const otherHalf = sameAxisHalves.find(
+      (p) => p.part.kind === 'half' && p.part.side === oppSide,
+    );
+    if (otherHalf && otherHalf.domainId === domainId) {
+      // Coalesce both complementary halves owned by the same domain into one full hex
+      return [makeTerritoryPiece(domainId, resolution, coord, { kind: 'full' })];
+    }
+    const next: DomainTerritoryPiece[] = [];
+    if (otherHalf) {
+      next.push(otherHalf);
+    }
+    next.push(makeTerritoryPiece(domainId, resolution, coord, part));
+    return next;
+  }
+
+  // Either empty cell or conflicting split axis: set clean half-hex piece
+  return [makeTerritoryPiece(domainId, resolution, coord, part)];
+}
+
+function indexTerritoriesByCell(
+  pieces: readonly DomainTerritoryPiece[],
+): Map<string, DomainTerritoryPiece[]> {
+  const byCell = new Map<string, DomainTerritoryPiece[]>();
+  for (const piece of pieces) {
+    const key = territoryCellKey(piece.resolution, piece);
+    const bucket = byCell.get(key);
+    if (bucket) {
+      bucket.push(piece);
+    } else {
+      byCell.set(key, [piece]);
+    }
+  }
+  return byCell;
+}
+
+function flattenTerritoryIndex(
+  byCell: ReadonlyMap<string, DomainTerritoryPiece[]>,
+): DomainTerritoryPiece[] {
+  const result: DomainTerritoryPiece[] = [];
+  for (const bucket of byCell.values()) {
+    for (const piece of bucket) {
+      result.push(piece);
+    }
+  }
+  return result;
+}
+
+export interface TerritoryAssignmentEntry {
+  domainId: string;
+  resolution: HexResolutionMiles;
+  coord: AxialCoord;
+  part: HexPartSelector;
+}
+
+/**
+ * Normalizes a sequence of territory assignments in O(N) time by indexing pieces
+ * by `(resolution, q, r)` while preserving the exact same split, coalesce, and
+ * non-overlap invariants as sequential `assignTerritoryPieces` calls.
+ */
+export function normalizeTerritoryPieces(
+  entries: readonly TerritoryAssignmentEntry[],
+): DomainTerritoryPiece[] {
+  if (entries.length === 0) return [];
+
+  const byCell = new Map<string, DomainTerritoryPiece[]>();
+  for (const entry of entries) {
+    const coord = normalizeCoordZero(entry.coord);
+    const key = territoryCellKey(entry.resolution, coord);
+    const onCell = byCell.get(key) ?? [];
+    byCell.set(
+      key,
+      applyTerritoryTargetToCell(onCell, entry.domainId, entry.resolution, coord, entry.part),
+    );
+  }
+  return flattenTerritoryIndex(byCell);
 }
 
 /**
@@ -419,76 +540,19 @@ export function assignTerritoryPieces(
 ): DomainTerritoryPiece[] {
   if (targets.length === 0) return existing.slice();
 
-  let current = existing.slice();
+  const byCell = indexTerritoriesByCell(existing);
 
   for (const target of targets) {
-    const q = target.coord.q === 0 ? 0 : target.coord.q;
-    const r = target.coord.r === 0 ? 0 : target.coord.r;
-    const coord: AxialCoord = { q, r };
-    const onCell = current.filter((p) => sameHexCell(p, target.resolution, coord));
-    const others = current.filter((p) => !sameHexCell(p, target.resolution, coord));
-
-    if (target.part.kind === 'full') {
-      others.push(makeTerritoryPiece(domainId, target.resolution, coord, { kind: 'full' }));
-      current = others;
-      continue;
-    }
-
-    // Half-hex target
-    const { axis, side } = target.part;
-    const oppSide = oppositeHalfSide(side);
-    const fullExisting = onCell.find((p) => p.part.kind === 'full');
-
-    if (fullExisting) {
-      if (fullExisting.domainId === domainId && !options?.splitOwnFull) {
-        // Already owns the entire hex — preserve full ownership during painting
-        others.push(fullExisting);
-      } else {
-        // Split existing full hex: previous owner keeps complementary half (or drops it if splitOwnFull)
-        if (fullExisting.domainId !== domainId) {
-          others.push(
-            makeTerritoryPiece(fullExisting.domainId, target.resolution, coord, {
-              kind: 'half',
-              axis,
-              side: oppSide,
-            }),
-          );
-        }
-        others.push(makeTerritoryPiece(domainId, target.resolution, coord, target.part));
-      }
-      current = others;
-      continue;
-    }
-
-    const sameAxisHalves = onCell.filter(
-      (p) => p.part.kind === 'half' && p.part.axis === axis,
+    const coord = normalizeCoordZero(target.coord);
+    const key = territoryCellKey(target.resolution, coord);
+    const onCell = byCell.get(key) ?? [];
+    byCell.set(
+      key,
+      applyTerritoryTargetToCell(onCell, domainId, target.resolution, coord, target.part, options),
     );
-
-    if (sameAxisHalves.length > 0 && sameAxisHalves.length === onCell.length) {
-      const otherHalf = sameAxisHalves.find(
-        (p) => p.part.kind === 'half' && p.part.side === oppSide,
-      );
-      if (otherHalf && otherHalf.domainId === domainId) {
-        // Coalesce both complementary halves owned by the same domain into one full hex
-        others.push(
-          makeTerritoryPiece(domainId, target.resolution, coord, { kind: 'full' }),
-        );
-      } else {
-        if (otherHalf) {
-          others.push(otherHalf);
-        }
-        others.push(makeTerritoryPiece(domainId, target.resolution, coord, target.part));
-      }
-      current = others;
-      continue;
-    }
-
-    // Either empty cell or conflicting split axis: set clean half-hex piece
-    others.push(makeTerritoryPiece(domainId, target.resolution, coord, target.part));
-    current = others;
   }
 
-  return current;
+  return flattenTerritoryIndex(byCell);
 }
 
 /**
@@ -503,19 +567,16 @@ export function unassignTerritoryPieces(
 ): DomainTerritoryPiece[] {
   if (targets.length === 0) return existing.slice();
 
-  let current = existing.slice();
+  const byCell = indexTerritoriesByCell(existing);
 
   for (const target of targets) {
-    const q = target.coord.q === 0 ? 0 : target.coord.q;
-    const r = target.coord.r === 0 ? 0 : target.coord.r;
-    const coord: AxialCoord = { q, r };
-    const next: DomainTerritoryPiece[] = [];
+    const coord = normalizeCoordZero(target.coord);
+    const key = territoryCellKey(target.resolution, coord);
+    const onCell = byCell.get(key);
+    if (!onCell || onCell.length === 0) continue;
 
-    for (const piece of current) {
-      if (!sameHexCell(piece, target.resolution, coord)) {
-        next.push(piece);
-        continue;
-      }
+    const next: DomainTerritoryPiece[] = [];
+    for (const piece of onCell) {
       if (filterDomainId && piece.domainId !== filterDomainId) {
         next.push(piece);
         continue;
@@ -539,19 +600,20 @@ export function unassignTerritoryPieces(
       } else if (piece.part.axis === axis && piece.part.side === side) {
         // Remove exact matching half
         continue;
-      } else if (piece.part.axis !== axis) {
-        // Different split axis — keep untouched unless removing full hex
-        next.push(piece);
       } else {
-        // Opposite side on same axis — keep untouched
+        // Different split axis or opposite side on same axis — keep untouched
         next.push(piece);
       }
     }
 
-    current = next;
+    if (next.length > 0) {
+      byCell.set(key, next);
+    } else {
+      byCell.delete(key);
+    }
   }
 
-  return current;
+  return flattenTerritoryIndex(byCell);
 }
 
 /**
