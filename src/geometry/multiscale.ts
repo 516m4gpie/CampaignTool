@@ -384,17 +384,23 @@ export function computeCoarseHexesWithFineOverrides(
   const result = new Set<string>();
   const finerResolutions: HexResolutionMiles[] =
     coarseResolution === 6 ? [3, 1] : coarseResolution === 3 ? [1] : [];
-  const coarseCfg = gridConfigForResolution(baseConfig, coarseResolution);
 
   for (const fineRes of finerResolutions) {
     const fineLayer = getLayerForResolution(layers, fineRes);
-    const fineCfg = gridConfigForResolution(baseConfig, fineRes);
     for (const key of Object.keys(fineLayer)) {
       const fineCoord = parseHexKey(key);
       if (!fineCoord) continue;
-      // Map the fine hex's center + vertices to find any touched coarse hex
-      const center = hexToImagePoint(fineCoord, fineCfg, calibration);
-      result.add(hexKey(imagePointToHex(center, coarseCfg, calibration)));
+      // Include every coarse hex with positive geometric overlap (matches findFineOverridesInHex)
+      const overlaps = findIntersectingHexes(
+        fineCoord,
+        fineRes,
+        coarseResolution,
+        baseConfig,
+        calibration,
+      );
+      for (const ov of overlaps) {
+        result.add(ov.key);
+      }
     }
   }
   return result;

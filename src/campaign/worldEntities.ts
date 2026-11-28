@@ -571,14 +571,14 @@ export function computeSettlementUrbanRevenue(
     demographicRules.enableCulturalDiversityMoralePenalty && isMultiracialForMorale ? -1 : 0;
 
   const belowMinimum = urbanFamilies < 75;
-  if (belowMinimum) {
+  if (belowMinimum && !settlement.isFortified) {
     return {
       urbanFamilies,
       estimatedPersons,
       effectiveMarketClass,
       isMarketClassOverridden,
       strongholdOnlyWarning: true,
-      dissolvesBelowThreshold: !settlement.isFortified,
+      dissolvesBelowThreshold: true,
       isFreeCity,
       selfPaidLiturgies,
       serviceRatePerFamilyGp,
@@ -602,19 +602,19 @@ export function computeSettlementUrbanRevenue(
       grossMonthlyGp: 0,
       expensesMonthlyGp: 0,
       netMonthlyGp: 0,
-      formulaSummary: settlement.isFortified
-        ? '< 75 urban fam: Class VI market at stronghold only (0 gp standalone urban rev)'
-        : '< 75 urban fam: dissolves into rural peasantry (0 gp urban rev)',
+      formulaSummary: '< 75 urban fam: dissolves into rural peasantry (0 gp urban rev)',
       sourceRef: 'ACKS II RR p. 352',
     };
   }
 
-  const baseTradeRatePerFamilyGp =
-    MARKET_CLASS_BY_ID[effectiveMarketClass].tradeRevenuePerFamilyGp;
+  const baseTradeRatePerFamilyGp = belowMinimum
+    ? 0
+    : MARKET_CLASS_BY_ID[effectiveMarketClass].tradeRevenuePerFamilyGp;
   const configuredBonus = Number.isFinite(demographicRules.racialTradeBonusGp)
     ? Math.max(0, demographicRules.racialTradeBonusGp)
     : 0.5;
-  const racialTradeBonusPerFamilyGp = isRacialTradeBonusActive ? configuredBonus : 0;
+  const racialTradeBonusPerFamilyGp =
+    !belowMinimum && isRacialTradeBonusActive ? configuredBonus : 0;
   const tradeRatePerFamilyGp = baseTradeRatePerFamilyGp + racialTradeBonusPerFamilyGp;
 
   const monopolyMonthlyGp = urbanFamilies * monopolyRatePerFamilyGp;
@@ -643,7 +643,7 @@ export function computeSettlementUrbanRevenue(
     estimatedPersons,
     effectiveMarketClass,
     isMarketClassOverridden,
-    strongholdOnlyWarning: false,
+    strongholdOnlyWarning: belowMinimum,
     dissolvesBelowThreshold: false,
     isFreeCity,
     selfPaidLiturgies,

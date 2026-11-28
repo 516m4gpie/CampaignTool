@@ -36,22 +36,18 @@ import {
   findDirectDomainAtPoint,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
-  resolveHalfSideForPoint,
   sanitizeDomainFiscalSettings,
   type DomainRecord,
   type DomainTerritoryPiece,
 } from '../politics/domains';
-import type {
-  DemographicRulesConfig,
-  RuralDemographicProfile,
-  SerfdomCounts,
-} from './demographicTypes';
+import type { DemographicRulesConfig, SerfdomCounts } from './demographicTypes';
 import {
   buildDemographicAtoms,
   buildDisjointCarvingAtResolution,
   computeUncarvedAreaPx2,
   makePolyEntry,
   resolveChurchSplit,
+  sampleInheritedDemographicsForHex,
   type PolyEntry,
   type TerritoryPolyEntry,
 } from './demographics';
@@ -649,6 +645,30 @@ export function computeChurchSerfEquivalent(churchSerfdom: SerfdomCounts): {
 // 3. Multiscale Domain Fiscal Ledger Engine (ACKS II RR p. 341–352; JJ p. 406)
 // ---------------------------------------------------------------------------
 
+/**
+ * Converts a domain's configured fiscal settings into the rate input expected
+ * by `computeSettlementUrbanRevenue`, ensuring settlement cards and the domain
+ * fiscal ledger always evaluate urban income with identical rates.
+ */
+export function getSettlementFiscalRatesForDomain(
+  domain?: Pick<DomainRecord, 'fiscal'> | null,
+): {
+  taxRateGp: number;
+  liturgiesRateGp: number;
+  garrisonRateGp: number;
+  titheRateGp: number;
+  upkeepRateGp: number;
+} {
+  const fiscal = sanitizeDomainFiscalSettings(domain?.fiscal);
+  return {
+    taxRateGp: fiscal.defaultUrbanTaxRateGp,
+    liturgiesRateGp: fiscal.liturgyRateGp,
+    garrisonRateGp: fiscal.garrisonRateGp,
+    titheRateGp: fiscal.titheRateGp,
+    upkeepRateGp: fiscal.upkeepRateGp,
+  };
+}
+
 interface DomainLedgerAccumulator {
   domainId: string;
   fiscal: DomainFiscalSettings;
@@ -659,6 +679,8 @@ interface DomainLedgerAccumulator {
   freeholderEquivalent: number;
   minerFamilies: number;
   urbanFamilies: number;
+  /** Urban families in included settlements meeting the >= 75 family urban fiscal threshold (RR p. 352). */
+  fiscalUrbanFamilies: number;
   domainPaidLiturgyUrbanFamilies: number;
   ruralLandRevenueGp: number;
   urbanServiceRevenueGp: number;
@@ -718,6 +740,7 @@ export function computeDomainEconomies(params: {
       freeholderEquivalent: 0,
       minerFamilies: 0,
       urbanFamilies: 0,
+      fiscalUrbanFamilies: 0,
       domainPaidLiturgyUrbanFamilies: 0,
       ruralLandRevenueGp: 0,
       urbanServiceRevenueGp: 0,
@@ -848,9 +871,10 @@ export function computeDomainEconomies(params: {
     return breakdown;
   };
 
-  // Precompute finer LV-only override cells (hexes at 3-mi or 1-mi with explicit landValue != null
-  // but no explicit demographics) so coarser demographic atoms accurately use finer effectiveLV
-  // over those sub-regions without duplicating or losing any rural families.
+  // Precompute finer LV/terrain override cells (hexes at 3-mi or 1-mi with no explicit
+  // demographics whose landValue, terrain, river, or civilized status can alter effectiveLV)
+  // so coarser demographic atoms accurately use finer effectiveLV over those sub-regions
+  // without duplicating or losing any rural families.
   interface LvOverrideCell extends PolyEntry {
     resolution: HexResolutionMiles;
     cellKey: string;
@@ -860,7 +884,8 @@ export function computeDomainEconomies(params: {
     const layer = getLayerForResolution(hexLayers, res);
     const cfg = gridConfigForResolution(baseConfig, res);
     for (const [key, rec] of Object.entries(layer)) {
-      if (!rec || rec.landValue == null || rec.demographics != null) continue;
+      if (!rec || rec.demographics != null) continue;
+      if (rec.landValue == null && rec.terrain == null && !rec.hasRiver && !rec.civilized) continue;
       const coord = parseHexKey(key);
       if (!coord) continue;
       const polyEntry = makePolyEntry(getHexVertices(coord, cfg, calibration));
@@ -1037,57 +1062,47 @@ export function computeDomainEconomies(params: {
       ? Math.max(0, Math.floor(settlement.urbanFamilies))
       : 0;
 
-    const isCustomUrbanTaxRate =
-      settlement.customUrbanTaxRateGp !== null &&
-      settlement.customUrbanTaxRateGp !== undefined &&
-      Number.isFinite(settlement.customUrbanTaxRateGp);
-    const effectiveUrbanTaxRateGp = isCustomUrbanTaxRate
-      ? Math.max(0, settlement.customUrbanTaxRateGp as number)
-      : fiscal.defaultUrbanTaxRateGp;
-
     const selfPaidLiturgies = Boolean(settlement.selfPaidLiturgies);
     const isFreeCity = Boolean(settlement.isFreeCity);
 
-    const tradeBreakdown = computeSettlementUrbanRevenue(
+    // Share one authoritative urban settlement calculation with SettlementEditorCard:
+    // - Non-fortified < 75 hamlet: dissolves into rural peasantry (0 gp urban rev & expenses, RR p. 352)
+    // - Fortified < 75 stronghold hamlet: 0 gp trade rev, retains service/tax/monopoly/expenses (GM spreadsheet)
+    const urbanBreakdown = computeSettlementUrbanRevenue(
       settlement,
-      {
-        taxRateGp: effectiveUrbanTaxRateGp,
-        liturgiesRateGp: selfPaidLiturgies ? 0 : fiscal.liturgyRateGp,
-        garrisonRateGp: fiscal.garrisonRateGp,
-        titheRateGp: fiscal.titheRateGp,
-        upkeepRateGp: fiscal.upkeepRateGp,
-      },
+      getSettlementFiscalRatesForDomain({ fiscal }),
       demographicRules,
     );
 
-    const effectiveTradeRateGp = n < 75 ? 0 : tradeBreakdown.tradeRatePerFamilyGp;
-    const baseTradeRateGp = n < 75 ? 0 : tradeBreakdown.baseTradeRatePerFamilyGp;
-    const racialTradeBonusGp = n < 75 ? 0 : tradeBreakdown.racialTradeBonusPerFamilyGp;
-    const monopolyRatePerFamilyGp =
-      typeof settlement.monopolyRatePerFamilyGp === 'number' &&
-      Number.isFinite(settlement.monopolyRatePerFamilyGp)
-        ? Math.max(0, settlement.monopolyRatePerFamilyGp)
-        : 0;
+    const qualifiesUrbanFiscal = n >= 75 || Boolean(settlement.isFortified);
+    const effectiveUrbanTaxRateGp = urbanBreakdown.taxRatePerFamilyGp;
+    const isCustomUrbanTaxRate = urbanBreakdown.isCustomTaxRate;
+    const effectiveTradeRateGp = urbanBreakdown.tradeRatePerFamilyGp;
+    const baseTradeRateGp = urbanBreakdown.baseTradeRatePerFamilyGp;
+    const racialTradeBonusGp = urbanBreakdown.racialTradeBonusPerFamilyGp;
+    const monopolyRatePerFamilyGp = qualifiesUrbanFiscal
+      ? urbanBreakdown.monopolyRatePerFamilyGp
+      : 0;
 
-    const serviceRevenueGp = 4 * n;
-    const taxRevenueGp = effectiveUrbanTaxRateGp * n;
-    const tradeRevenueGp = effectiveTradeRateGp * n;
-    const monopolyRevenueGp = monopolyRatePerFamilyGp * n;
-    const grossRevenueGp = serviceRevenueGp + taxRevenueGp + tradeRevenueGp + monopolyRevenueGp;
+    const serviceRevenueGp = qualifiesUrbanFiscal ? urbanBreakdown.serviceRatePerFamilyGp * n : 0;
+    const taxRevenueGp = qualifiesUrbanFiscal ? effectiveUrbanTaxRateGp * n : 0;
+    const tradeRevenueGp = qualifiesUrbanFiscal ? effectiveTradeRateGp * n : 0;
+    const monopolyRevenueGp = urbanBreakdown.monopolyMonthlyGp;
+    const grossRevenueGp = urbanBreakdown.grossMonthlyGp;
 
-    const garrisonExpenseGp = fiscal.garrisonRateGp * n;
-    const liturgyExpenseGp = selfPaidLiturgies ? 0 : fiscal.liturgyRateGp * n;
-    const titheExpenseGp = fiscal.titheRateGp * n;
-    const upkeepExpenseGp = fiscal.upkeepRateGp * n;
-    const totalExpensesGp = garrisonExpenseGp + liturgyExpenseGp + titheExpenseGp + upkeepExpenseGp;
-    const netContributionGp = grossRevenueGp - totalExpensesGp;
+    const garrisonExpenseGp = qualifiesUrbanFiscal ? fiscal.garrisonRateGp * n : 0;
+    const liturgyExpenseGp = qualifiesUrbanFiscal ? urbanBreakdown.liturgiesRatePerFamilyGp * n : 0;
+    const titheExpenseGp = qualifiesUrbanFiscal ? fiscal.titheRateGp * n : 0;
+    const upkeepExpenseGp = qualifiesUrbanFiscal ? fiscal.upkeepRateGp * n : 0;
+    const totalExpensesGp = urbanBreakdown.expensesMonthlyGp;
+    const netContributionGp = urbanBreakdown.netMonthlyGp;
 
     const lineItem: SettlementFiscalLineItem = {
       settlementId: settlement.id,
       name: settlement.name,
       urbanFamilies: n,
       isFreeCity,
-      effectiveMarketClass: tradeBreakdown.effectiveMarketClass,
+      effectiveMarketClass: urbanBreakdown.effectiveMarketClass,
       effectiveUrbanTaxRateGp: normalizeZero(effectiveUrbanTaxRateGp),
       isCustomUrbanTaxRate,
       effectiveTradeRateGp: normalizeZero(effectiveTradeRateGp),
@@ -1114,8 +1129,11 @@ export function computeDomainEconomies(params: {
     } else {
       acc.includedSettlements.push(lineItem);
       acc.urbanFamilies += n;
-      if (!selfPaidLiturgies) {
-        acc.domainPaidLiturgyUrbanFamilies += n;
+      if (qualifiesUrbanFiscal) {
+        acc.fiscalUrbanFamilies += n;
+        if (!selfPaidLiturgies) {
+          acc.domainPaidLiturgyUrbanFamilies += n;
+        }
       }
       acc.urbanServiceRevenueGp += serviceRevenueGp;
       acc.urbanTaxRevenueGp += taxRevenueGp;
@@ -1138,6 +1156,7 @@ export function computeDomainEconomies(params: {
     const freeholderEquivalent =
       acc.freeholderEquivalent <= EPS ? 0 : normalizeZero(acc.freeholderEquivalent);
     const urbanFamilies = acc.urbanFamilies;
+    const fiscalUrbanFamilies = acc.fiscalUrbanFamilies;
     const domainPaidLiturgyUrbanFamilies = acc.domainPaidLiturgyUrbanFamilies;
     const minerFamilies = acc.minerFamilies <= EPS ? 0 : normalizeZero(acc.minerFamilies);
     const totalFamilies = normalizeZero(ruralFamilies + urbanFamilies + minerFamilies);
@@ -1168,8 +1187,9 @@ export function computeDomainEconomies(params: {
         tributeReceivedGp,
     );
 
-    // Secular Expenses
-    const garrisonExpenseGp = normalizeZero(totalFamilies * fiscal.garrisonRateGp);
+    // Secular Expenses (< 75 urban family hamlets incur 0 gp urban expenses per RR p. 352)
+    const garrisonBaseFamilies = ruralFamilies + fiscalUrbanFamilies + minerFamilies;
+    const garrisonExpenseGp = normalizeZero(garrisonBaseFamilies * fiscal.garrisonRateGp);
     const ruralLiturgyExpenseGp = normalizeZero(serfEquivalent * fiscal.liturgyRateGp);
     const urbanLiturgyExpenseGp = normalizeZero(
       domainPaidLiturgyUrbanFamilies * fiscal.liturgyRateGp,
@@ -1178,7 +1198,7 @@ export function computeDomainEconomies(params: {
     const liturgyExpenseGp = normalizeZero(
       ruralLiturgyExpenseGp + urbanLiturgyExpenseGp + minerLiturgyExpenseGp,
     );
-    const titheBaseFamilies = serfEquivalent + urbanFamilies + minerFamilies;
+    const titheBaseFamilies = serfEquivalent + fiscalUrbanFamilies + minerFamilies;
     const titheExpenseGp = normalizeZero(titheBaseFamilies * fiscal.titheRateGp);
     const familyUpkeepExpenseGp = normalizeZero(titheBaseFamilies * fiscal.upkeepRateGp);
     const strongholdMaintenanceGp =
@@ -1319,38 +1339,8 @@ export function evaluateHexOverlayEconomyFast(
   });
   const isWater = lv.diceFormula === '0 (Water)';
 
-  // Locate nearest demographic record (direct -> 3-mi -> 6-mi), matching evaluateHexOverlayDemographicsFast
-  let demoRecord: HexRecord | null = null;
-  let isDirectDemo = false;
-  let parentRes: HexResolutionMiles = resolution;
-  let parentCoord: AxialCoord = cleanCoord;
-
   const direct = getLayerForResolution(hexLayers, resolution)[key];
-  if (direct?.demographics) {
-    demoRecord = direct;
-    isDirectDemo = true;
-  } else if (resolution < 6) {
-    if (resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0) {
-      const cfg3 = gridConfigForResolution(baseConfig, 3);
-      const p3 = imagePointToHex(center, cfg3, calibration);
-      const rec3 = hexLayers.hexes3mi[hexKey(p3)];
-      if (rec3?.demographics) {
-        demoRecord = rec3;
-        parentRes = 3;
-        parentCoord = p3;
-      }
-    }
-    if (!demoRecord && Object.keys(hexLayers.hexes6mi).length > 0) {
-      const cfg6 = gridConfigForResolution(baseConfig, 6);
-      const p6 = imagePointToHex(center, cfg6, calibration);
-      const rec6 = hexLayers.hexes6mi[hexKey(p6)];
-      if (rec6?.demographics) {
-        demoRecord = rec6;
-        parentRes = 6;
-        parentCoord = p6;
-      }
-    }
-  }
+  const hasDirectDemo = Boolean(direct?.demographics);
 
   // Resolve owning domain rural tax rate(s)
   const domainById = new Map<string, DomainRecord>();
@@ -1450,10 +1440,10 @@ export function evaluateHexOverlayEconomyFast(
 
   const roundingMode = demographicRules.churchRoundingMode;
 
-  if (demoRecord?.demographics) {
-    const demo = demoRecord.demographics;
+  if (hasDirectDemo && direct?.demographics) {
+    const demo = direct.demographics;
 
-    if (isDirectDemo && demo.halfOverrides) {
+    if (demo.halfOverrides) {
       const { axis, negative, positive } = demo.halfOverrides;
       const negSplit = resolveChurchSplit(negative, roundingMode);
       const posSplit = resolveChurchSplit(positive, roundingMode);
@@ -1497,43 +1487,100 @@ export function evaluateHexOverlayEconomyFast(
       };
     }
 
-    if (isDirectDemo) {
-      const split = resolveChurchSplit(demo.whole, roundingMode);
-      const equiv = computeSerfFreeholderEquivalence(split.secularSerfdom, split.churchFamilies);
-      if (!isWater && !lv.isOverridden && lv.effectiveLV <= EPS && equiv.ruralFamilies <= EPS) {
-        return null;
-      }
-      return {
-        whole: makeSample(equiv.ruralFamilies, equiv.serfEquivalent, resolveWholeTaxRate()),
-      };
-    }
-
-    // Inherited demographics at 3-mi or 1-mi
-    const areaScale = (resolution / parentRes) ** 2;
-    let sourceProfile: RuralDemographicProfile = demo.whole;
-    let profileScale = areaScale;
-
-    if (demo.halfOverrides) {
-      const parentCfg = gridConfigForResolution(baseConfig, parentRes);
-      const parentCenter = hexToImagePoint(parentCoord, parentCfg, calibration);
-      const side = resolveHalfSideForPoint(center, parentCenter, demo.halfOverrides.axis);
-      sourceProfile =
-        side === 'negative' ? demo.halfOverrides.negative : demo.halfOverrides.positive;
-      profileScale = areaScale * 2;
-    }
-
-    const split = resolveChurchSplit(sourceProfile, roundingMode);
+    const split = resolveChurchSplit(demo.whole, roundingMode);
     const equiv = computeSerfFreeholderEquivalence(split.secularSerfdom, split.churchFamilies);
-    const scaledRural = equiv.ruralFamilies * profileScale;
-    const scaledSerfEq = equiv.serfEquivalent * profileScale;
-
-    if (!isWater && !lv.isOverridden && lv.effectiveLV <= EPS && scaledRural <= EPS) {
+    if (!isWater && !lv.isOverridden && lv.effectiveLV <= EPS && equiv.ruralFamilies <= EPS) {
       return null;
     }
-
     return {
-      whole: makeSample(scaledRural, scaledSerfEq, resolveWholeTaxRate()),
+      whole: makeSample(equiv.ruralFamilies, equiv.serfEquivalent, resolveWholeTaxRate()),
     };
+  }
+
+  // Inherited demographics at 3-mi or 1-mi: exact O(1) polygon intersection against overlapping coarser hexes
+  if (resolution < 6) {
+    const inherited = sampleInheritedDemographicsForHex(
+      cleanCoord,
+      resolution,
+      hexLayers,
+      baseConfig,
+      calibration,
+      roundingMode,
+    );
+    if (inherited) {
+      const equiv = computeSerfFreeholderEquivalence(
+        inherited.secularSerfdom,
+        inherited.churchFamilies,
+      );
+      const hasDirectLvEdit = Boolean(
+        direct &&
+          (direct.landValue != null ||
+            direct.terrain != null ||
+            direct.hasRiver ||
+            direct.civilized),
+      );
+      const taxRate = resolveWholeTaxRate();
+
+      if (hasDirectLvEdit) {
+        if (!isWater && !lv.isOverridden && lv.effectiveLV <= EPS && equiv.ruralFamilies <= EPS) {
+          return null;
+        }
+        return {
+          whole: makeSample(equiv.ruralFamilies, equiv.serfEquivalent, taxRate),
+        };
+      }
+
+      // Weight effective LV across contributing coarser cells (handles straddling cells
+      // whose center rounds into an empty neighbor)
+      let weightedLvSum = 0;
+      let weightedLvDenom = 0;
+      let totalLandRev = 0;
+      let totalRural = 0;
+      let totalSerfEq = 0;
+      for (const c of inherited.contributions) {
+        const cCoord = parseHexKey(c.cellKey);
+        if (!cCoord) continue;
+        const cLv = evaluateHexLandValue({
+          coord: cCoord,
+          resolution: c.resolution,
+          hexLayers,
+          features,
+          baseConfig,
+          calibration,
+        });
+        const cEquiv = computeSerfFreeholderEquivalence(c.secularSerfdom, c.churchFamilies);
+        const weight = cEquiv.serfEquivalent > EPS ? cEquiv.serfEquivalent : c.areaPx2;
+        weightedLvSum += cLv.effectiveLV * weight;
+        weightedLvDenom += weight;
+        totalLandRev += cEquiv.serfEquivalent * cLv.effectiveLV;
+        totalRural += cEquiv.ruralFamilies;
+        totalSerfEq += cEquiv.serfEquivalent;
+      }
+
+      const effectiveLV =
+        weightedLvDenom > EPS ? normalizeZero(weightedLvSum / weightedLvDenom) : lv.effectiveLV;
+      const cleanRural = totalRural <= EPS ? 0 : normalizeZero(totalRural);
+      const cleanSerfEq = totalSerfEq <= EPS ? 0 : normalizeZero(totalSerfEq);
+      const ruralRevenueGp = normalizeZero(
+        totalLandRev + cleanSerfEq * 4 + cleanRural * taxRate,
+      );
+
+      if (!isWater && !lv.isOverridden && effectiveLV <= EPS && cleanRural <= EPS) {
+        return null;
+      }
+
+      return {
+        whole: {
+          effectiveLV,
+          isRolled: lv.isRolled,
+          isOverridden: lv.isOverridden,
+          isWater,
+          ruralFamilies: cleanRural,
+          serfEquivalent: cleanSerfEq,
+          ruralRevenueGp,
+        },
+      };
+    }
   }
 
   // No demographics on this hex: return null if completely unedited with effectiveLV === 0

@@ -456,7 +456,10 @@ describe('Stage 5 spatial containment, dragging to another hex, and map settleme
     });
     expect(fortifiedHamlet.strongholdOnlyWarning).toBe(true);
     expect(fortifiedHamlet.dissolvesBelowThreshold).toBe(false);
-    expect(fortifiedHamlet.netMonthlyGp).toBe(0);
+    expect(fortifiedHamlet.tradeRatePerFamilyGp).toBe(0);
+    expect(fortifiedHamlet.grossMonthlyGp).toBe(240);
+    expect(fortifiedHamlet.expensesMonthlyGp).toBe(200);
+    expect(fortifiedHamlet.netMonthlyGp).toBe(40);
 
     const nanRev = computeSettlementUrbanRevenue({
       settlementType: 'village',

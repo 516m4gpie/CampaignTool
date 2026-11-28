@@ -30,7 +30,7 @@ Primary demographic unit: **urban families** (households). Baseline ACKS II conv
 
 ### Urban Revenue & Expense Baseline Formula (`RR` p. 352)
 
-For an urban settlement of $N_{\text{urban}} \ge 75$ families (standalone settlements with $N_{\text{urban}} < 75$ generate `0 gp` urban revenue per `RR` p. 352):
+For an urban settlement of $N_{\text{urban}} \ge 75$ families (standalone non-fortified settlements with $N_{\text{urban}} < 75$ dissolve into rural peasantry and generate `0 gp` urban revenue and expenses per `RR` p. 352; fortified stronghold hamlets with $N_{\text{urban}} < 75$ generate `0 gp` trade revenue while retaining urban service, tax, and expenses per the C1028 GM reference spreadsheet — both settlement cards and the domain ledger share this single calculation using the owning domain's configured rates):
 
 - **Gross Urban Revenue (gp/mo):**
   $$\text{Gross} = N_{\text{urban}} \times \left(4_{\text{service}} + R_{\text{tax}} + R_{\text{trade}}(\text{MarketClass})\right)$$

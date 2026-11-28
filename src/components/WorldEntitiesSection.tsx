@@ -37,6 +37,7 @@ import {
   isDefaultHumanRaceComposition,
   type DemographicRulesConfig,
 } from '../simulation/demographicTypes';
+import { getSettlementFiscalRatesForDomain } from '../simulation/economy';
 import { RaceMixEditor } from './DemographicControls';
 import type { MapInteractionMode } from './MapViewport';
 
@@ -197,6 +198,7 @@ interface SettlementCardProps {
   settlement: SettlementRecord;
   isHighlighted: boolean;
   domains?: readonly DomainRecord[];
+  owningDomain?: DomainRecord | null;
   derivedDomainName?: string | null;
   demographicRules?: DemographicRulesConfig;
   onUpdate: (id: string, patch: Partial<SettlementRecord>) => void;
@@ -208,6 +210,7 @@ function SettlementEditorCard({
   settlement,
   isHighlighted,
   domains = [],
+  owningDomain = null,
   derivedDomainName = null,
   demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
   onUpdate,
@@ -217,7 +220,15 @@ function SettlementEditorCard({
   const [tagDraft, setTagDraft] = useState('');
   const typeMeta = SETTLEMENT_TYPE_BY_ID[settlement.settlementType];
   const suggestedType = classifySettlementByFamilies(settlement.urbanFamilies);
-  const revenue = computeSettlementUrbanRevenue(settlement, undefined, demographicRules);
+  const effectiveOwningDomain =
+    (settlement.domainIdOverride
+      ? domains.find((d) => d.id === settlement.domainIdOverride) ?? null
+      : null) ?? owningDomain;
+  const revenue = computeSettlementUrbanRevenue(
+    settlement,
+    getSettlementFiscalRatesForDomain(effectiveOwningDomain),
+    demographicRules,
+  );
 
   const handleAddTags = () => {
     const parsed = parseTagInput(tagDraft);
@@ -510,7 +521,9 @@ function SettlementEditorCard({
           </div>
         )}
         <div className="revenue-formula">
-          {revenue.formulaSummary} · {revenue.sourceRef}
+          {revenue.formulaSummary} ·{' '}
+          {effectiveOwningDomain ? `${effectiveOwningDomain.name} rates` : 'baseline rates'} ·{' '}
+          {revenue.sourceRef}
         </div>
       </div>
 
@@ -789,6 +802,7 @@ export interface HexSettlementsAndFeaturesSectionProps {
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   domains?: readonly DomainRecord[];
   demographicRules?: DemographicRulesConfig;
+  resolveSettlementDomain?: (settlement: SettlementRecord) => DomainRecord | null;
   resolveSettlementDomainName?: (settlement: SettlementRecord) => string | null;
   selectedEntity: WorldEntityRef | null;
   onToggleSettlementPresence: (coord: AxialCoord, present: boolean) => void;
@@ -814,6 +828,7 @@ export function HexSettlementsAndFeaturesSection({
   customFeatureTemplates,
   domains = [],
   demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
+  resolveSettlementDomain,
   resolveSettlementDomainName,
   selectedEntity,
   onToggleSettlementPresence,
@@ -890,6 +905,7 @@ export function HexSettlementsAndFeaturesSection({
                 }
                 domains={domains}
                 demographicRules={demographicRules}
+                owningDomain={resolveSettlementDomain?.(stl) ?? null}
                 derivedDomainName={resolveSettlementDomainName?.(stl) ?? null}
                 onUpdate={onUpdateSettlement}
                 onDelete={onDeleteSettlement}

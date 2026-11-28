@@ -417,6 +417,14 @@ export function HexInspectorPanel({
                     {Math.round(regionalDemographics.ruralFamilies).toLocaleString()}
                   </dd>
                 </div>
+                {regionalDemographics.minerFamilies > 0 && (
+                  <div className="summary-dl-row">
+                    <dt>Miner Families</dt>
+                    <dd id="regional-miner-fam">
+                      {Math.round(regionalDemographics.minerFamilies).toLocaleString()}
+                    </dd>
+                  </div>
+                )}
                 <div className="summary-dl-row">
                   <dt>Urban Families</dt>
                   <dd id="regional-urban-fam">
@@ -1040,6 +1048,15 @@ export function HexInspectorPanel({
                 customFeatureTemplates={customFeatureTemplates}
                 domains={domains}
                 demographicRules={demographicRules}
+                resolveSettlementDomain={(stl) => {
+                  const hit = findDirectDomainAtPoint(
+                    { x: stl.x, y: stl.y },
+                    domainTerritories,
+                    hexGridConfig,
+                    calibration,
+                  );
+                  return hit ? domainById.get(hit.domainId) ?? null : null;
+                }}
                 resolveSettlementDomainName={(stl) => {
                   const hit = findDirectDomainAtPoint(
                     { x: stl.x, y: stl.y },

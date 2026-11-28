@@ -614,6 +614,14 @@ export function DomainsPanel({
                       {Math.round(activeDemo.ruralFamilies * 10) / 10}
                     </dd>
                   </div>
+                  {activeDemo.minerFamilies > 0 && (
+                    <div className="summary-dl-row">
+                      <dt>Miner Families</dt>
+                      <dd id="domain-demo-miners">
+                        {(Math.round(activeDemo.minerFamilies * 10) / 10).toLocaleString()}
+                      </dd>
+                    </div>
+                  )}
                   <div className="summary-dl-row">
                     <dt>Urban Families</dt>
                     <dd id="domain-demo-urban">

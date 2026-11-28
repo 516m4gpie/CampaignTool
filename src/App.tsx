@@ -333,9 +333,17 @@ export function App() {
     ],
   );
 
-  const sampleOverlayDemographics = useCallback(
-    (coord: AxialCoord) =>
-      evaluateHexOverlayDemographicsFast(
+  const sampleOverlayDemographics = useMemo(() => {
+    const cache = new Map<
+      string,
+      ReturnType<typeof evaluateHexOverlayDemographicsFast>
+    >();
+    return (coord: AxialCoord) => {
+      const k = hexKey(coord);
+      if (cache.has(k)) {
+        return cache.get(k) ?? null;
+      }
+      const res = evaluateHexOverlayDemographicsFast(
         coord,
         activeResolution,
         hexLayers,
@@ -344,21 +352,28 @@ export function App() {
         hexGridConfig,
         calibration,
         demographicRules,
-      ),
-    [
-      activeResolution,
-      hexLayers,
-      domains,
-      domainTerritories,
-      hexGridConfig,
-      calibration,
-      demographicRules,
-    ],
-  );
+      );
+      cache.set(k, res);
+      return res;
+    };
+  }, [
+    activeResolution,
+    hexLayers,
+    domains,
+    domainTerritories,
+    hexGridConfig,
+    calibration,
+    demographicRules,
+  ]);
 
-  const sampleOverlayEconomy = useCallback(
-    (coord: AxialCoord) =>
-      evaluateHexOverlayEconomyFast(
+  const sampleOverlayEconomy = useMemo(() => {
+    const cache = new Map<string, ReturnType<typeof evaluateHexOverlayEconomyFast>>();
+    return (coord: AxialCoord) => {
+      const k = hexKey(coord);
+      if (cache.has(k)) {
+        return cache.get(k) ?? null;
+      }
+      const res = evaluateHexOverlayEconomyFast(
         coord,
         activeResolution,
         hexLayers,
@@ -368,18 +383,20 @@ export function App() {
         hexGridConfig,
         calibration,
         demographicRules,
-      ),
-    [
-      activeResolution,
-      hexLayers,
-      domains,
-      domainTerritories,
-      features,
-      hexGridConfig,
-      calibration,
-      demographicRules,
-    ],
-  );
+      );
+      cache.set(k, res);
+      return res;
+    };
+  }, [
+    activeResolution,
+    hexLayers,
+    domains,
+    domainTerritories,
+    features,
+    hexGridConfig,
+    calibration,
+    demographicRules,
+  ]);
 
   const layerCounts = useMemo(() => countEditedHexesAcrossLayers(hexLayers), [hexLayers]);
 

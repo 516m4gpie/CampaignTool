@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.4 — 2026-11-28 (Review increments D & E: multiscale calculations & settlement income alignment)
+
+Addresses findings #7, #8, #9, #10, and #11 of the external code review. Save format unchanged (`schemaVersion: 6`).
+
+- **Fine terrain/river Land Value overrides in domain economy (#7):** `computeDomainEconomies` (`src/simulation/economy.ts`) now partitions inherited coarser rural families over fine (`3-mi` / `1-mi`) cells with direct `terrain`, `hasRiver`, `civilized`, or `landValue` edits even when those cells carry no explicit `demographics` override, applying local Land Value while conserving rural family counts.
+- **Fine terrain-only capacity overrides & lone fine half-claims (#8):** `buildCapacityAtoms` (`src/simulation/demographics.ts`) now carves carrying capacity for fine terrain/river/civilized-only edits (scoped in regional totals strictly to overlap with active coarser claimed/populated footprints so unowned terrain edits never invent phantom capacity). Lone fine half-hex claims now carve only the claimed half—leaving the complementary half to inherit its coarser classification(s)—and `computeHexCarryingCapacity` averages a lone direct half claim with the complementary coarser/default half.
+- **Miner families included in domain & regional headcounts (#10):** Added `minerFamilies` to `DomainDemographicSummary` and `RegionalDemographicsSummary` (`src/simulation/demographicTypes.ts`, `src/simulation/demographics.ts`) via exact polygon carving; `totalFamilies` and `estimatedTotalPersons` now include `ruralFamilies + minerFamilies + urbanFamilies` while agricultural cap utilization, church share, and freedom morale remain strictly on agricultural peasants. Surfaced **Miner Families** rows in `DomainsPanel` and `HexInspectorPanel` when `> 0`.
+- **Straddling fine-hex overlays & coarse override indicators (#11):** `computeCoarseHexesWithFineOverrides` (`src/geometry/multiscale.ts`) now marks every coarse hex with positive geometric overlap (`findIntersectingHexes`) instead of only the fine center's parent. `evaluateHexOverlayDemographicsFast` and `evaluateHexOverlayEconomyFast` now use O(1) polygon-intersection weighting (`sampleInheritedDemographicsForHex`, cached per cell in `App.tsx`) across overlapping coarser hexes so straddling fine overlays match inspector values.
+- **Unified settlement card & domain fiscal ledger (#9):** Exported `getSettlementFiscalRatesForDomain` (`src/simulation/economy.ts`) and aligned `computeSettlementUrbanRevenue` (`src/campaign/worldEntities.ts`), `WorldEntitiesSection`, and `computeDomainEconomies`: non-fortified `< 75` hamlets dissolve into rural peasantry (`0 gp` gross/expenses/net), fortified `< 75` stronghold hamlets receive `0 gp` trade revenue while retaining urban service/tax/monopoly/expenses (preserving the C1028 GM spreadsheet golden vector), and the settlement card applies and labels the owning domain's configured fiscal rates. Documented in `RULES.md` §1.
+
 ## 0.10.3 — 2026-11-28 (Review increment C: editing & persistence stability)
 
 Addresses findings #6, #12, and #13 of the external code review. Save format unchanged (`schemaVersion: 6`).

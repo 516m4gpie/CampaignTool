@@ -1254,7 +1254,7 @@ describe('Multiscale Conservation & Fast Economy Overlay', () => {
     expect(overlay3!.whole.effectiveLV).toBe(9);
   });
 
-  it('handles <75 urban family hamlets cleanly in the fiscal ledger (0 trade rev, respects custom tax, self-paid liturgies, and free city exclusion)', () => {
+  it('treats <75 urban family hamlets as 0 gp urban revenue & expenses in the fiscal ledger (matching RULES.md §1 & settlement card) while respecting free city exclusion', () => {
     const dom = makeDomain('dom-hamlet', 'Border Barony', { defaultUrbanTaxRateGp: 2 });
     const coord = { q: 0, r: 0 };
     const terr = assignTerritoryPieces([], dom.id, [
@@ -1291,10 +1291,16 @@ describe('Multiscale Conservation & Fast Economy Overlay', () => {
     expect(ledger.includedSettlements).toHaveLength(1);
     expect(ledger.excludedFreeCities).toHaveLength(1);
     expect(ledger.urbanFamilies).toBe(40);
-    expect(ledger.tradeRevenueGp).toBe(0); // < 75 families -> 0 trade revenue
-    expect(ledger.urbanServiceRevenueGp).toBe(40 * 4);
-    expect(ledger.urbanTaxRevenueGp).toBe(40 * 1);
-    expect(ledger.monopolyRevenueGp).toBeCloseTo(40 * 0.5, 6);
-    expect(ledger.liturgyExpenseGp).toBe(40 * 1);
+    expect(ledger.tradeRevenueGp).toBe(0);
+    expect(ledger.urbanServiceRevenueGp).toBe(0);
+    expect(ledger.urbanTaxRevenueGp).toBe(0);
+    expect(ledger.monopolyRevenueGp).toBe(0);
+    expect(ledger.liturgyExpenseGp).toBe(0);
+    expect(ledger.garrisonExpenseGp).toBe(0);
+    expect(ledger.titheExpenseGp).toBe(0);
+    expect(ledger.upkeepExpenseGp).toBe(0);
+    expect(ledger.totalRevenueGp).toBe(0);
+    expect(ledger.totalExpensesGp).toBe(0);
+    expect(ledger.netMonthlyIncomeGp).toBe(0);
   });
 });

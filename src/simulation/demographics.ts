@@ -17,6 +17,7 @@ import {
   type ScaleCalibration,
 } from '../geometry/hexGrid';
 import {
+  findIntersectingHexes,
   gridConfigForResolution,
   resolveHexAtResolution,
   resolveOverlayRecordFast,
@@ -38,7 +39,6 @@ import {
   formatHexPartLabel,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
-  resolveHalfSideForPoint,
   type DomainClassification,
   type DomainRecord,
   type DomainTerritoryPiece,
@@ -1101,10 +1101,51 @@ export function computeHexCarryingCapacity(params: {
       classificationSource = 'domain';
       baseCapPer6Mi = (capA + capB) / 2;
     } else if (directPieces.length === 1) {
-      const dom = domainById.get(directPieces[0].domainId)!;
+      const onlyPiece = directPieces[0];
+      const dom = domainById.get(onlyPiece.domainId)!;
       classification = dom.classification;
       classificationSource = 'domain';
-      baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+      if (onlyPiece.part.kind === 'half') {
+        const capClaimed = safeNonNeg(rules.growthLimitsPer6Mi[dom.classification]);
+        let compClass: DomainClassification = hexRecord.civilized ? 'civilized' : 'outlands';
+        if (resolution < 6 && territories.length > 0) {
+          const coarserTerritories = territories.filter((p) => p.resolution > resolution);
+          if (coarserTerritories.length > 0) {
+            const cfg = gridConfigForResolution(baseConfig, resolution);
+            const fullVerts = getHexVertices({ q, r }, cfg, calibration);
+            const center = hexToImagePoint({ q, r }, cfg, calibration);
+            const oppositeSide: HexHalfSide =
+              onlyPiece.part.side === 'negative' ? 'positive' : 'negative';
+            const compPoly = getHexPartPolygon(fullVerts, center, {
+              kind: 'half',
+              axis: onlyPiece.part.axis,
+              side: oppositeSide,
+            });
+            if (compPoly.length >= 3) {
+              let cx = 0;
+              let cy = 0;
+              for (const pt of compPoly) {
+                cx += pt.x;
+                cy += pt.y;
+              }
+              const hit = findDirectDomainAtPoint(
+                { x: cx / compPoly.length, y: cy / compPoly.length },
+                coarserTerritories,
+                baseConfig,
+                calibration,
+              );
+              const compDom = hit ? domainById.get(hit.domainId) : undefined;
+              if (compDom) {
+                compClass = compDom.classification;
+              }
+            }
+          }
+        }
+        const capComp = safeNonNeg(rules.growthLimitsPer6Mi[compClass]);
+        baseCapPer6Mi = (capClaimed + capComp) / 2;
+      } else {
+        baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+      }
     } else {
       // For finer resolutions without a direct piece, check coarser enclosing domain
       let enclosingDomain: DomainRecord | null = null;
@@ -1241,6 +1282,8 @@ interface CapacityAtom extends PolyEntry {
   resolution: HexResolutionMiles;
   cellKey: string;
   carryingCapacity: number;
+  /** True when created solely from a fine terrain/river/civilized edit with no direct territory or demographics. */
+  isTerrainOnlyOverride?: boolean;
 }
 
 export interface TerritoryPolyEntry extends PolyEntry {
@@ -1508,13 +1551,22 @@ function buildCapacityAtoms(
 ): {
   byRes: Record<HexResolutionMiles, CapacityAtom[]>;
   cellKeysByRes: Record<HexResolutionMiles, Set<string>>;
+  loneHalfPolysByRes: Record<HexResolutionMiles, PolyEntry[]>;
 } {
   const byRes: Record<HexResolutionMiles, CapacityAtom[]> = { 6: [], 3: [], 1: [] };
+  // Full-hex cell keys that carve 100% of their hex from coarser capacity atoms
   const cellKeysByRes: Record<HexResolutionMiles, Set<string>> = {
     6: new Set(),
     3: new Set(),
     1: new Set(),
   };
+  // Candidate cell keys (also includes lone half-hex territory cells that only carve half)
+  const candidateKeysByRes: Record<HexResolutionMiles, Set<string>> = {
+    6: new Set(),
+    3: new Set(),
+    1: new Set(),
+  };
+  const loneHalfPolysByRes: Record<HexResolutionMiles, PolyEntry[]> = { 6: [], 3: [], 1: [] };
 
   const domainById = new Map(domains.map((d) => [d.id, d]));
   const piecesByResAndCell: Record<HexResolutionMiles, Map<string, DomainTerritoryPiece[]>> = {
@@ -1524,8 +1576,9 @@ function buildCapacityAtoms(
   };
 
   for (const piece of territories) {
+    if (!domainById.has(piece.domainId)) continue;
     const key = hexKey({ q: piece.q, r: piece.r });
-    cellKeysByRes[piece.resolution].add(key);
+    candidateKeysByRes[piece.resolution].add(key);
     const map = piecesByResAndCell[piece.resolution];
     const list = map.get(key);
     if (list) list.push(piece);
@@ -1535,7 +1588,12 @@ function buildCapacityAtoms(
   for (const res of [6, 3, 1] as const) {
     const layer = getLayerForResolution(hexLayers, res);
     for (const [key, rec] of Object.entries(layer)) {
-      if (rec && rec.demographics != null) {
+      if (!rec) continue;
+      const affectsCap =
+        rec.demographics != null ||
+        (res < 6 && (rec.terrain != null || rec.hasRiver || rec.civilized));
+      if (affectsCap) {
+        candidateKeysByRes[res].add(key);
         cellKeysByRes[res].add(key);
       }
     }
@@ -1544,19 +1602,157 @@ function buildCapacityAtoms(
   for (const res of [6, 3, 1] as const) {
     const cfg = gridConfigForResolution(baseConfig, res);
     const cellPieceMap = piecesByResAndCell[res];
+    const layer = getLayerForResolution(hexLayers, res);
+    const coarserTerritories =
+      res < 6 ? territories.filter((p) => p.resolution > res && domainById.has(p.domainId)) : [];
 
-    for (const key of cellKeysByRes[res]) {
+    for (const key of candidateKeysByRes[res]) {
       const coord = parseHexKey(key);
       if (!coord) continue;
 
+      const directRec = layer[key];
+      const hasDirectCapRecord = Boolean(
+        directRec &&
+          (directRec.demographics != null ||
+            (res < 6 && (directRec.terrain != null || directRec.hasRiver || directRec.civilized))),
+      );
       const hexRecord = resolveHexRecordForCap(coord, res, hexLayers, baseConfig, calibration);
       const fullVerts = getHexVertices(coord, cfg, calibration);
-      const directPieces = (cellPieceMap.get(key) ?? []).filter((p) =>
-        domainById.has(p.domainId),
-      );
+      const directPieces = cellPieceMap.get(key) ?? [];
+      const isTerrainOnlyOverride =
+        res < 6 &&
+        directPieces.length === 0 &&
+        directRec?.demographics == null &&
+        hasDirectCapRecord;
 
-      // If two half-owners have different classifications and no hex-level classification/cap override,
-      // give each half its own owning domain's classification cap / 2 (whose sum === whole hex cap).
+      const isLoneHalf = directPieces.length === 1 && directPieces[0].part.kind === 'half';
+
+      // Case A: Lone half-hex claim with NO direct hex record at this resolution.
+      // Emit ONLY the claimed half atom so the complementary half stays uncarved and
+      // keeps the exact classification of any coarser owning domain(s).
+      if (isLoneHalf && !hasDirectCapRecord) {
+        const piece = directPieces[0];
+        const center = hexToImagePoint(coord, cfg, calibration);
+        const halfPoly = getHexPartPolygon(fullVerts, center, piece.part);
+        const entry = makePolyEntry(halfPoly);
+        if (!entry) continue;
+        const syntheticFull: DomainTerritoryPiece = { ...piece, part: { kind: 'full' } };
+        const cap = computeHexCarryingCapacity({
+          coord,
+          resolution: res,
+          hexRecord,
+          hexLayers,
+          domains,
+          territories: [syntheticFull],
+          baseConfig,
+          calibration,
+          rules,
+        });
+        byRes[res].push({
+          ...entry,
+          resolution: res,
+          cellKey: key,
+          carryingCapacity: cap.effectiveMaxRuralFamilies / 2,
+        });
+        loneHalfPolysByRes[res].push(entry);
+        continue;
+      }
+
+      // Every remaining case covers the full hex at this resolution
+      cellKeysByRes[res].add(key);
+
+      // Case B: Lone half-hex claim WITH a direct hex record (e.g. terrain/river/demo override)
+      // and no hex-level classification/cap override -> evaluate each half under its own owner
+      if (
+        isLoneHalf &&
+        hexRecord.demographics?.classificationOverride == null &&
+        hexRecord.demographics?.maxRuralFamiliesOverride == null
+      ) {
+        const piece = directPieces[0];
+        const piecePart = piece.part as { kind: 'half'; axis: HexSplitAxis; side: HexHalfSide };
+        const center = hexToImagePoint(coord, cfg, calibration);
+
+        // Claimed half
+        const claimedEntry = makePolyEntry(getHexPartPolygon(fullVerts, center, piecePart));
+        if (claimedEntry) {
+          const syntheticFull: DomainTerritoryPiece = { ...piece, part: { kind: 'full' } };
+          const capClaimed = computeHexCarryingCapacity({
+            coord,
+            resolution: res,
+            hexRecord,
+            hexLayers,
+            domains,
+            territories: [syntheticFull],
+            baseConfig,
+            calibration,
+            rules,
+          });
+          byRes[res].push({
+            ...claimedEntry,
+            resolution: res,
+            cellKey: key,
+            carryingCapacity: capClaimed.effectiveMaxRuralFamilies / 2,
+          });
+        }
+
+        // Complementary half (inherits coarser domain classification at its centroid, or hex civilized default)
+        const oppositeSide: HexHalfSide = piecePart.side === 'negative' ? 'positive' : 'negative';
+        const compEntry = makePolyEntry(
+          getHexPartPolygon(fullVerts, center, {
+            kind: 'half',
+            axis: piecePart.axis,
+            side: oppositeSide,
+          }),
+        );
+        if (compEntry) {
+          let compTerritories: DomainTerritoryPiece[] = [];
+          if (coarserTerritories.length > 0) {
+            let cx = 0;
+            let cy = 0;
+            for (const pt of compEntry.polygon) {
+              cx += pt.x;
+              cy += pt.y;
+            }
+            const hit = findDirectDomainAtPoint(
+              { x: cx / compEntry.polygon.length, y: cy / compEntry.polygon.length },
+              coarserTerritories,
+              baseConfig,
+              calibration,
+            );
+            if (hit) {
+              compTerritories = [
+                {
+                  ...hit.piece,
+                  resolution: res,
+                  q: coord.q,
+                  r: coord.r,
+                  part: { kind: 'full' },
+                },
+              ];
+            }
+          }
+          const capComp = computeHexCarryingCapacity({
+            coord,
+            resolution: res,
+            hexRecord,
+            hexLayers,
+            domains,
+            territories: compTerritories,
+            baseConfig,
+            calibration,
+            rules,
+          });
+          byRes[res].push({
+            ...compEntry,
+            resolution: res,
+            cellKey: key,
+            carryingCapacity: capComp.effectiveMaxRuralFamilies / 2,
+          });
+        }
+        continue;
+      }
+
+      // Case C: Two half-owners with different classifications and no hex-level override
       const hasDistinctHalfClassifications =
         directPieces.length === 2 &&
         directPieces[0].part.kind === 'half' &&
@@ -1573,13 +1769,14 @@ function buildCapacityAtoms(
           const halfPoly = getHexPartPolygon(fullVerts, center, piece.part);
           const entry = makePolyEntry(halfPoly);
           if (!entry) continue;
+          const syntheticFull: DomainTerritoryPiece = { ...piece, part: { kind: 'full' } };
           const cap = computeHexCarryingCapacity({
             coord,
             resolution: res,
             hexRecord,
             hexLayers,
             domains,
-            territories: [piece],
+            territories: [syntheticFull],
             baseConfig,
             calibration,
             rules,
@@ -1610,12 +1807,13 @@ function buildCapacityAtoms(
           resolution: res,
           cellKey: key,
           carryingCapacity: cap.effectiveMaxRuralFamilies,
+          ...(isTerrainOnlyOverride ? { isTerrainOnlyOverride: true } : {}),
         });
       }
     }
   }
 
-  return { byRes, cellKeysByRes };
+  return { byRes, cellKeysByRes, loneHalfPolysByRes };
 }
 
 /**
@@ -1707,6 +1905,210 @@ function sampleCoarserDemographicsInPolygon(
     churchSerfdom,
     pooledSerfdom,
     raceComposition,
+  };
+}
+
+export interface InheritedCoarseCellContribution {
+  resolution: HexResolutionMiles;
+  cellKey: string;
+  areaPx2: number;
+  ruralFamilies: number;
+  churchFamilies: number;
+  secularSerfdom: SerfdomCounts;
+}
+
+export interface InheritedDemographicsSample {
+  ruralFamilies: number;
+  churchFamilies: number;
+  secularFamilies: number;
+  secularSerfdom: SerfdomCounts;
+  churchSerfdom: SerfdomCounts;
+  pooledSerfdom: SerfdomCounts;
+  raceComposition: RaceComposition;
+  contributions: InheritedCoarseCellContribution[];
+}
+
+/**
+ * Exact O(1) polygon-intersection sampler for inherited demographics on a fine
+ * hex (`3-mi` or `1-mi`) without scanning the entire campaign. Inspects only
+ * the 1–3 overlapping coarser hexes via `findIntersectingHexes` and clips
+ * against their whole/half demographic polygons (with 3-mi carving 6-mi),
+ * matching `inspectHexDemographics` even along non-nesting straddling edges.
+ * Returns `null` when no overlapping coarser hex carries demographics.
+ */
+export function sampleInheritedDemographicsForHex(
+  coord: AxialCoord,
+  resolution: HexResolutionMiles,
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+  roundingMode: RoundingMode,
+): InheritedDemographicsSample | null {
+  if (resolution === 6) return null;
+
+  const has3 = resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0;
+  const has6 = Object.keys(hexLayers.hexes6mi).length > 0;
+  if (!has3 && !has6) return null;
+
+  const cleanCoord: AxialCoord = { q: normalizeZero(coord.q), r: normalizeZero(coord.r) };
+  const activeCfg = gridConfigForResolution(baseConfig, resolution);
+  const queryPoly = makePolyEntry(getHexVertices(cleanCoord, activeCfg, calibration));
+  if (!queryPoly) return null;
+
+  const localAtomsByRes: Record<3 | 6, DemographicAtom[]> = { 3: [], 6: [] };
+  const carve3Polys: PolyEntry[] = [];
+
+  const collectAtCoarseRes = (coarseRes: 3 | 6) => {
+    const layer = getLayerForResolution(hexLayers, coarseRes);
+    const coarseCfg = gridConfigForResolution(baseConfig, coarseRes);
+    const overlaps = findIntersectingHexes(
+      cleanCoord,
+      resolution,
+      coarseRes,
+      baseConfig,
+      calibration,
+    );
+    for (const ov of overlaps) {
+      const rec = layer[ov.key];
+      if (!rec?.demographics) continue;
+      const demo = rec.demographics;
+      const fullVerts = getHexVertices(ov.coord, coarseCfg, calibration);
+      const totalMiners = safeNonNeg(demo.minerFamilies);
+      if (coarseRes === 3) {
+        const fullEntry = makePolyEntry(fullVerts);
+        if (fullEntry) carve3Polys.push(fullEntry);
+      }
+      if (demo.halfOverrides) {
+        const parentCenter = hexToImagePoint(ov.coord, coarseCfg, calibration);
+        const { axis, negative, positive } = demo.halfOverrides;
+        for (const item of [
+          { side: 'negative' as const, profile: negative },
+          { side: 'positive' as const, profile: positive },
+        ]) {
+          const halfPoly = getHexPartPolygon(fullVerts, parentCenter, {
+            kind: 'half',
+            axis,
+            side: item.side,
+          });
+          const entry = makePolyEntry(halfPoly);
+          if (!entry) continue;
+          const split = resolveChurchSplit(item.profile, roundingMode);
+          localAtomsByRes[coarseRes].push({
+            ...entry,
+            resolution: coarseRes,
+            cellKey: ov.key,
+            ruralFamilies: split.ruralFamilies,
+            minerFamilies: totalMiners * 0.5,
+            churchFamilies: split.churchFamilies,
+            secularFamilies: split.secularFamilies,
+            secularSerfdom: split.secularSerfdom,
+            churchSerfdom: split.churchSerfdom,
+            pooledSerfdom: split.pooledSerfdom,
+            raceComposition: normalizeRaceComposition(item.profile.raceComposition),
+          });
+        }
+      } else {
+        const entry = makePolyEntry(fullVerts);
+        if (!entry) continue;
+        const split = resolveChurchSplit(demo.whole, roundingMode);
+        localAtomsByRes[coarseRes].push({
+          ...entry,
+          resolution: coarseRes,
+          cellKey: ov.key,
+          ruralFamilies: split.ruralFamilies,
+          minerFamilies: totalMiners,
+          churchFamilies: split.churchFamilies,
+          secularFamilies: split.secularFamilies,
+          secularSerfdom: split.secularSerfdom,
+          churchSerfdom: split.churchSerfdom,
+          pooledSerfdom: split.pooledSerfdom,
+          raceComposition: normalizeRaceComposition(demo.whole.raceComposition),
+        });
+      }
+    }
+  };
+
+  if (has3) collectAtCoarseRes(3);
+  if (has6) collectAtCoarseRes(6);
+
+  if (localAtomsByRes[3].length === 0 && localAtomsByRes[6].length === 0) {
+    return null;
+  }
+
+  let ruralFamilies = 0;
+  let churchFamilies = 0;
+  let secularFamilies = 0;
+  let secularSerfdom = createZeroSerfdomCounts();
+  let churchSerfdom = createZeroSerfdomCounts();
+  let pooledSerfdom = createZeroSerfdomCounts();
+  const raceEntries: Array<{ weight: number; composition: RaceComposition }> = [];
+  const fallbackRaceEntries: Array<{ weight: number; composition: RaceComposition }> = [];
+  const contributions: InheritedCoarseCellContribution[] = [];
+
+  for (const coarseRes of [3, 6] as const) {
+    const carve3 = coarseRes === 6 ? carve3Polys : [];
+    for (const atom of localAtomsByRes[coarseRes]) {
+      if (!boxesOverlap(queryPoly.box, atom.box)) continue;
+      const clipped = clipConvexPolygon(queryPoly.polygon, atom.polygon);
+      const interEntry = makePolyEntry(clipped);
+      if (!interEntry) continue;
+
+      const effAreaPx2 =
+        carve3.length > 0 ? computeUncarvedAreaPx2(interEntry, carve3, []) : interEntry.areaPx2;
+      if (effAreaPx2 <= AREA_EPS) continue;
+
+      const fraction = effAreaPx2 / atom.areaPx2;
+      const contribRural = atom.ruralFamilies * fraction;
+      const contribChurch = atom.churchFamilies * fraction;
+      const contribSecularSerfdom = scaleSerfdomCounts(atom.secularSerfdom, fraction);
+
+      ruralFamilies += contribRural;
+      churchFamilies += contribChurch;
+      secularFamilies += atom.secularFamilies * fraction;
+      secularSerfdom = addSerfdomCounts(secularSerfdom, contribSecularSerfdom);
+      churchSerfdom = addSerfdomCounts(
+        churchSerfdom,
+        scaleSerfdomCounts(atom.churchSerfdom, fraction),
+      );
+      pooledSerfdom = addSerfdomCounts(
+        pooledSerfdom,
+        scaleSerfdomCounts(atom.pooledSerfdom, fraction),
+      );
+
+      contributions.push({
+        resolution: coarseRes,
+        cellKey: atom.cellKey,
+        areaPx2: effAreaPx2,
+        ruralFamilies: contribRural,
+        churchFamilies: contribChurch,
+        secularSerfdom: contribSecularSerfdom,
+      });
+
+      if (contribRural > EPS) {
+        raceEntries.push({ weight: contribRural, composition: atom.raceComposition });
+      }
+      fallbackRaceEntries.push({ weight: effAreaPx2, composition: atom.raceComposition });
+    }
+  }
+
+  if (contributions.length === 0) {
+    return null;
+  }
+
+  const raceComposition =
+    raceEntries.length > 0
+      ? mergeWeightedRaceCompositions(raceEntries)
+      : mergeWeightedRaceCompositions(fallbackRaceEntries);
+
+  return {
+    ruralFamilies: normalizeZero(ruralFamilies),
+    churchFamilies: normalizeZero(churchFamilies),
+    secularFamilies: normalizeZero(secularFamilies),
+    secularSerfdom,
+    churchSerfdom,
+    pooledSerfdom,
+    raceComposition,
+    contributions,
   };
 }
 
@@ -2099,6 +2501,7 @@ export function computeDomainDemographics(
 
   interface DomainAccumulator {
     ruralFamilies: number;
+    minerFamilies: number;
     urbanFamilies: number;
     ruralCarryingCapacity: number;
     churchFamilies: number;
@@ -2115,6 +2518,7 @@ export function computeDomainDemographics(
   for (const dom of domains) {
     accByDomain.set(dom.id, {
       ruralFamilies: 0,
+      minerFamilies: 0,
       urbanFamilies: 0,
       ruralCarryingCapacity: 0,
       churchFamilies: 0,
@@ -2254,6 +2658,7 @@ export function computeDomainDemographics(
           const fraction = effAreaPx2 / atom.areaPx2;
           const contribRural = atom.ruralFamilies * fraction;
           acc.ruralFamilies += contribRural;
+          acc.minerFamilies += atom.minerFamilies * fraction;
           acc.churchFamilies += atom.churchFamilies * fraction;
           acc.secularFamilies += atom.secularFamilies * fraction;
           acc.secularSerfdom = addSerfdomCounts(
@@ -2287,13 +2692,10 @@ export function computeDomainDemographics(
     baseConfig,
     calibration,
   );
-  const capCarve3OnlyK = buildDisjointCarvingAtResolution(
-    3,
-    capAtoms.cellKeysByRes[3],
-    [],
-    baseConfig,
-    calibration,
-  );
+  const capCarve3OnlyK = [
+    ...buildDisjointCarvingAtResolution(3, capAtoms.cellKeysByRes[3], [], baseConfig, calibration),
+    ...capAtoms.loneHalfPolysByRes[3],
+  ];
   const capCarve1Both = buildDisjointCarvingAtResolution(
     1,
     capAtoms.cellKeysByRes[1],
@@ -2301,13 +2703,10 @@ export function computeDomainDemographics(
     baseConfig,
     calibration,
   );
-  const capCarve1OnlyK = buildDisjointCarvingAtResolution(
-    1,
-    capAtoms.cellKeysByRes[1],
-    [],
-    baseConfig,
-    calibration,
-  );
+  const capCarve1OnlyK = [
+    ...buildDisjointCarvingAtResolution(1, capAtoms.cellKeysByRes[1], [], baseConfig, calibration),
+    ...capAtoms.loneHalfPolysByRes[1],
+  ];
 
   const pickCapCarve = (
     resT: HexResolutionMiles,
@@ -2442,8 +2841,9 @@ export function computeDomainDemographics(
   for (const dom of domains) {
     const acc = accByDomain.get(dom.id)!;
     const ruralFamilies = acc.ruralFamilies <= EPS ? 0 : normalizeZero(acc.ruralFamilies);
+    const minerFamilies = acc.minerFamilies <= EPS ? 0 : normalizeZero(acc.minerFamilies);
     const urbanFamilies = acc.urbanFamilies;
-    const totalFamilies = ruralFamilies + urbanFamilies;
+    const totalFamilies = normalizeZero(ruralFamilies + minerFamilies + urbanFamilies);
     const churchFamilies = acc.churchFamilies <= EPS ? 0 : normalizeZero(acc.churchFamilies);
     const secularFamilies = acc.secularFamilies <= EPS ? 0 : normalizeZero(acc.secularFamilies);
     const ruralCarryingCapacity =
@@ -2477,6 +2877,7 @@ export function computeDomainDemographics(
     result.set(dom.id, {
       domainId: dom.id,
       ruralFamilies,
+      minerFamilies,
       urbanFamilies,
       totalFamilies,
       estimatedRuralPersons: Math.round(ruralFamilies * personsPerFamily),
@@ -2505,7 +2906,8 @@ export function computeDomainDemographics(
 
 /**
  * Computes exact regional demographic totals across all rural hexes (6-mi / 3-mi / 1-mi
- * with exact inclusion-exclusion carving of finer rural overrides) plus all urban settlements.
+ * with exact inclusion-exclusion carving of finer rural overrides) plus miner households
+ * and all urban settlements.
  */
 export function computeRegionalDemographicsSummary(
   domains: readonly DomainRecord[],
@@ -2548,6 +2950,7 @@ export function computeRegionalDemographicsSummary(
   );
 
   let ruralFamilies = 0;
+  let minerFamilies = 0;
   let churchFamilies = 0;
   let pooledSerfdom = createZeroSerfdomCounts();
   const raceEntries: Array<{ weight: number; composition: RaceComposition | null | undefined }> = [];
@@ -2565,6 +2968,7 @@ export function computeRegionalDemographicsSummary(
       const fraction = effAreaPx2 / atom.areaPx2;
       const contribRural = atom.ruralFamilies * fraction;
       ruralFamilies += contribRural;
+      minerFamilies += atom.minerFamilies * fraction;
       churchFamilies += atom.churchFamilies * fraction;
       pooledSerfdom = addSerfdomCounts(
         pooledSerfdom,
@@ -2576,26 +2980,63 @@ export function computeRegionalDemographicsSummary(
     }
   }
 
-  const capCarve3 = buildDisjointCarvingAtResolution(
-    3,
-    capAtoms.cellKeysByRes[3],
-    [],
-    baseConfig,
-    calibration,
-  );
-  const capCarve1 = buildDisjointCarvingAtResolution(
-    1,
-    capAtoms.cellKeysByRes[1],
-    [],
-    baseConfig,
-    calibration,
-  );
+  const capCarve3 = [
+    ...buildDisjointCarvingAtResolution(3, capAtoms.cellKeysByRes[3], [], baseConfig, calibration),
+    ...capAtoms.loneHalfPolysByRes[3],
+  ];
+  const capCarve1 = [
+    ...buildDisjointCarvingAtResolution(1, capAtoms.cellKeysByRes[1], [], baseConfig, calibration),
+    ...capAtoms.loneHalfPolysByRes[1],
+  ];
+
+  // Non-terrain-only coarser atoms define the active claimed/populated regional footprint
+  const activeFootprint6 = capAtoms.byRes[6].filter((a) => !a.isTerrainOnlyOverride);
+  const activeFootprint3 = capAtoms.byRes[3].filter((a) => !a.isTerrainOnlyOverride);
 
   let ruralCarryingCapacity = 0;
   for (const res of [6, 3, 1] as const) {
     const carve3 = res === 6 ? capCarve3 : [];
     const carve1 = res > 1 ? capCarve1 : [];
     for (const kAtom of capAtoms.byRes[res]) {
+      if (kAtom.isTerrainOnlyOverride) {
+        if (kAtom.carryingCapacity <= EPS) continue;
+        // Terrain-only fine overrides only replace carrying capacity where they
+        // overlap an existing coarser claimed/populated footprint.
+        let coveredAreaPx2 = 0;
+        const fineCarve1 = res === 3 ? capCarve1 : [];
+        if (res === 1) {
+          for (const parent3 of activeFootprint3) {
+            if (!boxesOverlap(kAtom.box, parent3.box)) continue;
+            const clipped = makePolyEntry(clipConvexPolygon(kAtom.polygon, parent3.polygon));
+            if (clipped) coveredAreaPx2 += clipped.areaPx2;
+          }
+          for (const parent6 of activeFootprint6) {
+            if (!boxesOverlap(kAtom.box, parent6.box)) continue;
+            const clipped = makePolyEntry(clipConvexPolygon(kAtom.polygon, parent6.polygon));
+            if (!clipped) continue;
+            coveredAreaPx2 +=
+              activeFootprint3.length > 0
+                ? computeUncarvedAreaPx2(clipped, activeFootprint3, [])
+                : clipped.areaPx2;
+          }
+        } else {
+          for (const parent6 of activeFootprint6) {
+            if (!boxesOverlap(kAtom.box, parent6.box)) continue;
+            const clipped = makePolyEntry(clipConvexPolygon(kAtom.polygon, parent6.polygon));
+            if (!clipped) continue;
+            coveredAreaPx2 +=
+              fineCarve1.length > 0
+                ? computeUncarvedAreaPx2(clipped, [], fineCarve1)
+                : clipped.areaPx2;
+          }
+        }
+        if (coveredAreaPx2 > AREA_EPS) {
+          ruralCarryingCapacity +=
+            kAtom.carryingCapacity * Math.min(1, coveredAreaPx2 / kAtom.areaPx2);
+        }
+        continue;
+      }
+
       const effAreaPx2 =
         carve3.length > 0 || carve1.length > 0
           ? computeUncarvedAreaPx2(kAtom, carve3, carve1)
@@ -2619,12 +3060,14 @@ export function computeRegionalDemographicsSummary(
   }
 
   ruralFamilies = ruralFamilies <= EPS ? 0 : normalizeZero(ruralFamilies);
+  minerFamilies = minerFamilies <= EPS ? 0 : normalizeZero(minerFamilies);
   churchFamilies = churchFamilies <= EPS ? 0 : normalizeZero(churchFamilies);
   ruralCarryingCapacity = ruralCarryingCapacity <= EPS ? 0 : normalizeZero(ruralCarryingCapacity);
-  const totalFamilies = ruralFamilies + urbanFamilies;
+  const totalFamilies = normalizeZero(ruralFamilies + minerFamilies + urbanFamilies);
 
   return {
     ruralFamilies,
+    minerFamilies,
     urbanFamilies,
     totalFamilies,
     estimatedTotalPersons: Math.round(totalFamilies * personsPerFamily),
@@ -2659,6 +3102,8 @@ function buildOverlaySample(
 /**
  * Fast O(1) demographic sampler for Canvas 2D thematic overlays (`pop_density`,
  * `freedom`, `church_share`) across 6-mi, 3-mi, and 1-mi zoom levels.
+ * Uses exact polygon intersections against the 1–3 overlapping coarser hexes
+ * for inherited fine hexes so straddling boundary cells match `inspectHexDemographics`.
  */
 export function evaluateHexOverlayDemographicsFast(
   coord: AxialCoord,
@@ -2679,62 +3124,23 @@ export function evaluateHexOverlayDemographicsFast(
 } | null {
   const q = normalizeZero(coord.q);
   const r = normalizeZero(coord.r);
-  const activeCfg = gridConfigForResolution(baseConfig, resolution);
-  const center = hexToImagePoint({ q, r }, activeCfg, calibration);
-
-  // Locate the nearest record (direct -> 3-mi -> 6-mi) that actually owns demographics
-  let demoRecord: HexRecord | null = null;
-  let isDirectDemo = false;
-  let parentRes: HexResolutionMiles = resolution;
-  let parentCoord: AxialCoord = { q, r };
+  const roundingMode = rules.churchRoundingMode;
 
   const direct = getLayerForResolution(hexLayers, resolution)[hexKey({ q, r })];
   if (direct?.demographics) {
-    demoRecord = direct;
-    isDirectDemo = true;
-  } else if (resolution < 6) {
-    if (resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0) {
-      const cfg3 = gridConfigForResolution(baseConfig, 3);
-      const p3 = imagePointToHex(center, cfg3, calibration);
-      const rec3 = hexLayers.hexes3mi[hexKey(p3)];
-      if (rec3?.demographics) {
-        demoRecord = rec3;
-        parentRes = 3;
-        parentCoord = p3;
-      }
-    }
-    if (!demoRecord && Object.keys(hexLayers.hexes6mi).length > 0) {
-      const cfg6 = gridConfigForResolution(baseConfig, 6);
-      const p6 = imagePointToHex(center, cfg6, calibration);
-      const rec6 = hexLayers.hexes6mi[hexKey(p6)];
-      if (rec6?.demographics) {
-        demoRecord = rec6;
-        parentRes = 6;
-        parentCoord = p6;
-      }
-    }
-  }
+    const demo = direct.demographics;
+    const cap = computeHexCarryingCapacity({
+      coord: { q, r },
+      resolution,
+      hexRecord: direct,
+      hexLayers,
+      domains,
+      territories,
+      baseConfig,
+      calibration,
+      rules,
+    });
 
-  if (!demoRecord?.demographics) {
-    return null;
-  }
-
-  const demo = demoRecord.demographics;
-  const roundingMode = rules.churchRoundingMode;
-  const capHexRecord = direct ?? resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
-  const cap = computeHexCarryingCapacity({
-    coord: { q, r },
-    resolution,
-    hexRecord: capHexRecord,
-    hexLayers,
-    domains,
-    territories,
-    baseConfig,
-    calibration,
-    rules,
-  });
-
-  if (isDirectDemo) {
     if (demo.halfOverrides) {
       const { axis } = demo.halfOverrides;
       const domainById = new Map(domains.map((d) => [d.id, d]));
@@ -2756,7 +3162,7 @@ export function evaluateHexOverlayDemographicsFast(
         const dom = piece ? domainById.get(piece.domainId) : undefined;
         const sideClass: DomainClassification = dom
           ? dom.classification
-          : capHexRecord.civilized
+          : direct.civilized
             ? 'civilized'
             : 'outlands';
         const sideBaseCap = safeNonNeg(rules.growthLimitsPer6Mi[sideClass]);
@@ -2811,30 +3217,48 @@ export function evaluateHexOverlayDemographicsFast(
     };
   }
 
-  // Inherited at 3-mi or 1-mi: scale parent demographic record in O(1) without polygon clipping
-  const areaScale = (resolution / parentRes) ** 2;
-  let sourceProfile: RuralDemographicProfile = demo.whole;
-  let profileScale = areaScale;
-
-  if (demo.halfOverrides) {
-    const parentCfg = gridConfigForResolution(baseConfig, parentRes);
-    const parentCenter = hexToImagePoint(parentCoord, parentCfg, calibration);
-    const side = resolveHalfSideForPoint(center, parentCenter, demo.halfOverrides.axis);
-    sourceProfile =
-      side === 'negative' ? demo.halfOverrides.negative : demo.halfOverrides.positive;
-    profileScale = areaScale * 2;
+  if (resolution === 6) {
+    return null;
   }
 
-  const split = resolveChurchSplit(sourceProfile, roundingMode);
-  const scaledRural = split.ruralFamilies * profileScale;
-  const scaledSerfdom = scaleSerfdomCounts(split.pooledSerfdom, profileScale);
+  // Inherited at 3-mi or 1-mi: exact O(1) polygon intersection against overlapping coarser hexes
+  const inherited = sampleInheritedDemographicsForHex(
+    { q, r },
+    resolution,
+    hexLayers,
+    baseConfig,
+    calibration,
+    roundingMode,
+  );
+  if (!inherited) {
+    return null;
+  }
+
+  const capHexRecord =
+    direct ?? resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
+  const cap = computeHexCarryingCapacity({
+    coord: { q, r },
+    resolution,
+    hexRecord: capHexRecord,
+    hexLayers,
+    domains,
+    territories,
+    baseConfig,
+    calibration,
+    rules,
+  });
+
+  const churchSharePct =
+    inherited.ruralFamilies > EPS
+      ? (inherited.churchFamilies / inherited.ruralFamilies) * 100
+      : 0;
 
   return {
     whole: buildOverlaySample(
-      scaledRural,
+      inherited.ruralFamilies,
       cap.effectiveMaxRuralFamilies,
-      scaledSerfdom,
-      split.effectiveChurchSharePct,
+      inherited.pooledSerfdom,
+      churchSharePct,
     ),
   };
 }

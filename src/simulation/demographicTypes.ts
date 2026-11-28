@@ -393,6 +393,7 @@ export interface HexDemographicsInspection {
 export interface DomainDemographicSummary {
   domainId: string;
   ruralFamilies: number;
+  minerFamilies: number;
   urbanFamilies: number;
   totalFamilies: number;
   estimatedRuralPersons: number;
@@ -422,6 +423,7 @@ export interface DomainDemographicSummary {
 
 export interface RegionalDemographicsSummary {
   ruralFamilies: number;
+  minerFamilies: number;
   urbanFamilies: number;
   totalFamilies: number;
   estimatedTotalPersons: number;
