@@ -59,6 +59,7 @@ import {
   type HalfHexDemographicInspection,
   type HalfHexDemographicsOverride,
   type HexCapBreakdown,
+  type HexDemographics,
   type HexDemographicsInspection,
   type HexOverlayDemographicSample,
   type RaceComposition,
@@ -861,6 +862,130 @@ export function updateProfileRuralFamilies(
     churchSerfdom,
     raceComposition: normalizeRaceComposition(profile.raceComposition),
   };
+}
+
+function withExplicitOverrideFlag(
+  demo: HexDemographics,
+  explicitOverride?: boolean,
+): HexDemographics {
+  if (explicitOverride || demo.explicitOverride) {
+    return { ...demo, explicitOverride: true };
+  }
+  return demo;
+}
+
+/**
+ * Materializes a concrete integer `HexDemographics` seeded from an effective
+ * (direct or inherited) `HexDemographicsInspection`.
+ */
+export function buildSeedHexDemographicsFromInspection(
+  inspection: HexDemographicsInspection,
+  options?: { explicitOverride?: boolean },
+): HexDemographics {
+  const inheritedRuralInt = Math.max(0, Math.round(inspection.totalRuralFamilies));
+  const inheritedChurchInt = Math.min(
+    inheritedRuralInt,
+    Math.max(0, Math.round(inspection.churchSplit.churchFamilies)),
+  );
+  const inheritedSecularInt = Math.max(0, inheritedRuralInt - inheritedChurchInt);
+  return {
+    whole: {
+      ruralFamilies: inheritedRuralInt,
+      churchMode: 'percent',
+      churchSharePct: Math.round(inspection.churchSplit.effectiveChurchSharePct * 10) / 10,
+      churchFamilies: inheritedChurchInt,
+      secularSerfdom: normalizeSerfdomCounts(
+        inspection.churchSplit.secularSerfdom,
+        inheritedSecularInt,
+      ),
+      churchSerfdom: normalizeSerfdomCounts(
+        inspection.churchSplit.churchSerfdom,
+        inheritedChurchInt,
+      ),
+      raceComposition: normalizeRaceComposition(inspection.raceComposition),
+    },
+    halfOverrides: null,
+    classificationOverride: null,
+    minerFamilies: 0,
+    maxRuralFamiliesOverride: null,
+    ...(options?.explicitOverride ? { explicitOverride: true } : {}),
+  };
+}
+
+/**
+ * Returns a hex's direct demographic record if present, or seeds one from its
+ * effective (inherited) demographics so composition-only edits (church share,
+ * serfdom, race) preserve inherited population rather than resetting to 0.
+ * On fine layers (`3-mi` / `1-mi`), marks `explicitOverride: true` so explicit
+ * zero-family overrides remain distinct from "inherit from coarser layer".
+ */
+export function resolveOrSeedHexDemographics(
+  directDemo: HexDemographics | null | undefined,
+  inspection: HexDemographicsInspection,
+  resolution: HexResolutionMiles,
+): HexDemographics {
+  const explicitOverride = resolution < 6;
+  if (directDemo) {
+    return withExplicitOverrideFlag(directDemo, explicitOverride);
+  }
+  return buildSeedHexDemographicsFromInspection(inspection, { explicitOverride });
+}
+
+/**
+ * Sets whole-hex rural families on a demographic record, preserving church
+ * share, serfdom ratios, and racial mix, and clearing any per-half override.
+ */
+export function applyRuralFamiliesToDemographics(
+  current: HexDemographics,
+  count: number,
+  roundingMode: RoundingMode = 'round',
+  options?: { explicitOverride?: boolean },
+): HexDemographics {
+  const n = Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0;
+  const nextWhole = updateProfileRuralFamilies(current.whole, n, roundingMode);
+  return withExplicitOverrideFlag(
+    {
+      ...current,
+      whole: nextWhole,
+      halfOverrides: null,
+    },
+    options?.explicitOverride,
+  );
+}
+
+/**
+ * Applies a profile transformation (church share, serfdom shares, or racial
+ * mix) to whole-hex demographics or both customized halves, preserving family
+ * counts and explicit fine-hex override status.
+ */
+export function applyRuralProfileTransformToDemographics(
+  current: HexDemographics,
+  transform: (profile: RuralDemographicProfile) => RuralDemographicProfile,
+  roundingMode: RoundingMode = 'round',
+  options?: { explicitOverride?: boolean },
+): HexDemographics {
+  if (current.halfOverrides) {
+    const nextHalfOverrides = {
+      axis: current.halfOverrides.axis,
+      negative: transform(current.halfOverrides.negative),
+      positive: transform(current.halfOverrides.positive),
+    };
+    return withExplicitOverrideFlag(
+      {
+        ...current,
+        halfOverrides: nextHalfOverrides,
+        whole: mergeHalfDemographicsIntoWhole(nextHalfOverrides, roundingMode),
+      },
+      options?.explicitOverride,
+    );
+  }
+  return withExplicitOverrideFlag(
+    {
+      ...current,
+      whole: transform(current.whole),
+    },
+    options?.explicitOverride,
+  );
 }
 
 // ---------------------------------------------------------------------------

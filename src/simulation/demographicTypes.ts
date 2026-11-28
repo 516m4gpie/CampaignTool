@@ -233,6 +233,12 @@ export interface HexDemographics {
   minerFamilies?: number;
   /** Optional explicit GM max rural families override (null = use computed cap; never overwrites computed). */
   maxRuralFamiliesOverride?: number | null;
+  /**
+   * When true (used on 3-mi / 1-mi fine hexes), this record explicitly overrides
+   * coarser inherited demographics even when all counts/settings are zero/default.
+   * Absent (`undefined`/`null`) `HexRecord.demographics` means "inherit from coarser layer(s)".
+   */
+  explicitOverride?: boolean;
 }
 
 export function createDefaultRuralProfile(ruralFamilies = 0): RuralDemographicProfile {
@@ -248,13 +254,17 @@ export function createDefaultRuralProfile(ruralFamilies = 0): RuralDemographicPr
   };
 }
 
-export function createDefaultHexDemographics(ruralFamilies = 0): HexDemographics {
+export function createDefaultHexDemographics(
+  ruralFamilies = 0,
+  options?: { explicitOverride?: boolean },
+): HexDemographics {
   return {
     whole: createDefaultRuralProfile(ruralFamilies),
     halfOverrides: null,
     classificationOverride: null,
     minerFamilies: 0,
     maxRuralFamiliesOverride: null,
+    ...(options?.explicitOverride ? { explicitOverride: true } : {}),
   };
 }
 
@@ -278,6 +288,7 @@ export function isRuralProfileEmpty(profile: RuralDemographicProfile | null | un
 
 export function hasNonEmptyDemographics(demo: HexDemographics | null | undefined): boolean {
   if (!demo) return false;
+  if (demo.explicitOverride) return true;
   if (!isRuralProfileEmpty(demo.whole)) return true;
   if (demo.halfOverrides) return true;
   if (demo.classificationOverride != null) return true;

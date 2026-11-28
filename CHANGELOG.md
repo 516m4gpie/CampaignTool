@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2 — 2026-11-28 (Review increment B: demographic override correctness)
+
+Addresses findings #1 and #2 of the external code review. Backwards-compatible with `schemaVersion: 6` (additive optional `HexDemographics.explicitOverride?: boolean`).
+
+- **Bulk demographic edits preserve inherited population (#1):** Bulk church-share, serfdom-preset, race-preset, and rural-family transforms (`src/components/DemographicControls.tsx`, `src/simulation/demographics.ts`) now seed each cell lacking direct demographics from its effective `inspectHexDemographics` (`resolveOrSeedHexDemographics`) instead of `createDefaultHexDemographics(0)`. Composition-only bulk edits on inherited `3-mi`/`1-mi` cells conserve population and persist accurately; bulk serfdom presets now apply to inherited households.
+- **Explicit fine-hex zero overrides persist cleanly (#2):** Added `HexDemographics.explicitOverride?: boolean` (`src/simulation/demographicTypes.ts`), honored by `hasNonEmptyDemographics` and preserved for `hexes3mi`/`hexes1mi` in `sanitizeHexDemographics` / `sanitizeHexMap` (`src/persistence/campaignFile.ts`), while keeping 6-mi empty-zero pruning unchanged. Entering `0` rural families on a `3-mi`/`1-mi` hex no longer snaps back to inherited counts or drops on export/reimport. Added **Inherit from parent** / **Restore Inherited Demographics** actions in `DemographicControls` (in addition to full **Clear Override**) to return fine hexes to coarser inheritance.
+
 ## 0.10.1 — 2026-11-28 (Review increment A: autosave & persistence safety)
 
 Addresses findings #3, #4, #5 and #15 of the external code review. Save format unchanged (`schemaVersion: 6`).

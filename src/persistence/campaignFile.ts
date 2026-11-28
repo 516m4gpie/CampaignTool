@@ -439,11 +439,25 @@ function sanitizeRuralProfile(raw: unknown): RuralDemographicProfile {
   };
 }
 
-function sanitizeHexDemographics(raw: unknown): HexDemographics | null {
+function sanitizeHexDemographics(
+  raw: unknown,
+  options?: { preserveExplicitZero?: boolean },
+): HexDemographics | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return null;
   }
   const obj = raw as Record<string, unknown>;
+  const hasAnyRecognizedField =
+    obj.explicitOverride === true ||
+    obj.whole !== undefined ||
+    obj.halfOverrides !== undefined ||
+    obj.classificationOverride !== undefined ||
+    obj.minerFamilies !== undefined ||
+    obj.maxRuralFamiliesOverride !== undefined;
+  if (!hasAnyRecognizedField) {
+    return null;
+  }
+
   const whole = sanitizeRuralProfile(obj.whole);
   let halfOverrides: HalfHexDemographicsOverride | null = null;
   if (typeof obj.halfOverrides === 'object' && obj.halfOverrides !== null) {
@@ -470,12 +484,18 @@ function sanitizeHexDemographics(raw: unknown): HexDemographics | null {
       ? Math.max(0, Math.round(obj.maxRuralFamiliesOverride))
       : null;
 
+  // On fine layers (3-mi / 1-mi), an explicit demographics object—even with
+  // 0 rural families and default settings—masks inherited coarser population
+  // rather than being equivalent to "absent / inherit".
+  const explicitOverride = Boolean(options?.preserveExplicitZero) || obj.explicitOverride === true;
+
   const result: HexDemographics = {
     whole,
     halfOverrides,
     classificationOverride,
     minerFamilies,
     maxRuralFamiliesOverride,
+    ...(explicitOverride ? { explicitOverride: true } : {}),
   };
   return hasNonEmptyDemographics(result) ? result : null;
 }
@@ -516,7 +536,10 @@ function sanitizeHexLandValue(raw: unknown): HexLandValueData | null {
   return hasNonEmptyLandValue(result) ? result : null;
 }
 
-function sanitizeHexMap(raw: unknown): Record<string, HexRecord> {
+function sanitizeHexMap(
+  raw: unknown,
+  options?: { preserveExplicitZeroDemographics?: boolean },
+): Record<string, HexRecord> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return {};
   }
@@ -529,7 +552,9 @@ function sanitizeHexMap(raw: unknown): Record<string, HexRecord> {
     }
     const obj = entry as Record<string, unknown>;
     const canonicalKey = `${coord.q},${coord.r}`;
-    const demographics = sanitizeHexDemographics(obj.demographics);
+    const demographics = sanitizeHexDemographics(obj.demographics, {
+      preserveExplicitZero: options?.preserveExplicitZeroDemographics,
+    });
     const landValue = sanitizeHexLandValue(obj.landValue);
     const record: HexRecord = {
       id: canonicalKey,
@@ -919,8 +944,12 @@ export function serializeCampaignDocument(doc: CampaignDocumentV6): string {
     calibration: sanitizeCalibration(doc.calibration),
     grid: sanitizeGridConfig(doc.grid),
     hexes6mi: sortAndPruneHexMap(sanitizeHexMap(doc.hexes6mi)),
-    hexes3mi: sortAndPruneHexMap(sanitizeHexMap(doc.hexes3mi)),
-    hexes1mi: sortAndPruneHexMap(sanitizeHexMap(doc.hexes1mi)),
+    hexes3mi: sortAndPruneHexMap(
+      sanitizeHexMap(doc.hexes3mi, { preserveExplicitZeroDemographics: true }),
+    ),
+    hexes1mi: sortAndPruneHexMap(
+      sanitizeHexMap(doc.hexes1mi, { preserveExplicitZeroDemographics: true }),
+    ),
     settlements: sortedSettlements,
     features: sortedFeatures,
     customFeatureTemplates: sortedTemplates,
@@ -1010,8 +1039,14 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     calibration: sanitizeCalibration(obj.calibration),
     grid: sanitizeGridConfig(obj.grid),
     hexes6mi: sanitizeHexMap(obj.hexes6mi),
-    hexes3mi: version >= 2 ? sanitizeHexMap(obj.hexes3mi) : {},
-    hexes1mi: version >= 2 ? sanitizeHexMap(obj.hexes1mi) : {},
+    hexes3mi:
+      version >= 2
+        ? sanitizeHexMap(obj.hexes3mi, { preserveExplicitZeroDemographics: true })
+        : {},
+    hexes1mi:
+      version >= 2
+        ? sanitizeHexMap(obj.hexes1mi, { preserveExplicitZeroDemographics: true })
+        : {},
     settlements,
     features: version >= 3 ? sanitizeFeatures(obj.features) : [],
     customFeatureTemplates:

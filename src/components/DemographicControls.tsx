@@ -1,5 +1,10 @@
 import { useState } from 'react';
-import type { HexRecord, HexResolutionMiles, MultiscaleHexLayers } from '../campaign/hexData';
+import {
+  hexKey,
+  type HexRecord,
+  type HexResolutionMiles,
+  type MultiscaleHexLayers,
+} from '../campaign/hexData';
 import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
 import type { HexHalfSide, HexSplitAxis } from '../geometry/polygonIntersection';
 import {
@@ -14,6 +19,9 @@ import {
   C1028_DEFAULT_GROWTH_LIMITS,
   CORE_RACE_CATALOG,
   SERFDOM_CATALOG,
+  applyRuralFamiliesToDemographics,
+  applyRuralProfileTransformToDemographics,
+  buildSeedHexDemographicsFromInspection,
   computeFreedomMorale,
   createDefaultHexDemographics,
   createDefaultRaceComposition,
@@ -24,6 +32,7 @@ import {
   raceCompositionFromCounts,
   raceCountsFromComposition,
   resolveChurchSplit,
+  resolveOrSeedHexDemographics,
   serfdomCountsFromShares,
   splitWholeDemographicsToHalves,
   updateProfileRuralFamilies,
@@ -31,6 +40,7 @@ import {
   type CustomRaceShare,
   type DemographicRulesConfig,
   type HexDemographics,
+  type HexDemographicsInspection,
   type RaceComposition,
   type RoundingMode,
   type RuralDemographicProfile,
@@ -1080,11 +1090,24 @@ export function HexDemographicsSection({
 
   const domainById = new Map(domains.map((d) => [d.id, d]));
 
+  const activeLayer =
+    activeResolution === 6
+      ? hexLayers.hexes6mi
+      : activeResolution === 3
+        ? hexLayers.hexes3mi
+        : hexLayers.hexes1mi;
+
   // Bulk Edit Mode (multiple hexes selected)
   if (selectedCoords.length > 1) {
     let totalRural = 0;
     let totalCap = 0;
+    let directDemoCount = 0;
+    const inspectionByKey = new Map<string, HexDemographicsInspection>();
     for (const coord of selectedCoords) {
+      const key = hexKey(coord);
+      if (activeLayer[key]?.demographics != null) {
+        directDemoCount += 1;
+      }
       const insp = inspectHexDemographics({
         coord,
         resolution: activeResolution,
@@ -1095,26 +1118,26 @@ export function HexDemographicsSection({
         calibration,
         rules: demographicRules,
       });
+      inspectionByKey.set(key, insp);
       totalRural += insp.totalRuralFamilies;
       totalCap += insp.cap.effectiveMaxRuralFamilies;
     }
 
     const applyBulkFamilies = (count: number) => {
-      const n = Math.max(0, Math.round(count));
       onUpdateSelectedHexes((rec) => {
-        const prevDemo = rec.demographics ?? createDefaultHexDemographics(0);
-        const nextWhole = updateProfileRuralFamilies(
-          prevDemo.whole,
-          n,
-          demographicRules.churchRoundingMode,
-        );
+        const insp = inspectionByKey.get(rec.id);
+        const prevDemo = insp
+          ? resolveOrSeedHexDemographics(rec.demographics, insp, activeResolution)
+          : rec.demographics ??
+            createDefaultHexDemographics(0, { explicitOverride: activeResolution < 6 });
         return {
           ...rec,
-          demographics: {
-            ...prevDemo,
-            whole: nextWhole,
-            halfOverrides: null,
-          },
+          demographics: applyRuralFamiliesToDemographics(
+            prevDemo,
+            count,
+            demographicRules.churchRoundingMode,
+            { explicitOverride: activeResolution < 6 },
+          ),
         };
       });
     };
@@ -1123,33 +1146,28 @@ export function HexDemographicsSection({
       transform: (profile: RuralDemographicProfile) => RuralDemographicProfile,
     ) => {
       onUpdateSelectedHexes((rec) => {
-        const prevDemo = rec.demographics ?? createDefaultHexDemographics(0);
-        if (prevDemo.halfOverrides) {
-          const nextHalfOverrides = {
-            axis: prevDemo.halfOverrides.axis,
-            negative: transform(prevDemo.halfOverrides.negative),
-            positive: transform(prevDemo.halfOverrides.positive),
-          };
-          return {
-            ...rec,
-            demographics: {
-              ...prevDemo,
-              halfOverrides: nextHalfOverrides,
-              whole: mergeHalfDemographicsIntoWhole(
-                nextHalfOverrides,
-                demographicRules.churchRoundingMode,
-              ),
-            },
-          };
-        }
+        const insp = inspectionByKey.get(rec.id);
+        const prevDemo = insp
+          ? resolveOrSeedHexDemographics(rec.demographics, insp, activeResolution)
+          : rec.demographics ??
+            createDefaultHexDemographics(0, { explicitOverride: activeResolution < 6 });
         return {
           ...rec,
-          demographics: {
-            ...prevDemo,
-            whole: transform(prevDemo.whole),
-          },
+          demographics: applyRuralProfileTransformToDemographics(
+            prevDemo,
+            transform,
+            demographicRules.churchRoundingMode,
+            { explicitOverride: activeResolution < 6 },
+          ),
         };
       });
+    };
+
+    const handleClearBulkDemoOverrides = () => {
+      onUpdateSelectedHexes((rec) => ({
+        ...rec,
+        demographics: undefined,
+      }));
     };
 
     const applyBulkSerfdom = (shares: Partial<Record<SerfdomCategory, number>>) => {
@@ -1331,6 +1349,19 @@ export function HexDemographicsSection({
             </button>
           </div>
         </div>
+
+        {activeResolution < 6 && directDemoCount > 0 && (
+          <div className="field-block">
+            <button
+              id="bulk-clear-demo-override-btn"
+              type="button"
+              className="btn btn-xs btn-full"
+              onClick={handleClearBulkDemoOverrides}
+            >
+              Restore Inherited Demographics ({directDemoCount})
+            </button>
+          </div>
+        )}
       </section>
     );
   }
@@ -1348,40 +1379,11 @@ export function HexDemographicsSection({
     rules: demographicRules,
   });
 
-  const activeLayer =
-    activeResolution === 6
-      ? hexLayers.hexes6mi
-      : activeResolution === 3
-        ? hexLayers.hexes3mi
-        : hexLayers.hexes1mi;
-  const directRec = activeLayer[`${coord.q},${coord.r}`];
-  const inheritedRuralInt = Math.max(0, Math.round(inspection.totalRuralFamilies));
-  const inheritedChurchInt = Math.min(
-    inheritedRuralInt,
-    Math.max(0, Math.round(inspection.churchSplit.churchFamilies)),
-  );
-  const inheritedSecularInt = Math.max(0, inheritedRuralInt - inheritedChurchInt);
-  const inheritedFallbackDemo: HexDemographics = {
-    whole: {
-      ruralFamilies: inheritedRuralInt,
-      churchMode: 'percent',
-      churchSharePct: Math.round(inspection.churchSplit.effectiveChurchSharePct * 10) / 10,
-      churchFamilies: inheritedChurchInt,
-      secularSerfdom: normalizeSerfdomCounts(
-        inspection.churchSplit.secularSerfdom,
-        inheritedSecularInt,
-      ),
-      churchSerfdom: normalizeSerfdomCounts(
-        inspection.churchSplit.churchSerfdom,
-        inheritedChurchInt,
-      ),
-      raceComposition: normalizeRaceComposition(inspection.raceComposition),
-    },
-    halfOverrides: null,
-    classificationOverride: null,
-    minerFamilies: 0,
-    maxRuralFamiliesOverride: null,
-  };
+  const directRec = activeLayer[hexKey(coord)];
+  const hasDirectDemoOverride = activeResolution < 6 && directRec?.demographics != null;
+  const inheritedFallbackDemo = buildSeedHexDemographicsFromInspection(inspection, {
+    explicitOverride: activeResolution < 6,
+  });
   const storedDemo: HexDemographics = directRec?.demographics ?? inheritedFallbackDemo;
 
   // Detect whether this hex is split into half-hex territory pieces at activeResolution
@@ -1413,13 +1415,20 @@ export function HexDemographicsSection({
 
   const commitDemographics = (updater: (current: HexDemographics) => HexDemographics) => {
     onUpdateSelectedHexes((rec) => {
-      const base = rec.demographics ?? inheritedFallbackDemo;
+      const base = resolveOrSeedHexDemographics(rec.demographics, inspection, activeResolution);
       const next = updater(base);
       return {
         ...rec,
-        demographics: next,
+        demographics: activeResolution < 6 ? { ...next, explicitOverride: true } : next,
       };
     });
+  };
+
+  const handleClearSingleDemoOverride = () => {
+    onUpdateSelectedHexes((rec) => ({
+      ...rec,
+      demographics: undefined,
+    }));
   };
 
   const handleToggleHalfCustomization = (enabled: boolean) => {
@@ -1473,6 +1482,22 @@ export function HexDemographicsSection({
           ({capPctLabel})
         </span>
       </div>
+
+      {hasDirectDemoOverride && (
+        <div className="field-label-row">
+          <span className="field-hint">
+            Direct {activeResolution}-mi demographic override active
+          </span>
+          <button
+            id="clear-demo-override-btn"
+            type="button"
+            className="btn btn-xxs"
+            onClick={handleClearSingleDemoOverride}
+          >
+            Inherit from parent
+          </button>
+        </div>
+      )}
 
       {/* Inspectable Carrying Capacity & Override Card */}
       <div className="revenue-summary-box" aria-label="Hex rural carrying capacity breakdown">
