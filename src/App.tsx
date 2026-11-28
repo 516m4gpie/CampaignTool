@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   SUPPORTED_RESOLUTIONS,
+  commitGestureHistoryState,
   countEditedHexesAcrossLayers,
   createEmptyMultiscaleLayers,
   createHistoryState,
@@ -76,10 +77,14 @@ import {
   buildCampaignDownloadFilename,
   CAMPAIGN_STORAGE_KEY,
   CAMPAIGN_STORAGE_KEYS_IN_PRIORITY,
+  evaluateMapReferenceMatch,
+  findMatchingLocalReferenceMap,
+  hasSavedMapReference,
   loadCampaignStartup,
   parseAndMigrateCampaignDocument,
   serializeCampaignDocument,
   type CampaignDocumentV6,
+  type CampaignMapReference,
 } from './persistence/campaignFile';
 import { useCampaignAutosave } from './persistence/useCampaignAutosave';
 import { AutosaveBanner } from './components/AutosaveBanner';
@@ -190,6 +195,12 @@ export function App() {
   const [mapImage, setMapImage] = useState<LoadedMapImage>(() =>
     createSampleCartographicMap(),
   );
+  // Persisted map reference kept independent of the currently displayed raster
+  // so reloading or importing JSON never silently overwrites the expected map.
+  const [savedMapReference, setSavedMapReference] = useState<CampaignMapReference>(
+    () => initialCampaign.mapReference,
+  );
+  const [mapMismatchDismissed, setMapMismatchDismissed] = useState<boolean>(false);
   const [localMaps, setLocalMaps] = useState<LocalReferenceMapEntry[]>([]);
   // Autosave waits for startup local-map discovery so the transient sample map
   // reference is never written over the stored one on mount.
@@ -209,6 +220,9 @@ export function App() {
   const [sampleNoticeDismissed, setSampleNoticeDismissed] = useState<boolean>(false);
 
   const world = worldHistory.present;
+  const worldPresentRef = useRef<CampaignWorldState>(world);
+  worldPresentRef.current = world;
+  const domainBrushBaselineRef = useRef<CampaignWorldState | null>(null);
   const hexLayers = world.hexLayers;
   const settlements = world.settlements;
   const features = world.features;
@@ -216,6 +230,11 @@ export function App() {
   const domains = world.domains;
   const domainTerritories = world.domainTerritories;
   const demographicRules = world.demographicRules;
+
+  const mapRefMatch = useMemo(
+    () => evaluateMapReferenceMatch(savedMapReference, mapImage),
+    [savedMapReference, mapImage],
+  );
 
   const activeDomain = useMemo(
     () => domains.find((d) => d.id === activeDomainId) ?? null,
@@ -396,9 +415,9 @@ export function App() {
       campaignName: campaignName.trim() || 'Arrat Campaign',
       updatedAt: new Date().toISOString(),
       mapReference: {
-        fileName: mapImage.source === 'sample' ? null : mapImage.name,
-        width: mapImage.width,
-        height: mapImage.height,
+        fileName: savedMapReference.fileName,
+        width: savedMapReference.width,
+        height: savedMapReference.height,
       },
       calibration,
       grid: { ...hexGridConfig, hexMiles: activeResolution },
@@ -414,10 +433,9 @@ export function App() {
     };
   }, [
     campaignName,
-    mapImage.source,
-    mapImage.name,
-    mapImage.width,
-    mapImage.height,
+    savedMapReference.fileName,
+    savedMapReference.width,
+    savedMapReference.height,
     calibration,
     hexGridConfig,
     activeResolution,
@@ -497,13 +515,33 @@ export function App() {
         return;
       }
       setLocalMaps(discovered);
-      const first = discovered[0];
+
+      const savedRef = initialCampaign.mapReference;
+      const hasSaved = hasSavedMapReference(savedRef);
+      const target = hasSaved
+        ? findMatchingLocalReferenceMap(discovered, savedRef)
+        : discovered[0];
+
+      if (!target) {
+        // Campaign expects a specific map not present in references/; keep savedMapReference
+        // untouched and let the mismatch banner tell the GM which map to reopen.
+        setInitialMapSettled(true);
+        return;
+      }
+
       setIsLoading(true);
       try {
-        const loaded = await loadImageFromUrl(first.url, first.name, 'local-reference');
+        const loaded = await loadImageFromUrl(target.url, target.name, 'local-reference');
         if (!cancelled) {
-          setSelectedLocalUrl(first.url);
+          setSelectedLocalUrl(target.url);
           replaceMapImage(loaded);
+          if (!hasSaved) {
+            setSavedMapReference({
+              fileName: loaded.name,
+              width: loaded.width,
+              height: loaded.height,
+            });
+          }
         } else {
           loaded.revoke?.();
         }
@@ -522,7 +560,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [replaceMapImage]);
+  }, [initialCampaign.mapReference, replaceMapImage]);
 
   const handleOpenMapFile = useCallback(
     async (file: File) => {
@@ -532,6 +570,12 @@ export function App() {
         const loaded = await loadImageFromFile(file);
         setSelectedLocalUrl('');
         replaceMapImage(loaded);
+        setSavedMapReference({
+          fileName: loaded.name,
+          width: loaded.width,
+          height: loaded.height,
+        });
+        setMapMismatchDismissed(false);
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : 'Could not open map image.');
       } finally {
@@ -541,53 +585,79 @@ export function App() {
     [replaceMapImage],
   );
 
-  const handleLoadCampaignFile = useCallback(async (file: File) => {
-    setErrorMessage(null);
-    try {
-      const text = await file.text();
-      const loaded = parseAndMigrateCampaignDocument(text);
-      setCampaignName(loaded.campaignName);
-      setCalibration(loaded.calibration);
-      setHexGridConfig({ ...loaded.grid, hexMiles: 6 });
-      setActiveResolution(
-        loaded.grid.hexMiles === 3 || loaded.grid.hexMiles === 1
-          ? loaded.grid.hexMiles
-          : 6,
-      );
-      setWorldHistory(
-        createHistoryState({
-          hexLayers: {
-            hexes6mi: loaded.hexes6mi,
-            hexes3mi: loaded.hexes3mi,
-            hexes1mi: loaded.hexes1mi,
-          },
-          settlements: loaded.settlements,
-          features: loaded.features,
-          customFeatureTemplates: loaded.customFeatureTemplates,
-          domains: loaded.domains,
-          domainTerritories: loaded.domainTerritories,
-          demographicRules: loaded.demographicRules,
-        }),
-      );
-      setActiveDomainId(loaded.domains[0]?.id ?? null);
-      setSelectedHexKeys(new Set());
-      setSelectedEntity(null);
-      setInteractionMode('select');
-      setCalibrationPoints({ pointA: null, pointB: null });
-      const counts = countEditedHexesAcrossLayers({
-        hexes6mi: loaded.hexes6mi,
-        hexes3mi: loaded.hexes3mi,
-        hexes1mi: loaded.hexes1mi,
-      });
-      setStatusToast(
-        `Loaded "${loaded.campaignName}" (${loaded.domains.length} domains, ${loaded.settlements.length} settlements, ${loaded.features.length} features, ${counts.total} hexes).`,
-      );
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Failed to load campaign JSON file.',
-      );
-    }
-  }, []);
+  const handleLoadCampaignFile = useCallback(
+    async (file: File) => {
+      setErrorMessage(null);
+      try {
+        const text = await file.text();
+        const loaded = parseAndMigrateCampaignDocument(text);
+        domainBrushBaselineRef.current = null;
+        setCampaignName(loaded.campaignName);
+        setSavedMapReference(loaded.mapReference);
+        setMapMismatchDismissed(false);
+        setCalibration(loaded.calibration);
+        setHexGridConfig({ ...loaded.grid, hexMiles: 6 });
+        setActiveResolution(
+          loaded.grid.hexMiles === 3 || loaded.grid.hexMiles === 1
+            ? loaded.grid.hexMiles
+            : 6,
+        );
+        setWorldHistory(
+          createHistoryState({
+            hexLayers: {
+              hexes6mi: loaded.hexes6mi,
+              hexes3mi: loaded.hexes3mi,
+              hexes1mi: loaded.hexes1mi,
+            },
+            settlements: loaded.settlements,
+            features: loaded.features,
+            customFeatureTemplates: loaded.customFeatureTemplates,
+            domains: loaded.domains,
+            domainTerritories: loaded.domainTerritories,
+            demographicRules: loaded.demographicRules,
+          }),
+        );
+        setActiveDomainId(loaded.domains[0]?.id ?? null);
+        setSelectedHexKeys(new Set());
+        setSelectedEntity(null);
+        setInteractionMode('select');
+        setCalibrationPoints({ pointA: null, pointB: null });
+
+        // If a matching local reference map is already discovered, load it automatically
+        const matchingLocal = findMatchingLocalReferenceMap(localMaps, loaded.mapReference);
+        if (matchingLocal && matchingLocal.url !== selectedLocalUrl) {
+          setIsLoading(true);
+          try {
+            const loadedImg = await loadImageFromUrl(
+              matchingLocal.url,
+              matchingLocal.name,
+              'local-reference',
+            );
+            setSelectedLocalUrl(matchingLocal.url);
+            replaceMapImage(loadedImg);
+          } catch {
+            // Keep current raster; mismatch banner will still identify expected map
+          } finally {
+            setIsLoading(false);
+          }
+        }
+
+        const counts = countEditedHexesAcrossLayers({
+          hexes6mi: loaded.hexes6mi,
+          hexes3mi: loaded.hexes3mi,
+          hexes1mi: loaded.hexes1mi,
+        });
+        setStatusToast(
+          `Loaded "${loaded.campaignName}" (${loaded.domains.length} domains, ${loaded.settlements.length} settlements, ${loaded.features.length} features, ${counts.total} hexes).`,
+        );
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Failed to load campaign JSON file.',
+        );
+      }
+    },
+    [localMaps, selectedLocalUrl, replaceMapImage],
+  );
 
   const handleSaveCampaignFile = useCallback(() => {
     const doc = buildCurrentCampaignDocument();
@@ -614,7 +684,14 @@ export function App() {
   ]);
 
   const handleResetCampaign = useCallback(() => {
+    domainBrushBaselineRef.current = null;
     setCampaignName('Arrat Campaign');
+    setSavedMapReference(
+      mapImage.source === 'sample'
+        ? { fileName: null, width: 0, height: 0 }
+        : { fileName: mapImage.name, width: mapImage.width, height: mapImage.height },
+    );
+    setMapMismatchDismissed(false);
     setWorldHistory(
       createHistoryState({
         hexLayers: createEmptyMultiscaleLayers(),
@@ -631,7 +708,16 @@ export function App() {
     setSelectedEntity(null);
     setInteractionMode('select');
     setStatusToast('Cleared campaign hexes, domains, settlements, and features.');
-  }, []);
+  }, [mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
+
+  const handleUseCurrentMapAsReference = useCallback(() => {
+    setSavedMapReference({
+      fileName: mapImage.source === 'sample' ? null : mapImage.name,
+      width: mapImage.width,
+      height: mapImage.height,
+    });
+    setMapMismatchDismissed(false);
+  }, [mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
 
   const handleChangeDemographicRules = useCallback((nextRules: DemographicRulesConfig) => {
     setWorldHistory((prev) =>
@@ -669,6 +755,12 @@ export function App() {
       const loaded = await loadImageFromUrl(match.url, match.name, 'local-reference');
       setSelectedLocalUrl(match.url);
       replaceMapImage(loaded);
+      setSavedMapReference({
+        fileName: loaded.name,
+        width: loaded.width,
+        height: loaded.height,
+      });
+      setMapMismatchDismissed(false);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to load selected map.');
     } finally {
@@ -1465,11 +1557,15 @@ export function App() {
           return prev;
         }
 
-        return pushHistoryState(prev, {
-          ...prev.present,
-          hexLayers: nextLayers,
-          domainTerritories: nextTerritories,
-        });
+        return commitGestureHistoryState(
+          prev,
+          {
+            ...prev.present,
+            hexLayers: nextLayers,
+            domainTerritories: nextTerritories,
+          },
+          domainBrushBaselineRef.current,
+        );
       });
 
       setShowDomainBorders(true);
@@ -1510,15 +1606,27 @@ export function App() {
               p.domainId === prev.present.domainTerritories[idx].domainId,
           );
         if (unchanged && nextLayers === prev.present.hexLayers) return prev;
-        return pushHistoryState(prev, {
-          ...prev.present,
-          hexLayers: nextLayers,
-          domainTerritories: nextTerritories,
-        });
+        return commitGestureHistoryState(
+          prev,
+          {
+            ...prev.present,
+            hexLayers: nextLayers,
+            domainTerritories: nextTerritories,
+          },
+          domainBrushBaselineRef.current,
+        );
       });
     },
     [reconcileHalfDemographicsWithTerritories],
   );
+
+  const handleDomainBrushStrokeStart = useCallback(() => {
+    domainBrushBaselineRef.current = worldPresentRef.current;
+  }, []);
+
+  const handleDomainBrushStrokeEnd = useCallback(() => {
+    domainBrushBaselineRef.current = null;
+  }, []);
 
   const handlePaintDomainTargets = useCallback(
     (targets: TerritoryTarget[], action: 'assign' | 'unassign') => {
@@ -1584,10 +1692,12 @@ export function App() {
   }, []);
 
   const handleUndo = useCallback(() => {
+    domainBrushBaselineRef.current = null;
     setWorldHistory((prev) => undoHistoryState(prev));
   }, []);
 
   const handleRedo = useCallback(() => {
+    domainBrushBaselineRef.current = null;
     setWorldHistory((prev) => redoHistoryState(prev));
   }, []);
 
@@ -1995,6 +2105,8 @@ export function App() {
           onEntityMove={handleEntityMove}
           onPaintHexes={handlePaintHexes}
           onPaintDomainTargets={handlePaintDomainTargets}
+          onDomainBrushStrokeStart={handleDomainBrushStrokeStart}
+          onDomainBrushStrokeEnd={handleDomainBrushStrokeEnd}
           onClearSelection={handleClearSelection}
           onMapClick={handleMapClick}
           onToggleGridShortcut={handleToggleGrid}
@@ -2212,7 +2324,60 @@ export function App() {
           </div>
         )}
 
+        {mapRefMatch.status === 'mismatch' &&
+          !mapMismatchDismissed &&
+          interactionMode === 'select' &&
+          !gridTooDenseToDraw && (
+            <aside
+              id="map-reference-mismatch-notice"
+              className="floating-notice"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="floating-notice-text">
+                <strong>Expected campaign map:</strong>{' '}
+                {mapRefMatch.expected.fileName
+                  ? `"${mapRefMatch.expected.fileName}"`
+                  : 'Original map'}
+                {mapRefMatch.expected.width > 0 && mapRefMatch.expected.height > 0
+                  ? ` (${mapRefMatch.expected.width} × ${mapRefMatch.expected.height})`
+                  : ''}
+                . Currently displaying <em>{mapRefMatch.displayedName}</em> (
+                {mapRefMatch.displayedWidth} × {mapRefMatch.displayedHeight}). Saved reference is
+                preserved until you open or choose a map.
+              </div>
+              <button
+                id="reopen-expected-map-btn"
+                type="button"
+                className="btn btn-xs"
+                onClick={() => mapFileInputRef.current?.click()}
+              >
+                Open Map…
+              </button>
+              {mapImage.source !== 'sample' && (
+                <button
+                  id="use-current-map-ref-btn"
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={handleUseCurrentMapAsReference}
+                >
+                  Use Current
+                </button>
+              )}
+              <button
+                id="dismiss-map-mismatch-btn"
+                type="button"
+                className="btn-dismiss"
+                aria-label="Dismiss map mismatch notice"
+                onClick={() => setMapMismatchDismissed(true)}
+              >
+                ×
+              </button>
+            </aside>
+          )}
+
         {mapImage.source === 'sample' &&
+          mapRefMatch.status !== 'mismatch' &&
           !sampleNoticeDismissed &&
           interactionMode === 'select' &&
           !gridTooDenseToDraw && (

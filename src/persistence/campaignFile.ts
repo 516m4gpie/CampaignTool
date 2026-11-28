@@ -1214,3 +1214,112 @@ export function buildCampaignDownloadFilename(campaignName: string): string {
     .replace(/^-+|-+$/g, '');
   return `${slug || 'c1028-campaign'}.c1028.json`;
 }
+
+export function hasSavedMapReference(ref: CampaignMapReference | null | undefined): boolean {
+  if (!ref) return false;
+  return Boolean(ref.fileName && ref.fileName.trim().length > 0) || (ref.width > 0 && ref.height > 0);
+}
+
+/**
+ * Finds a discovered local reference map matching the campaign's saved
+ * `mapReference.fileName` (exact match first, then case-insensitive).
+ */
+export function findMatchingLocalReferenceMap<T extends { name: string }>(
+  localMaps: readonly T[],
+  mapReference: CampaignMapReference | null | undefined,
+): T | null {
+  const expected = mapReference?.fileName?.trim();
+  if (!expected) return null;
+  const exact = localMaps.find((entry) => entry.name === expected);
+  if (exact) return exact;
+  const lower = expected.toLowerCase();
+  return localMaps.find((entry) => entry.name.toLowerCase() === lower) ?? null;
+}
+
+export type MapReferenceMatchResult =
+  | { status: 'none' }
+  | { status: 'matched' }
+  | {
+      status: 'mismatch';
+      reason: 'missing-raster' | 'different-file' | 'different-dimensions';
+      expected: CampaignMapReference;
+      displayedName: string;
+      displayedWidth: number;
+      displayedHeight: number;
+    };
+
+/**
+ * Compares the campaign's saved `mapReference` against the currently displayed
+ * raster image so pixel-anchored overlays never silently appear on the wrong
+ * background without telling the GM which map the campaign expects.
+ */
+export function evaluateMapReferenceMatch(
+  savedRef: CampaignMapReference,
+  displayed: {
+    name: string;
+    width: number;
+    height: number;
+    source: 'sample' | 'file' | 'local-reference';
+  },
+): MapReferenceMatchResult {
+  if (!hasSavedMapReference(savedRef)) {
+    return { status: 'none' };
+  }
+
+  const expectedName = savedRef.fileName?.trim() || null;
+  const hasExpectedDims = savedRef.width > 0 && savedRef.height > 0;
+
+  if (expectedName !== null) {
+    if (displayed.source === 'sample') {
+      return {
+        status: 'mismatch',
+        reason: 'missing-raster',
+        expected: savedRef,
+        displayedName: displayed.name,
+        displayedWidth: displayed.width,
+        displayedHeight: displayed.height,
+      };
+    }
+    if (displayed.name.trim().toLowerCase() !== expectedName.toLowerCase()) {
+      return {
+        status: 'mismatch',
+        reason: 'different-file',
+        expected: savedRef,
+        displayedName: displayed.name,
+        displayedWidth: displayed.width,
+        displayedHeight: displayed.height,
+      };
+    }
+    if (
+      hasExpectedDims &&
+      (displayed.width !== savedRef.width || displayed.height !== savedRef.height)
+    ) {
+      return {
+        status: 'mismatch',
+        reason: 'different-dimensions',
+        expected: savedRef,
+        displayedName: displayed.name,
+        displayedWidth: displayed.width,
+        displayedHeight: displayed.height,
+      };
+    }
+    return { status: 'matched' };
+  }
+
+  if (
+    hasExpectedDims &&
+    (displayed.width !== savedRef.width || displayed.height !== savedRef.height)
+  ) {
+    return {
+      status: 'mismatch',
+      reason: 'different-dimensions',
+      expected: savedRef,
+      displayedName: displayed.name,
+      displayedWidth: displayed.width,
+      displayedHeight: displayed.height,
+    };
+  }
+
+  return { status: 'matched' };
+}
+

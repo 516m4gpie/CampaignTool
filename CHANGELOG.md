@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.3 — 2026-11-28 (Review increment C: editing & persistence stability)
+
+Addresses findings #6, #12, and #13 of the external code review. Save format unchanged (`schemaVersion: 6`).
+
+- **Saved map reference preserved independently of the active raster (#6):** `App` now keeps `savedMapReference` separate from the displayed `mapImage`. Reloading a campaign whose raster was opened via the file picker—or importing a JSON campaign while viewing the sample sheet—no longer overwrites `mapReference` with sample-sheet metadata. Startup and JSON import match `savedMapReference.fileName` against discovered local `references/` maps (`findMatchingLocalReferenceMap`), and a clear notice (`#map-reference-mismatch-notice`) identifies the expected map filename and dimensions with **Open Map…** / **Use Current** actions whenever the displayed raster differs.
+- **Deterministic settlement ownership on half-hex split lines (#12):** `findDirectDomainAtPoint` (`src/politics/domains.ts`) now breaks split-line ties (`|dot| ≤ 1e-9`) deterministically in favor of the `positive` half (matching `resolveHalfSideForPoint`), independent of live territory array order or `serializeCampaignDocument` sorting. Lone half-hexes still own points on their split line. Domain summaries, demographics, and fiscal ledger income remain stable across save and reload.
+- **Territory brush drags grouped into a single undo step (#13):** Added pure, StrictMode-safe `replacePresentHistoryState` and `commitGestureHistoryState` (`src/campaign/hexData.ts`) plus stroke start/end hooks in `MapViewport`. A continuous territory paint/erase drag (even painting hundreds of 1-mile pieces) keeps live feedback while consuming only 1 undo step; one **Undo** restores the exact pre-drag state and one **Redo** restores the full drag.
+
 ## 0.10.2 — 2026-11-28 (Review increment B: demographic override correctness)
 
 Addresses findings #1 and #2 of the external code review. Backwards-compatible with `schemaVersion: 6` (additive optional `HexDemographics.explicitOverride?: boolean`).

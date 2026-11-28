@@ -502,6 +502,47 @@ export function pushHistoryState<T>(
   };
 }
 
+/**
+ * Replaces `present` in place without adding an undo entry, preserving `past`
+ * and clearing `future` (used for live feedback on subsequent steps of a
+ * multi-event gesture such as a territory brush drag).
+ */
+export function replacePresentHistoryState<T>(
+  history: UndoRedoState<T>,
+  next: T,
+): UndoRedoState<T> {
+  return {
+    past: history.past,
+    present: next,
+    future: [],
+  };
+}
+
+/**
+ * Commits a state transition that may be part of a continuous gesture (e.g. a
+ * brush drag). When `gestureBaseline` is non-null:
+ * - If `gestureBaseline` is already at the top of `history.past`, this is a
+ *   continuation of the same gesture, so `present` is replaced in place.
+ * - Otherwise this is the first real edit of the gesture, so `history.present`
+ *   (the pre-gesture state) is pushed once onto `past`.
+ * Pure and StrictMode-safe (does not rely on mutating refs inside updaters).
+ */
+export function commitGestureHistoryState<T>(
+  history: UndoRedoState<T>,
+  next: T,
+  gestureBaseline: T | null,
+  limit = DEFAULT_HISTORY_LIMIT,
+): UndoRedoState<T> {
+  if (
+    gestureBaseline !== null &&
+    history.past.length > 0 &&
+    history.past[history.past.length - 1] === gestureBaseline
+  ) {
+    return replacePresentHistoryState(history, next);
+  }
+  return pushHistoryState(history, next, limit);
+}
+
 export function undoHistoryState<T>(history: UndoRedoState<T>): UndoRedoState<T> {
   if (history.past.length === 0) return history;
   const previous = history.past[history.past.length - 1];

@@ -584,8 +584,55 @@ export function removeDomainCascade(
 const RESOLUTION_PRIORITY: readonly HexResolutionMiles[] = [1, 3, 6] as const;
 
 /**
+ * Computes a deterministic preference score for a matching piece at a point.
+ * When a point lies on a half-hex split line (|dot| <= 1e-9), both halves pass
+ * `isPointInTerritoryPiece`; preferring the `'positive'` side matches
+ * `resolveHalfSideForPoint` (`dot >= 0 => 'positive'`) and stays invariant
+ * across live territory mutations and `serializeCampaignDocument` sorting.
+ */
+function compareMatchingPiecesAtPoint(
+  a: DomainTerritoryPiece,
+  b: DomainTerritoryPiece,
+  point: Point,
+  hexCenter: Point,
+): number {
+  // Full hex takes precedence over a half-hex if both ever appeared defensively
+  if (a.part.kind !== b.part.kind) {
+    return a.part.kind === 'full' ? -1 : 1;
+  }
+  if (a.part.kind === 'half' && b.part.kind === 'half') {
+    const na = getSplitAxisNormal(a.part.axis);
+    const nb = getSplitAxisNormal(b.part.axis);
+    const signedA =
+      ((point.x - hexCenter.x) * na.x + (point.y - hexCenter.y) * na.y) *
+      (a.part.side === 'positive' ? 1 : -1);
+    const signedB =
+      ((point.x - hexCenter.x) * nb.x + (point.y - hexCenter.y) * nb.y) *
+      (b.part.side === 'positive' ? 1 : -1);
+
+    // If one point is strictly deeper inside its half-plane beyond boundary epsilon, it wins
+    if (Math.abs(signedA - signedB) > 1e-9) {
+      return signedB - signedA;
+    }
+
+    // On the split line itself (|dot| <= 1e-9), 'positive' deterministically wins
+    // (consistent with resolveHalfSideForPoint).
+    if (a.part.side !== b.part.side) {
+      return a.part.side === 'positive' ? -1 : 1;
+    }
+    if (a.part.axis !== b.part.axis) {
+      return a.part.axis.localeCompare(b.part.axis);
+    }
+  }
+  return a.id.localeCompare(b.id) || a.domainId.localeCompare(b.domainId);
+}
+
+/**
  * Finds the direct owning domain at a canonical image-pixel point, checking
  * finest resolution first (1-mi overrides 3-mi, which overrides 6-mi).
+ * On a half-hex split line where both halves match, applies an explicit
+ * array-order-independent tie-break (`positive` side wins, matching
+ * `resolveHalfSideForPoint`).
  */
 export function findDirectDomainAtPoint(
   point: Point,
@@ -596,6 +643,8 @@ export function findDirectDomainAtPoint(
   for (const res of RESOLUTION_PRIORITY) {
     const cfg = gridConfigForResolution(baseConfig, res);
     const coord = imagePointToHex(point, cfg, calibration);
+    let best: DomainTerritoryPiece | null = null;
+    let hexCenter: Point | null = null;
     for (const piece of territories) {
       if (
         piece.resolution === res &&
@@ -603,8 +652,20 @@ export function findDirectDomainAtPoint(
         piece.r === coord.r &&
         isPointInTerritoryPiece(point, piece, baseConfig, calibration)
       ) {
-        return { domainId: piece.domainId, piece };
+        if (!best) {
+          best = piece;
+        } else {
+          if (!hexCenter) {
+            hexCenter = hexToImagePoint(coord, cfg, calibration);
+          }
+          if (compareMatchingPiecesAtPoint(piece, best, point, hexCenter) < 0) {
+            best = piece;
+          }
+        }
       }
+    }
+    if (best) {
+      return { domainId: best.domainId, piece: best };
     }
   }
   return null;

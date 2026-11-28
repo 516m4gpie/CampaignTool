@@ -109,6 +109,8 @@ interface MapViewportProps {
   onEntityMove: (entity: WorldEntityRef, nextImagePoint: Point) => void;
   onPaintHexes: (coords: AxialCoord[], action: 'add' | 'remove') => void;
   onPaintDomainTargets: (targets: TerritoryTarget[], action: 'assign' | 'unassign') => void;
+  onDomainBrushStrokeStart?: () => void;
+  onDomainBrushStrokeEnd?: () => void;
   onClearSelection: () => void;
   onMapClick: (imagePoint: Point) => void;
   onToggleGridShortcut: () => void;
@@ -230,6 +232,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       onEntityMove,
       onPaintHexes,
       onPaintDomainTargets,
+      onDomainBrushStrokeStart,
+      onDomainBrushStrokeEnd,
       onClearSelection,
       onMapClick,
       onToggleGridShortcut,
@@ -953,6 +957,10 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           entityOriginImagePoint: entityOrigin,
         };
 
+        if (isDomainBrushMode) {
+          onDomainBrushStrokeStart?.();
+        }
+
         if (isBrushMode && isPointInsideImage(imagePt, getImageSize())) {
           const coord = imagePointToHex(
             imagePt,
@@ -976,6 +984,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           );
         }
       } else {
+        if (pointerDownOriginRef.current?.isDomainBrushStroke) {
+          onDomainBrushStrokeEnd?.();
+        }
         pointerDownOriginRef.current = null;
         if (draggingEntityRef.current) {
           draggingEntityRef.current = null;
@@ -1144,6 +1155,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
       activePointersRef.current.delete(event.pointerId);
       if (origin && origin.id === event.pointerId) {
+        if (origin.isDomainBrushStroke) {
+          onDomainBrushStrokeEnd?.();
+        }
         pointerDownOriginRef.current = null;
       }
       if (activePointersRef.current.size < 2) {
