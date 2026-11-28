@@ -74,12 +74,15 @@ import type { Point } from './map/viewport';
 import {
   CAMPAIGN_SCHEMA_VERSION,
   buildCampaignDownloadFilename,
-  loadCampaignFromStorage,
+  CAMPAIGN_STORAGE_KEY,
+  CAMPAIGN_STORAGE_KEYS_IN_PRIORITY,
+  loadCampaignStartup,
   parseAndMigrateCampaignDocument,
-  saveCampaignToStorage,
   serializeCampaignDocument,
   type CampaignDocumentV6,
 } from './persistence/campaignFile';
+import { useCampaignAutosave } from './persistence/useCampaignAutosave';
+import { AutosaveBanner } from './components/AutosaveBanner';
 import {
   HEX_SPLIT_AXES,
   assignTerritoryPieces,
@@ -134,9 +137,8 @@ export function App() {
   const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  const [initialCampaign] = useState<CampaignDocumentV6>(() =>
-    loadCampaignFromStorage(window.localStorage),
-  );
+  const [startupLoad] = useState(() => loadCampaignStartup(window.localStorage));
+  const initialCampaign: CampaignDocumentV6 = startupLoad.doc;
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
   const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>({
     ...initialCampaign.grid,
@@ -189,6 +191,9 @@ export function App() {
     createSampleCartographicMap(),
   );
   const [localMaps, setLocalMaps] = useState<LocalReferenceMapEntry[]>([]);
+  // Autosave waits for startup local-map discovery so the transient sample map
+  // reference is never written over the stored one on mount.
+  const [initialMapSettled, setInitialMapSettled] = useState<boolean>(false);
   const [selectedLocalUrl, setSelectedLocalUrl] = useState<string>('');
   const [scale, setScale] = useState<number>(1);
   const [cursorPoint, setCursorPoint] = useState<Point | null>(null);
@@ -425,9 +430,37 @@ export function App() {
     demographicRules,
   ]);
 
-  useEffect(() => {
-    saveCampaignToStorage(window.localStorage, buildCurrentCampaignDocument());
-  }, [buildCurrentCampaignDocument]);
+  const autosave = useCampaignAutosave({
+    storage: window.localStorage,
+    initialFailures: startupLoad.failures,
+    initialRevision: startupLoad.revision,
+    initialStoredDocument:
+      startupLoad.sourceKey === CAMPAIGN_STORAGE_KEY ? startupLoad.doc : null,
+    enabled: initialMapSettled,
+    buildDocument: buildCurrentCampaignDocument,
+  });
+
+  const handleDownloadUnreadableStorage = useCallback(() => {
+    for (const key of CAMPAIGN_STORAGE_KEYS_IN_PRIORITY) {
+      if (!startupLoad.failures.some((f) => f.key === key)) continue;
+      let raw: string | null = null;
+      try {
+        raw = window.localStorage.getItem(key);
+      } catch {
+        raw = null;
+      }
+      if (raw == null) continue;
+      const blob = new Blob([raw], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `unreadable-${key}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }, [startupLoad.failures]);
 
   useEffect(() => {
     if (!statusToast) return;
@@ -455,8 +488,14 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     async function initLocalMaps() {
-      const discovered = await fetchLocalReferenceMaps();
-      if (cancelled || discovered.length === 0) return;
+      const discovered = await fetchLocalReferenceMaps().catch(
+        () => [] as LocalReferenceMapEntry[],
+      );
+      if (cancelled) return;
+      if (discovered.length === 0) {
+        setInitialMapSettled(true);
+        return;
+      }
       setLocalMaps(discovered);
       const first = discovered[0];
       setIsLoading(true);
@@ -473,7 +512,10 @@ export function App() {
           setErrorMessage(err instanceof Error ? err.message : 'Failed to load local map.');
         }
       } finally {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled) {
+          setIsLoading(false);
+          setInitialMapSettled(true);
+        }
       }
     }
     void initLocalMaps();
@@ -2210,6 +2252,15 @@ export function App() {
             </button>
           </div>
         )}
+
+        <AutosaveBanner
+          state={autosave.state}
+          onExportJson={handleSaveCampaignFile}
+          onRetry={autosave.retry}
+          onOverwriteStorage={autosave.overwriteStorage}
+          onDownloadUnreadable={handleDownloadUnreadableStorage}
+          onReloadLatest={() => window.location.reload()}
+        />
 
         {errorMessage && (
           <div id="error-banner" className="error-banner" role="alert">

@@ -47,6 +47,7 @@ import {
   HexDemographicsSection,
 } from './DemographicControls';
 import { HexLandValueSection } from './EconomyControls';
+import { CAMPAIGN_SCHEMA_VERSION } from '../persistence/campaignFile';
 import type { MapInteractionMode } from './MapViewport';
 import {
   HexSettlementsAndFeaturesSection,
@@ -1203,8 +1204,9 @@ export function HexInspectorPanel({
           </div>
 
           <p className="field-hint">
-            Auto-saves in this browser (v5 multiscale + domains + demographics format). Export JSON
-            for portable backups independent of map images.
+            Auto-saves in this browser (campaign schema v{CAMPAIGN_SCHEMA_VERSION}). A persistent
+            warning appears if autosave fails or is paused. Export JSON for portable backups
+            independent of map images.
           </p>
 
           {!confirmResetCampaign ? (

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.1 — 2026-11-28 (Review increment A: autosave & persistence safety)
+
+Addresses findings #3, #4, #5 and #15 of the external code review. Save format unchanged (`schemaVersion: 6`).
+
+- **Failed autosave is no longer silent:** `saveCampaignToStorage` returns a status (`ok` / `error` / `conflict`). A persistent banner shows quota or storage errors, the last successful autosave time, and **Export JSON** / **Retry**. Closing the tab with unsaved edits triggers a browser warning.
+- **Startup never overwrites an unreadable save:** `loadCampaignStartup` tells missing storage apart from unreadable storage, still tries the older legacy keys, and pauses autosave whenever a key could not be read. The GM can download the raw stored data or explicitly overwrite it.
+- **Stale tabs cannot overwrite newer saves:** a revision token in `c1028.campaign.v6.meta` is checked before every write, and `storage` events are watched as well. An older tab pauses (this also covers view-only changes such as switching resolution) and offers **Reload latest** or an explicit overwrite.
+- **Docs:** the README and inspector now state Stage 10 / schema v6 consistently.
+
 ## 0.10.0 — 2026-11-27 (Stage 10: ACKS II + C1028 Domain Revenue, Expenses, Land Value & Fiscal Ledger)
 
 - **Stage 8 Urban Racial Trade Bonus Fix (`src/campaign/worldEntities.ts`, `src/simulation/demographicTypes.ts`, `RULES.md` §3.6):**

@@ -1023,67 +1023,151 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
 }
 
 /**
- * Loads the persisted campaign from browser storage, automatically migrating
- * v5, v4, v3, v2, v1, or Stage 2 grid/calibration settings if v6 storage is absent.
+ * Small companion key holding the revision token of the last successful
+ * autosave. Every successful `saveCampaignToStorage` rewrites it, so a tab can
+ * detect that another tab has written since it last loaded/saved without
+ * parsing the (potentially large) campaign document.
  */
-export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV6 {
-  try {
-    const savedV6 = storage.getItem(CAMPAIGN_STORAGE_KEY);
-    if (savedV6) {
-      return parseAndMigrateCampaignDocument(savedV6);
-    }
+export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v6.meta';
 
-    const savedV5 = storage.getItem(LEGACY_V5_STORAGE_KEY);
-    if (savedV5) {
-      return parseAndMigrateCampaignDocument(savedV5);
-    }
+/** Campaign storage keys in recovery priority order (newest schema first). */
+export const CAMPAIGN_STORAGE_KEYS_IN_PRIORITY: readonly string[] = [
+  CAMPAIGN_STORAGE_KEY,
+  LEGACY_V5_STORAGE_KEY,
+  LEGACY_V4_STORAGE_KEY,
+  LEGACY_V3_STORAGE_KEY,
+  LEGACY_V2_STORAGE_KEY,
+  LEGACY_V1_STORAGE_KEY,
+  LEGACY_STAGE2_STORAGE_KEY,
+];
 
-    const savedV4 = storage.getItem(LEGACY_V4_STORAGE_KEY);
-    if (savedV4) {
-      return parseAndMigrateCampaignDocument(savedV4);
-    }
-
-    const savedV3 = storage.getItem(LEGACY_V3_STORAGE_KEY);
-    if (savedV3) {
-      return parseAndMigrateCampaignDocument(savedV3);
-    }
-
-    const savedV2 = storage.getItem(LEGACY_V2_STORAGE_KEY);
-    if (savedV2) {
-      return parseAndMigrateCampaignDocument(savedV2);
-    }
-
-    const savedV1 = storage.getItem(LEGACY_V1_STORAGE_KEY);
-    if (savedV1) {
-      return parseAndMigrateCampaignDocument(savedV1);
-    }
-
-    const legacyStage2 = storage.getItem(LEGACY_STAGE2_STORAGE_KEY);
-    if (legacyStage2) {
-      const parsed = JSON.parse(legacyStage2) as {
-        config?: unknown;
-        calibration?: unknown;
-      };
-      return createInitialCampaignDocument({
-        grid: sanitizeGridConfig(parsed.config),
-        calibration: sanitizeCalibration(parsed.calibration),
-      });
-    }
-  } catch {
-    // Fall back cleanly if local storage contains corrupted data
-  }
-
-  return createInitialCampaignDocument();
+export interface CampaignStorageReadFailure {
+  key: string;
+  error: string;
 }
 
-export function saveCampaignToStorage(
-  storage: Pick<Storage, 'setItem'>,
-  doc: CampaignDocumentV6,
-): void {
+export interface CampaignStartupLoad {
+  /** Recovered campaign, or a fresh campaign when nothing could be recovered. */
+  doc: CampaignDocumentV6;
+  /** Storage key the campaign was recovered from; `null` for a fresh campaign. */
+  sourceKey: string | null;
+  /**
+   * Keys that held data which could not be read. When non-empty, the caller
+   * must not autosave until the GM explicitly decides, because the first
+   * write would replace the unreadable entry.
+   */
+  failures: CampaignStorageReadFailure[];
+  /** Revision token present in storage at load time (`null` if none). */
+  revision: string | null;
+}
+
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Reads the raw revision token written alongside the last successful autosave. */
+export function readStoredCampaignRevision(storage: Pick<Storage, 'getItem'>): string | null {
   try {
-    storage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(doc));
+    return storage.getItem(CAMPAIGN_STORAGE_META_KEY);
   } catch {
-    // Ignore quota or restricted storage errors
+    return null;
+  }
+}
+
+/**
+ * Loads the persisted campaign from browser storage, distinguishing missing
+ * storage from failed recovery. Tries each key from newest to oldest schema;
+ * an unreadable key is recorded in `failures` and recovery continues with the
+ * next legacy key rather than silently falling back to a blank campaign.
+ */
+export function loadCampaignStartup(storage: Pick<Storage, 'getItem'>): CampaignStartupLoad {
+  const failures: CampaignStorageReadFailure[] = [];
+  const revision = readStoredCampaignRevision(storage);
+
+  for (const key of CAMPAIGN_STORAGE_KEYS_IN_PRIORITY) {
+    let raw: string | null;
+    try {
+      raw = storage.getItem(key);
+    } catch (err) {
+      failures.push({ key, error: `Could not read browser storage: ${describeError(err)}` });
+      continue;
+    }
+    if (!raw) continue;
+
+    try {
+      if (key === LEGACY_STAGE2_STORAGE_KEY) {
+        const parsed = JSON.parse(raw) as { config?: unknown; calibration?: unknown };
+        const doc = createInitialCampaignDocument({
+          grid: sanitizeGridConfig(parsed?.config),
+          calibration: sanitizeCalibration(parsed?.calibration),
+        });
+        return { doc, sourceKey: key, failures, revision };
+      }
+      return { doc: parseAndMigrateCampaignDocument(raw), sourceKey: key, failures, revision };
+    } catch (err) {
+      failures.push({ key, error: describeError(err) });
+    }
+  }
+
+  return { doc: createInitialCampaignDocument(), sourceKey: null, failures, revision };
+}
+
+/**
+ * Loads the persisted campaign from browser storage, automatically migrating
+ * v5, v4, v3, v2, v1, or Stage 2 grid/calibration settings if v6 storage is absent.
+ * Convenience wrapper around `loadCampaignStartup` that discards failure details.
+ */
+export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV6 {
+  return loadCampaignStartup(storage).doc;
+}
+
+export type CampaignSaveResult =
+  | { ok: true; revision: string; savedAt: string }
+  | { ok: false; reason: 'conflict'; storedRevision: string | null }
+  | { ok: false; reason: 'error'; error: string };
+
+export interface SaveCampaignOptions {
+  /**
+   * Revision this tab last loaded or wrote. When provided (including `null`),
+   * the save is refused with `reason: 'conflict'` if storage holds a different
+   * revision, i.e. another tab has written since. Omit to overwrite
+   * unconditionally (explicit GM choice).
+   */
+  expectedRevision?: string | null;
+}
+
+function generateRevisionToken(updatedAt: string): string {
+  const random =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+  return JSON.stringify({ updatedAt, token: random });
+}
+
+/**
+ * Writes the campaign to browser storage and reports the outcome. Never
+ * throws: quota and restricted-storage errors are returned as
+ * `{ ok: false, reason: 'error' }` so the UI can show an unsaved state.
+ */
+export function saveCampaignToStorage(
+  storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>>,
+  doc: CampaignDocumentV6,
+  options: SaveCampaignOptions = {},
+): CampaignSaveResult {
+  try {
+    if (options.expectedRevision !== undefined && typeof storage.getItem === 'function') {
+      const stored = readStoredCampaignRevision(storage as Pick<Storage, 'getItem'>);
+      if (stored !== options.expectedRevision) {
+        return { ok: false, reason: 'conflict', storedRevision: stored };
+      }
+    }
+    const serialized = serializeCampaignDocument(doc);
+    const revision = generateRevisionToken(doc.updatedAt);
+    storage.setItem(CAMPAIGN_STORAGE_KEY, serialized);
+    storage.setItem(CAMPAIGN_STORAGE_META_KEY, revision);
+    return { ok: true, revision, savedAt: doc.updatedAt };
+  } catch (err) {
+    return { ok: false, reason: 'error', error: describeError(err) };
   }
 }
 
