@@ -115,10 +115,16 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
 - **Current implemented C1028 invariants (Stages 8 & 10):**
   - C1028 uses **free medieval miner families, not slave work gangs** (`BtA` p. 220 work-gang morale penalties do not apply).
   - Miner families are part of total population (`totalFamilies = rural + miner + urban`), deducted from agricultural cap slots, never double-counted, and currently entered via Stage 10's `manualMiningRevenueGp` placeholder until Stage 9 is authorized.
-- **`[Proposed — Awaiting GM Adjudication]` C1028 Medieval Human Mining, Quarrying & *Bergrecht* Rules (`docs/HUMAN_MINING_AND_BERGRECHT.md`):**
-  - Defines three compatible labor regimes preserving dwarven craftsman superiority: **Model A** Seasonal Farmer-Miners (*Bergsmän*, `50%` upland farm + `50%` off-season mining, `Seas_LR 5–8 gp`), **Model B** Full-Time Free Miners (*Bergknappen*, `0.70×` Dwarf Gross, `FT_LR 9–17 gp`, `100+` sustainable cap vs. `200+` dwarven), and **Model C** Dwarven *BtA* Vaults (unmodified `10–20 gp`).
-  - Adds **4 optional *Bergrecht* charter tiers** (Tier 1 Direct Control, Tier 2 Customary *Bergordnung* / `1/3` serf, Tier 3 Full *Bergfreiheit* / `128` *Kuxe* with `10%` *Zehnt* + `5%` Mint Preemption on Ag/El/Au + `4/128` *Erbkux* to surface owner/Church, Tier 4 Chartered *Freie Bergstadt*), woodland coppice charcoal cap (`100` FT / `200` Seasonal smelters before `BtA` Despoiling), quarry transport friction, and full `RULES.md` §3.7–§3.8 conservation & `JJ` p. 406 Campaign XP compatibility.
-  - Remains **proposed** until GM adjudication of the 7 decision points in `docs/HUMAN_MINING_AND_BERGRECHT.md` §8.
+- **`[GM Ratified 2026-11-29 — Ready for Stage 9]` C1028 Medieval Human Mining, Quarrying & *Bergrecht* Rules (`docs/HUMAN_MINING_AND_BERGRECHT.md`):**
+  - Defines three compatible labor regimes preserving dwarven craftsman superiority: **Model A** Seasonal Farmer-Miners (*Bergsmän*, `50%` upland farm + `50%` off-season mining, `Seas_LR 5–8 gp`), **Model B** Full-Time Free Miners (*Bergknappen*, **`0.70×` Dwarf Gross**, `FT_LR 9–17 gp`, `100+` sustainable cap vs. `200+` dwarven), and **Model C** Dwarven *BtA* Vaults (unmodified `10–20 gp`).
+  - **GM-Ratified Campaign Defaults & Toggleable Stage 9 Options (`docs/HUMAN_MINING_AND_BERGRECHT.md` §8):**
+    1. **Efficiency:** `0.70×` Dwarf Gross (`FT_LR 9–17`, `Seas_LR 5–8`).
+    2. **Seasonal *Bergsmän* Ag Cap Slot (Toggleable):** `1.0` (default) or `0.5` agricultural cap slot per Seasonal family.
+    3. **Default *Bergrecht* Charter Tier:** Tier 2 (*Bergordnung*) for Iron/Copper/Stone; Tier 3 (*Bergfreiheit*) for Silver/Gold/Gems/Salt (always overridable per mine).
+    4. **Crown *Bergregal* Royalty Preset (Toggleable w/ inline UI descriptions):** Saxon/German (`10%` *Zehnt* + `5%` Mint Preemption on Ag/El/Au + `4/128` *Erbkux*, default) vs. Bohemian *Ius Regale Montanorum* (`12.5%` *Urbura* + `10%` Mint Preemption + `4/128` *Erbkux*), plus custom overrides.
+    5. **Quarry Transport Friction (Toggleable in campaign map/setup view):** `-50%` landlocked Standard Stone (`-2 gp` Prized) unless river/sea or `≤ 24` mi from Town/Castle build (default `on`), or flat `FT_LR 9` / `Seas_LR 5`.
+    6. **Woodland Charcoal Cap:** Forested hexes sustain `100` FT / `200` Seasonal smelters via managed coppice before `BtA` p. 216 Despoiling triggers.
+    7. **Human Industrial Improvement Cap (Timeline-Aware):** `+2 gp` FT / `+1 gp` Seasonal at `33 gp × Cap` when human water-powered blast furnaces & stamp-mills are unlocked for the campaign timeline (early-timeline toggle caps humans at `+1 gp`; **Dwarves always have them available** up to `+4 gp`).
 
 ### 3.6 Urban revenue & morale homebrew (Stage 8 + Stage 10 Fix — Verified & Implemented)
 - **Non-stacking urban racial trade bonus (`JJ` p. 404 + GM ruling):** A settlement receives **at most a single `+0.5 gp/urban family/mo`** trade bonus (configurable `racialTradeBonusGp`, default `0.5`) if **either**:
@@ -172,10 +178,11 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
 
 ## 4. Open / Unresolved Rule Questions
 
-1. **Historical productivity of medieval mining & *Bergrecht* charters (pre-Stage 9 design complete — awaiting GM adjudication):** Research and full C1028 homebrew specification completed in `docs/HUMAN_MINING_AND_BERGRECHT.md` (backed by `agent-forum` #14). Awaiting GM adjudication on the 7 decision points in `docs/HUMAN_MINING_AND_BERGRECHT.md` §8 before Stage 9 software implementation.
-2. **Major-river growth-limit multiplier:** exact default multiplier value (configurable, currently `1.0`).
-3. **Separate city morale score (Stage 11):** exact default size threshold for independent urban morale (configurable).
-4. **Church share rounding convention:** currently GM-configurable (`round` default, `floor`, `ceil`).
+1. **Major-river growth-limit multiplier:** exact default multiplier value (configurable, currently `1.0`).
+2. **Separate city morale score (Stage 11):** exact default size threshold for independent urban morale (configurable).
+3. **Church share rounding convention:** currently GM-configurable (`round` default, `floor`, `ceil`).
+
+*Resolved 2026-11-29 (see §3.5 & `docs/HUMAN_MINING_AND_BERGRECHT.md` §8):* medieval human mining efficiency (`0.70×` Dwarf Gross → `FT_LR 9–17`, `Seas_LR 5–8`), toggleable Seasonal *Bergsmän* ag-cap slot (`1.0` default / `0.5`), split default *Bergrecht* charter tiers (T2 Iron/Copper/Stone, T3 Silver/Gold/Gems/Salt), selectable *Bergregal* royalty preset with inline UI descriptions (Saxon `10%+5%` default vs. Bohemian `12.5%+10%`), toggleable quarry transport friction in campaign map setup, woodland coppice cap (`100` FT / `200` Seasonal before Despoiling), and timeline-gated human hydraulic improvements (`+2 gp` FT / `+1 gp` Seasonal when water blast furnaces & stamp-mills are unlocked; Dwarves always have them up to `+4 gp`).
 
 *Resolved 2026-11-27 (see §3):* full terrain × river land value table (including `scrubland`, `dense_forest`, `tundra`), Class III/IV cutoff (`2,500`), `personsPerFamily` (`5`), C1028 growth limits (`340/700/1,400`), major-river scaling form (multiplier), separate city morale score concept, non-stacking `+0.5 gp` urban racial trade bonus (`JJ` p. 404 `5%` non-human cut-off OR elven/dwarven settlement), serf-equivalent vs. freeholder-equivalent fiscal accounting, church-family freeholder secular revenue vs. separate church-estate landlord readout vs. pooled serfdom morale, `JJ` p. 406 Income for XP Purposes, miner non-serf status, settlement Customize overrides.
 

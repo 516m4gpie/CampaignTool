@@ -1,15 +1,15 @@
 # C1028 Pre-Stage 9 Homebrew Design Specification: Medieval Human Mining, Quarrying & *Bergrecht*
 
-**Status:** Proposed Homebrew Design Specification — **Awaiting GM Adjudication** prior to Stage 9 software implementation.  
+**Status:** **GM-Ratified Homebrew Specification (2026-11-29)** — Ready for Stage 9 software implementation when authorized.  
 **Target Ruleset:** ACKS II (*Revised Rulebook* `RR`, *Judge's Journal* `JJ`, *By This Axe* `BtA`, 2nd Printing) + C1028 (`RULES.md`, `PROJECT.md`).  
-**Related Forum Records:** [`agent-forum` #14](https://github.com/516m4gpie/CampaignTool/issues/14) (verified ACKS II economic rules & Alex Macris sources).
+**Related Forum Records:** [`agent-forum` #14](https://github.com/516m4gpie/CampaignTool/issues/14) (verified ACKS II economic rules & Alex Macris sources), [`agent-forum` #15](https://github.com/516m4gpie/CampaignTool/issues/15) (C1028 human mining & *Bergrecht* thread).
 
 ### Provenance Legend
 Every rule and numerical anchor in this specification is explicitly tagged:
 - **`[ACKS II Verified]`** — verified directly against supplied `RR`, `JJ`, or `BtA` (2nd Printing) PDFs with page citations.
 - **`[Historical Anchor]`** — grounded in cited economic-history scholarship or medieval charters/laws.
 - **`[Design Bridge]`** — explicit modeling conversion translating historical/empirical quantities into ACKS II units (`gp/family/month`, `500` labor-days/yr, `6-mi` hexes).
-- **`[Proposed Homebrew]`** — proposed C1028 rule or configurable default awaiting GM sign-off.
+- **`[Proposed Homebrew]`** — C1028 homebrew rules & configurable defaults (**ratified by GM on 2026-11-29** per §8 below).
 
 ---
 
@@ -294,19 +294,29 @@ Comparing three ways a Baron/Duke can develop a borderlands silver-lead hex (`50
 
 ---
 
-## 8. Stage 9 Software Data-Model Hooks & GM Adjudication Menu
+## 8. Stage 9 Software Data-Model Hooks & GM Adjudications (Ratified 2026-11-29)
 
 ### Proposed Stage 9 Data-Model Hooks (for Schema v7 when Authorized)
 - **`MineRecord` (coordinate-anchored entity parallel to `SettlementRecord` / `GeoFeatureRecord`):**
-  - `id`, `name`, `anchorCoord: { x, y }`, `depositType` (11 types), `laborRegime` (`'dwarf_bta' | 'human_seasonal' | 'human_full_time' | 'work_gang'`), `charterTier` (`1 | 2 | 3 | 4`), `regalianDomainId` (nullable → territorial owner), `surfaceOwnerMode` (`'territorial_lord' | 'church' | 'custom_domain'`), `assignedFamilies`, `sustainableCapacity`, `depositReserves`, `industrialImprovementBonus` (`0..2` human / `0..4` dwarf), `isShallowPhase`, `linkedSettlementId`, `manualRevenueOverride`.
-- **`MiningRulesConfig` (all coefficients configurable):**
-  - `humanGrossMultiplier` (`0.70`), `seasonalFarmShare` (`0.50`), `zehntRate` (`0.10`), `mintPreemptionRate` (`0.05`), `erbkuxShare` (`4 / 128`), `quarryLandlockedPenalty` (`0.50`), `woodlandSustainableCap` (`100`), `enableBergrechtCharters` (`true`), `enableDespoiling` (`true`).
+  - `id`, `name`, `anchorCoord: { x, y }`, `depositType` (11 types), `laborRegime` (`'dwarf_bta' | 'human_seasonal' | 'human_full_time' | 'work_gang'`), `charterTier` (`1 | 2 | 3 | 4`), `regalianDomainId` (nullable → territorial owner), `surfaceOwnerMode` (`'territorial_lord' | 'church' | 'custom_domain'`), `assignedFamilies`, `sustainableCapacity`, `depositReserves`, `industrialImprovementBonus` (`0..1` early-timeline human, `0..2` late-medieval human, `0..4` dwarf), `isShallowPhase`, `linkedSettlementId`, `manualRevenueOverride`.
+- **`MiningRulesConfig` (all coefficients & GM-ratified toggles configurable):**
+  - `humanGrossMultiplier` (`0.70`)
+  - `seasonalFarmShare` (`0.50`)
+  - `seasonalAgCapSlot` (`1.0 | 0.5`, default `1.0` — toggleable between full and half agricultural cap slot)
+  - `defaultCharterTierMode` (`'split_t2_t3' | 'all_t1'`, default `'split_t2_t3'` — Tier 2 Iron/Copper/Stone, Tier 3 Silver/Gold/Gems/Salt)
+  - `bergregalPreset` (`'saxon_german' | 'bohemian_1300' | 'custom'`, default `'saxon_german'` — UI must display concise historical/fiscal descriptions for each preset):
+    - `'saxon_german'`: `zehntRate = 0.10`, `mintPreemptionRate = 0.05`, `erbkuxShare = 4 / 128`
+    - `'bohemian_1300'`: `zehntRate = 0.125`, `mintPreemptionRate = 0.10`, `erbkuxShare = 4 / 128`
+  - `enableQuarryTransportFriction` (`boolean`, default `true` — toggleable upon campaign map/view setup; when enabled, applies `quarryLandlockedPenalty = 0.50` on Standard Stone and `-2 gp` on Prized Stone unless river/sea or `<= 24` mi from Town/Castle build)
+  - `woodlandSustainableCap` (`100` FT / `200` Seasonal smelters in forested hexes)
+  - `humanHydraulicTechUnlocked` (`boolean`, default `true` — campaign-timeline toggle for human water-powered blast furnaces & stamp-mills: `true` caps human improvements at `+2 gp` FT / `+1 gp` Seasonal; `false` caps humans at `+1 gp` max; **Dwarves always have them unlocked up to `+4 gp`**)
+  - `enableBergrechtCharters` (`true`), `enableDespoiling` (`true`).
 
-### GM Adjudication Menu (7 Decisions Before Stage 9 Implementation)
-1. **Default Human Mining Efficiency (`0.70×` Dwarf Gross → `FT_LR 9–17`, `Seas_LR 5–8`):** Accept `[Recommended Default]`, or lower to `0.65×` (`FT_LR 9–15`) for harsher human extraction?
-2. **Seasonal *Bergsmän* Agricultural Cap Deduction (`1.0` family slot, food self-sufficient):** Accept `[Recommended Default]`, or reduce to `0.5` agricultural cap slot to allow denser *Bergslagen* upland valleys?
-3. **Arrat Default *Bergrecht* Charter Tier:** Default human mines to **Tier 2 (*Bergordnung*)** for Iron/Copper and **Tier 3 (*Bergfreiheit*)** for Silver/Gold/Salt `[Recommended Default]`, or default all mines to **Tier 1 (Direct Control)** until explicitly chartered?
-4. **Crown *Bergregal* Royalty Split (`10%` *Zehnt* + `5%` Mint Preemption on Ag/El/Au; `4/128` *Erbkux* to surface owner):** Accept `[Recommended Default]`, or adopt Bohemian `12.5%` *Urbura* + `10%` Mint Preemption?
-5. **Quarry Transport Friction (`-50%` landlocked Standard Stone unless river/sea or `<= 24` mi from Town/Castle build):** Accept `[Recommended Default]`, or use flat `FT_LR 9` / `Seas_LR 5` without transport checks?
-6. **Woodland Charcoal Sustainability Cap (`100` FT / `200` Seasonal smelters sustainable in forested hexes before `BtA` Despoiling applies):** Accept `[Recommended Default]`, or apply `BtA` p. 216 Despoiling unconditionally?
-7. **Human Industrial Improvement Cap (`+2 gp` Full-Time / `+1 gp` Seasonal at `33 gp × Capacity`, vs. Dwarven `+4 gp`):** Accept `[Recommended Default]`, or cap humans at `+1 gp` max?
+### GM Adjudication Record (Ratified 2026-11-29)
+1. **Default Human Mining Efficiency:** **Ratified — `0.70×` Dwarf Gross** (`FT_LR 9–17`, `Seas_LR 5–8`).
+2. **Seasonal *Bergsmän* Agricultural Cap Deduction:** **Ratified — Toggleable (`1.0` default / `0.5` optional)** agricultural cap slot per Seasonal family.
+3. **Arrat Default *Bergrecht* Charter Tier:** **Ratified — Split defaults** (Tier 2 *Bergordnung* for Iron/Copper/Stone; Tier 3 *Bergfreiheit* for Silver/Gold/Gems/Salt; overridable per mine).
+4. **Crown *Bergregal* Royalty Split:** **Ratified — Selectable preset toggle** (Saxon/German `10%` *Zehnt* + `5%` Mint Preemption default vs. Bohemian `12.5%` *Urbura* + `10%` Mint Preemption, both with `4/128` *Erbkux*), with **clear inline UI descriptions** of each option so the GM can make informed decisions.
+5. **Quarry Transport Friction:** **Ratified — Toggleable option upon campaign map/view setup** (`enableQuarryTransportFriction`, default `true` → `-50%` landlocked Standard Stone / `-2 gp` Prized unless river/sea or `≤ 24` mi from Town/Castle build; when `false`, flat `FT_LR 9` / `Seas_LR 5`).
+6. **Woodland Charcoal Sustainability Cap:** **Ratified — `100` FT / `200` Seasonal smelters** sustainable in forested hexes via managed coppice before `BtA` p. 216 Despoiling triggers.
+7. **Human Industrial Improvement Cap:** **Ratified — `+2 gp` Full-Time / `+1 gp` Seasonal at `33 gp × Capacity` (vs. Dwarven `+4 gp`), with campaign-timeline tech gating:** whether humans have water-powered blast furnaces and stamp-mills unlocked depends on the campaign timeline (`humanHydraulicTechUnlocked`), whereas **Dwarves in the setting always have them available** (`+4 gp` ceiling).
