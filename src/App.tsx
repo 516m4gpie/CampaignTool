@@ -32,6 +32,8 @@ import {
 import { DomainsPanel } from './components/DomainsPanel';
 import { GridControlsPanel } from './components/GridControlsPanel';
 import { HexInspectorPanel } from './components/HexInspectorPanel';
+import { MapSetupPanel } from './components/MapSetupPanel';
+import { SettlementsPanel } from './components/SettlementsPanel';
 import {
   MapViewport,
   type MapInteractionMode,
@@ -125,7 +127,7 @@ import {
   type MiningRulesConfig,
 } from './simulation/miningTypes';
 
-type ActiveDrawer = 'none' | 'inspector' | 'domains' | 'grid';
+type ActiveDrawer = 'none' | 'inspector' | 'domains' | 'settlements' | 'grid' | 'setup';
 
 function formatZoomPercent(scale: number): string {
   const pct = scale * 100;
@@ -824,29 +826,35 @@ export function App() {
     event.target.value = '';
   };
 
-  const handleSelectLocalMap = async (event: React.ChangeEvent<HTMLSelectElement>) => {
-    const url = event.target.value;
-    if (!url) return;
-    const match = localMaps.find((entry) => entry.url === url);
-    if (!match) return;
+  const handleSelectLocalMapByUrl = useCallback(
+    async (url: string) => {
+      if (!url) return;
+      const match = localMaps.find((entry) => entry.url === url);
+      if (!match) return;
 
-    setIsLoading(true);
-    setErrorMessage(null);
-    try {
-      const loaded = await loadImageFromUrl(match.url, match.name, 'local-reference');
-      setSelectedLocalUrl(match.url);
-      replaceMapImage(loaded);
-      setSavedMapReference({
-        fileName: loaded.name,
-        width: loaded.width,
-        height: loaded.height,
-      });
-      setMapMismatchDismissed(false);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to load selected map.');
-    } finally {
-      setIsLoading(false);
-    }
+      setIsLoading(true);
+      setErrorMessage(null);
+      try {
+        const loaded = await loadImageFromUrl(match.url, match.name, 'local-reference');
+        setSelectedLocalUrl(match.url);
+        replaceMapImage(loaded);
+        setSavedMapReference({
+          fileName: loaded.name,
+          width: loaded.width,
+          height: loaded.height,
+        });
+        setMapMismatchDismissed(false);
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to load selected map.');
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [localMaps, replaceMapImage],
+  );
+
+  const handleSelectLocalMap = (event: React.ChangeEvent<HTMLSelectElement>) => {
+    void handleSelectLocalMapByUrl(event.target.value);
   };
 
   const handleSwitchResolution = useCallback((nextRes: HexResolutionMiles) => {
@@ -2183,6 +2191,20 @@ export function App() {
           </button>
 
           <button
+            id="open-settlements-panel-btn"
+            type="button"
+            className={`btn${activeDrawer === 'settlements' ? ' btn-toggled' : ''}`}
+            aria-expanded={activeDrawer === 'settlements'}
+            aria-controls="settlements-panel"
+            title="Open Settlements, Stronghold Values & RR p. 338 Benchmarks"
+            onClick={() =>
+              setActiveDrawer((curr) => (curr === 'settlements' ? 'none' : 'settlements'))
+            }
+          >
+            Settlements{settlements.length > 0 ? ` (${settlements.length})` : ''}
+          </button>
+
+          <button
             id="open-inspector-btn"
             type="button"
             className={`btn${activeDrawer === 'inspector' ? ' btn-toggled' : ''}`}
@@ -2196,14 +2218,40 @@ export function App() {
             Inspector{selectedHexKeys.size > 0 ? ` (${selectedHexKeys.size})` : ''}
           </button>
 
+          <div className="control-group" role="group" aria-label="Campaign persistence">
+            <button
+              id="topbar-save-json-btn"
+              type="button"
+              className="btn btn-group-item"
+              title="Export campaign to portable .c1028.json file"
+              onClick={handleSaveCampaignFile}
+            >
+              Save
+            </button>
+            <button
+              id="topbar-load-json-btn"
+              type="button"
+              className="btn btn-group-item"
+              title="Import a saved .c1028.json campaign file"
+              onClick={() => campaignFileInputRef.current?.click()}
+            >
+              Load
+            </button>
+          </div>
+
           <button
-            id="open-map-btn"
+            id="open-map-setup-btn"
             type="button"
-            className="btn btn-primary"
-            onClick={() => mapFileInputRef.current?.click()}
+            className={`btn${activeDrawer === 'setup' ? ' btn-toggled' : ' btn-primary'}`}
+            aria-expanded={activeDrawer === 'setup'}
+            aria-controls="map-setup-panel"
+            title="Upload map(s), generate/detect hex grid, and configure campaign toggles"
+            onClick={() =>
+              setActiveDrawer((curr) => (curr === 'setup' ? 'none' : 'setup'))
+            }
             disabled={isLoading}
           >
-            {isLoading ? 'Loading…' : 'Open Map'}
+            {isLoading ? 'Loading…' : 'Map Setup'}
           </button>
 
           <span className="topbar-divider" aria-hidden="true" />
@@ -2650,6 +2698,68 @@ export function App() {
               ×
             </button>
           </div>
+        )}
+
+        {activeDrawer === 'setup' && (
+          <MapSetupPanel
+            campaignName={campaignName}
+            onChangeCampaignName={setCampaignName}
+            mapImage={mapImage}
+            localMaps={localMaps}
+            selectedLocalUrl={selectedLocalUrl}
+            isLoadingMap={isLoading}
+            hexGridConfig={hexGridConfig}
+            calibration={calibration}
+            interactionMode={interactionMode}
+            isDetectingGrid={isDetectingGrid}
+            lastDetection={lastDetection}
+            detectionError={detectionError}
+            demographicRules={demographicRules}
+            miningRules={miningRules}
+            onSelectLocalMapUrl={(url) => void handleSelectLocalMapByUrl(url)}
+            onUploadMapFile={(file) => void handleOpenMapFile(file)}
+            onDetectFromCurrentMap={handleDetectFromCurrentMap}
+            onDetectFromPairedLocalUrl={handleDetectFromPairedLocalUrl}
+            onDetectFromPairedFile={handleDetectFromPairedFile}
+            onChangeGridConfig={handleUpdateGridConfig}
+            onChangeInteractionMode={setInteractionMode}
+            onResetArratPreset={handleResetArratPreset}
+            onOpenScalePanel={() => setActiveDrawer('grid')}
+            onChangeDemographicRules={handleChangeDemographicRules}
+            onChangeMiningRules={handleChangeMiningRules}
+            onSaveCampaign={handleSaveCampaignFile}
+            onRequestLoadCampaign={() => campaignFileInputRef.current?.click()}
+            onResetCampaign={handleResetCampaign}
+            onClose={() => setActiveDrawer('none')}
+          />
+        )}
+
+        {activeDrawer === 'settlements' && (
+          <SettlementsPanel
+            activeResolution={activeResolution}
+            settlements={settlements}
+            domains={domains}
+            territories={domainTerritories}
+            domainEconomies={domainEconomies}
+            demographicRules={demographicRules}
+            hexGridConfig={hexGridConfig}
+            calibration={calibration}
+            showSettlements={showSettlements}
+            selectedEntity={selectedEntity}
+            interactionMode={interactionMode}
+            isRecognizingSettlements={isRecognizingSettlements}
+            onUpdateSettlement={handleUpdateSettlement}
+            onDeleteSettlement={handleDeleteSettlement}
+            onToggleShowSettlements={setShowSettlements}
+            onRecognizeSettlements={() => void handleRecognizeSettlements()}
+            onChangeInteractionMode={setInteractionMode}
+            onFocusEntity={handleFocusEntity}
+            onOpenDomain={(domId) => {
+              setActiveDomainId(domId);
+              setActiveDrawer('domains');
+            }}
+            onClose={() => setActiveDrawer('none')}
+          />
         )}
 
         {activeDrawer === 'grid' && (

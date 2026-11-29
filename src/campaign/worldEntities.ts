@@ -295,6 +295,12 @@ export interface SettlementRecord {
   marketClassOverride: MarketClass | null;
   /** Whether the settlement has walls, a keep, watchtower, or stronghold. */
   isFortified: boolean;
+  /**
+   * Optional stronghold / fortification construction value in gp (default 0 / omitted).
+   * Rolls into the owning domain's total stronghold value & 0.5%/mo maintenance without
+   * double-counting standalone rural strongholds on DomainFiscalSettings.strongholdValueGp.
+   */
+  strongholdValueGp?: number;
   /** Origin of the record ('manual' or 'recognized' from map image). */
   source: 'manual' | 'recognized';
   /** Optional explicit direct domain ID override (null/undefined = derived from map coordinates). */

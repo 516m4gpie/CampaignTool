@@ -1807,6 +1807,189 @@ body,
   background: rgba(148, 102, 206, 0.07);
 }
 
+/* Core GUI & Stronghold Polish: Settlements Tab & Unified Map Setup */
+.controls-drawer--wide {
+  width: min(440px, 94vw);
+}
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.inline-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.inline-input-row .select-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.static-readout {
+  min-height: 29px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+}
+
+.settlements-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.kpi-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.kpi-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.kpi-sub {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.stronghold-benchmark-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stronghold-benchmark-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.stronghold-benchmark-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.link-btn:hover {
+  color: var(--accent-brass);
+  text-decoration: underline;
+}
+
+.domain-swatch-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.settlement-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settlement-roster-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.settlement-roster-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.settlement-roster-title-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.settlement-roster-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.settlement-roster-stronghold-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.num-input--compact {
+  width: 110px;
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.settlement-roster-expanded {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 @media (max-width: 1440px) {
   .source-tag {
     display: none;

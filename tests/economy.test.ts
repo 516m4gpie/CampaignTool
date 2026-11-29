@@ -1303,4 +1303,100 @@ describe('Multiscale Conservation & Fast Economy Overlay', () => {
     expect(ledger.totalExpensesGp).toBe(0);
     expect(ledger.netMonthlyIncomeGp).toBe(0);
   });
+
+  it('rolls per-settlement strongholdValueGp into domain totals & 0.5% maintenance without double-counting, excludes Free Cities, and computes RR p. 338 benchmarks', () => {
+    const domCiv = {
+      ...makeDomain('dom-civ', 'Civilized Barony', { strongholdValueGp: 10000 }),
+      classification: 'civilized' as const,
+    };
+    const domBorder = {
+      ...makeDomain('dom-border', 'Border March', { strongholdValueGp: 0 }),
+      classification: 'borderlands' as const,
+    };
+    const domOut = {
+      ...makeDomain('dom-out', 'Outlands Keep', { strongholdValueGp: 15000 }),
+      classification: 'outlands' as const,
+    };
+
+    const c0 = { q: 0, r: 0 };
+    const c1 = { q: 1, r: 0 };
+    const c2 = { q: 2, r: 0 };
+    const pt0 = hexToImagePoint(c0, gridConfigForResolution(BASE_GRID, 6), CALIBRATION);
+    const pt1 = hexToImagePoint(c1, gridConfigForResolution(BASE_GRID, 6), CALIBRATION);
+
+    // Civilized owns 1.5 six-mile hexes -> RR p. 338 min = 30,000 × 1.5 = 45,000 gp
+    // Borderlands owns 0.5 six-mile hex -> RR p. 338 min = 22,500 × 0.5 = 11,250 gp
+    // Outlands owns 1.0 six-mile hex -> RR p. 338 min = 15,000 × 1.0 = 15,000 gp
+    let territories = assignTerritoryPieces([], domCiv.id, [
+      { resolution: 6, coord: c0, part: { kind: 'full' } },
+      { resolution: 6, coord: c1, part: { kind: 'half', axis: 'vertical', side: 'negative' } },
+    ]);
+    territories = assignTerritoryPieces(territories, domBorder.id, [
+      { resolution: 6, coord: c1, part: { kind: 'half', axis: 'vertical', side: 'positive' } },
+    ]);
+    territories = assignTerritoryPieces(territories, domOut.id, [
+      { resolution: 6, coord: c2, part: { kind: 'full' } },
+    ]);
+
+    const keepTown = makeSettlement('stl-keep', pt0.x, pt0.y, 550, {
+      name: 'Stonebridge',
+      settlementType: 'small_town',
+      isFortified: true,
+      strongholdValueGp: 40000,
+    });
+    const freeWalledCity = makeSettlement('stl-free', pt0.x + 5, pt0.y, 1600, {
+      name: 'Freehaven',
+      settlementType: 'small_city',
+      isFortified: true,
+      isFreeCity: true,
+      strongholdValueGp: 90000,
+    });
+    const borderTower = makeSettlement('stl-tower', pt1.x + 15, pt1.y, 85, {
+      name: 'Watchford',
+      settlementType: 'small_village',
+      isFortified: true,
+      strongholdValueGp: 8000,
+    });
+
+    const ledgers = computeDomainEconomies({
+      domains: [domCiv, domBorder, domOut],
+      territories,
+      settlements: [keepTown, freeWalledCity, borderTower],
+      features: [],
+      hexLayers: createEmptyMultiscaleLayers(),
+      baseConfig: BASE_GRID,
+      calibration: CALIBRATION,
+      demographicRules: createDefaultDemographicRules(),
+    });
+
+    const civ = ledgers.get(domCiv.id)!;
+    // 40,000 settlement + 10,000 rural extra = 50,000 total (Free City 90,000 excluded!)
+    expect(civ.effectiveSixMileHexes).toBeCloseTo(1.5, 4);
+    expect(civ.settlementStrongholdValueGp).toBe(40000);
+    expect(civ.domainExtraStrongholdValueGp).toBe(10000);
+    expect(civ.totalStrongholdValueGp).toBe(50000);
+    expect(civ.minimumStrongholdValueGp).toBe(45000);
+    expect(civ.strongholdBenchmarkDeltaGp).toBe(5000);
+    expect(civ.strongholdMaintenanceGp).toBeCloseTo(250, 6); // 0.5% of 50,000
+    expect(civ.includedSettlements.find((s) => s.settlementId === 'stl-keep')?.strongholdValueGp).toBe(40000);
+    expect(civ.excludedFreeCities.find((s) => s.settlementId === 'stl-free')?.strongholdValueGp).toBe(90000);
+
+    const border = ledgers.get(domBorder.id)!;
+    expect(border.effectiveSixMileHexes).toBeCloseTo(0.5, 4);
+    expect(border.settlementStrongholdValueGp).toBe(8000);
+    expect(border.domainExtraStrongholdValueGp).toBe(0);
+    expect(border.totalStrongholdValueGp).toBe(8000);
+    expect(border.minimumStrongholdValueGp).toBe(11250);
+    expect(border.strongholdBenchmarkDeltaGp).toBe(-3250);
+    expect(border.strongholdMaintenanceGp).toBeCloseTo(40, 6); // 0.5% of 8,000
+
+    const out = ledgers.get(domOut.id)!;
+    expect(out.effectiveSixMileHexes).toBeCloseTo(1.0, 4);
+    expect(out.settlementStrongholdValueGp).toBe(0);
+    expect(out.domainExtraStrongholdValueGp).toBe(15000);
+    expect(out.totalStrongholdValueGp).toBe(15000);
+    expect(out.minimumStrongholdValueGp).toBe(15000);
+    expect(out.strongholdBenchmarkDeltaGp).toBe(0);
+    expect(out.strongholdMaintenanceGp).toBeCloseTo(75, 6); // 0.5% of 15,000
+  });
 });

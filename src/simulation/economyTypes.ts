@@ -169,6 +169,33 @@ export const DEFAULT_DOMAIN_FISCAL_SETTINGS: Readonly<DomainFiscalSettings> =
 /** Monthly stronghold maintenance fraction when strongholdValueGp > 0 (0.5% / month). */
 export const STRONGHOLD_MAINTENANCE_RATE_MONTHLY = 0.005;
 
+/**
+ * ACKS II Revised Rulebook p. 338 Minimum Stronghold Value per 6-mile hex by domain
+ * classification: Outlands 15,000 gp · Borderlands 22,500 gp · Civilized 30,000 gp.
+ */
+export const MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP: Readonly<
+  Record<'outlands' | 'borderlands' | 'civilized', number>
+> = {
+  outlands: 15000,
+  borderlands: 22500,
+  civilized: 30000,
+};
+
+/**
+ * Computes ACKS II RR p. 338 Minimum Stronghold Value benchmark for a domain's
+ * effective 6-mile hex area (scaled proportionally for half-hexes & 3-mi/1-mi enclaves).
+ */
+export function computeMinimumStrongholdValueGp(
+  classification: 'outlands' | 'borderlands' | 'civilized',
+  effectiveSixMileHexes: number,
+): number {
+  if (!Number.isFinite(effectiveSixMileHexes) || effectiveSixMileHexes <= 0) {
+    return 0;
+  }
+  const perHex = MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP[classification] ?? 30000;
+  return Math.round(perHex * effectiveSixMileHexes);
+}
+
 // ---------------------------------------------------------------------------
 // 3. Domain Fiscal Ledger & Ecclesiastical Side-Readout Contracts
 // ---------------------------------------------------------------------------
@@ -188,6 +215,9 @@ export interface SettlementFiscalLineItem {
   name: string;
   urbanFamilies: number;
   isFreeCity: boolean;
+  isFortified: boolean;
+  /** Per-settlement stronghold construction value in gp (0 when unset). */
+  strongholdValueGp: number;
   effectiveMarketClass: string;
   effectiveUrbanTaxRateGp: number;
   isCustomUrbanTaxRate: boolean;
@@ -276,6 +306,18 @@ export interface DomainFiscalLedger {
   liturgyExpenseGp: number;
   titheExpenseGp: number;
   familyUpkeepExpenseGp: number;
+  /** Sum of strongholdValueGp across included (non-Free-City) direct settlements. */
+  settlementStrongholdValueGp: number;
+  /** Standalone / rural domain-level strongholdValueGp (DomainFiscalSettings.strongholdValueGp). */
+  domainExtraStrongholdValueGp: number;
+  /** Combined stronghold value = settlementStrongholdValueGp + domainExtraStrongholdValueGp (no double-counting). */
+  totalStrongholdValueGp: number;
+  /** Effective 6-mile hex area of this domain (accounting for half-hexes & finer enclaves). */
+  effectiveSixMileHexes: number;
+  /** ACKS II RR p. 338 Minimum Stronghold Value benchmark (15k / 22.5k / 30k × effectiveSixMileHexes). */
+  minimumStrongholdValueGp: number;
+  /** totalStrongholdValueGp − minimumStrongholdValueGp (>= 0 meets RR p. 338 benchmark). */
+  strongholdBenchmarkDeltaGp: number;
   strongholdMaintenanceGp: number;
   upkeepExpenseGp: number;
   tributePaidGp: number;

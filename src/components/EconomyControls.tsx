@@ -570,7 +570,7 @@ export function DomainFiscalLedgerSection({
 
           <div className="field-block">
             <label htmlFor="fiscal-stronghold-value">
-              Stronghold Value (gp) · +{STRONGHOLD_MAINTENANCE_RATE_MONTHLY * 100}%/mo upkeep when &gt; 0
+              Additional / Rural Stronghold Value (gp) · +{STRONGHOLD_MAINTENANCE_RATE_MONTHLY * 100}%/mo upkeep (settlement strongholds roll up automatically)
             </label>
             <input
               id="fiscal-stronghold-value"
@@ -824,6 +824,37 @@ export function DomainFiscalLedgerSection({
         </div>
       </div>
 
+      {/* Stronghold Valuation & RR p. 338 Minimum Benchmark */}
+      {(ledger.totalStrongholdValueGp > 0 || ledger.minimumStrongholdValueGp > 0) && (
+        <div id="ledger-stronghold-box" className="lv-summary-box stronghold-benchmark-box">
+          <div className="revenue-summary-row">
+            <strong>Stronghold Value (RR p. 338)</strong>
+            <span
+              className={`domain-pill ${
+                ledger.minimumStrongholdValueGp <= 0
+                  ? ''
+                  : ledger.strongholdBenchmarkDeltaGp >= 0
+                    ? 'domain-pill--enabled'
+                    : 'domain-pill--mixed'
+              }`}
+            >
+              {ledger.totalStrongholdValueGp.toLocaleString()} gp
+              {ledger.minimumStrongholdValueGp > 0
+                ? ledger.strongholdBenchmarkDeltaGp >= 0
+                  ? ' · Meets min'
+                  : ` · −${Math.abs(ledger.strongholdBenchmarkDeltaGp).toLocaleString()} gp`
+                : ''}
+            </span>
+          </div>
+          <div className="field-hint">
+            Settlements {ledger.settlementStrongholdValueGp.toLocaleString()} gp + Rural/Extra{' '}
+            {ledger.domainExtraStrongholdValueGp.toLocaleString()} gp · Min benchmark:{' '}
+            <strong>{ledger.minimumStrongholdValueGp.toLocaleString()} gp</strong> (
+            {ledger.effectiveSixMileHexes.toFixed(2)} × 6-mi hex)
+          </div>
+        </div>
+      )}
+
       {/* Included Settlements & Excluded Free Cities Breakdown */}
       {(ledger.includedSettlements.length > 0 || ledger.excludedFreeCities.length > 0) && (
         <div className="ledger-block">
@@ -850,6 +881,9 @@ export function DomainFiscalLedgerSection({
                   <span>
                     <strong>{s.name}</strong> ({s.urbanFamilies.toLocaleString()} fam · Cl.{' '}
                     {s.effectiveMarketClass}
+                    {s.strongholdValueGp > 0
+                      ? ` · SH ${s.strongholdValueGp.toLocaleString()} gp`
+                      : ''}
                     {s.selfPaidLiturgies ? ' · self-lit' : ''}
                     {s.monopolyRatePerFamilyGp > 0
                       ? ` · monop ${s.monopolyRatePerFamilyGp.toFixed(2)}`
@@ -867,7 +901,11 @@ export function DomainFiscalLedgerSection({
                   className="ledger-settlement-row ledger-settlement-row--excluded"
                 >
                   <span>
-                    <strong>{s.name}</strong> ({s.urbanFamilies.toLocaleString()} fam · Free City)
+                    <strong>{s.name}</strong> ({s.urbanFamilies.toLocaleString()} fam · Free City
+                    {s.strongholdValueGp > 0
+                      ? ` · SH ${s.strongholdValueGp.toLocaleString()} gp`
+                      : ''}
+                    )
                   </span>
                   <span className="mono-value">Excluded</span>
                 </div>

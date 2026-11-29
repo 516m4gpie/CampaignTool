@@ -934,8 +934,16 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     ];
 
+    // Also verify per-settlement strongholdValueGp round-trips cleanly (omitted when 0/negative)
+    migrated.settlements[0] = {
+      ...migrated.settlements[0],
+      isFortified: true,
+      strongholdValueGp: 35000,
+    };
+
     const v7RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
     expect(v7RoundTrip.schemaVersion).toBe(7);
+    expect(v7RoundTrip.settlements[0].strongholdValueGp).toBe(35000);
     expect(v7RoundTrip.miningRules.seasonalAgCapSlot).toBe(0.5);
     expect(v7RoundTrip.miningRules.bergregalPreset).toBe('bohemian_1300');
     expect(v7RoundTrip.miningRules.zehntRate).toBe(0.125);

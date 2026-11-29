@@ -194,7 +194,7 @@ function SettlementCustomizeSection({
 // Single Settlement Editor Card
 // ---------------------------------------------------------------------------
 
-interface SettlementCardProps {
+export interface SettlementCardProps {
   settlement: SettlementRecord;
   isHighlighted: boolean;
   domains?: readonly DomainRecord[];
@@ -206,7 +206,7 @@ interface SettlementCardProps {
   onFocus: (settlement: SettlementRecord) => void;
 }
 
-function SettlementEditorCard({
+export function SettlementEditorCard({
   settlement,
   isHighlighted,
   domains = [],
@@ -381,6 +381,32 @@ function SettlementEditorCard({
           onChange={(e) => onUpdate(settlement.id, { isFortified: e.target.checked })}
         />
       </label>
+
+      <div className="field-block">
+        <label htmlFor={`stl-shval-${settlement.id}`}>
+          Stronghold value (gp)
+          {(settlement.strongholdValueGp ?? 0) > 0
+            ? ` · ${(Math.round((settlement.strongholdValueGp ?? 0) * 0.005 * 100) / 100).toLocaleString()} gp/mo (0.5%)`
+            : ' · optional'}
+        </label>
+        <input
+          id={`stl-shval-${settlement.id}`}
+          type="number"
+          min={0}
+          step={5000}
+          placeholder="0"
+          className="num-input settlement-stronghold-input"
+          value={settlement.strongholdValueGp ?? 0}
+          onChange={(e) => {
+            const raw = Number.parseFloat(e.target.value);
+            const nextVal = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+            onUpdate(settlement.id, {
+              strongholdValueGp: nextVal,
+              ...(nextVal > 0 && !settlement.isFortified ? { isFortified: true } : {}),
+            });
+          }}
+        />
+      </div>
 
       {domains.length > 0 && (
         <div className="field-block">

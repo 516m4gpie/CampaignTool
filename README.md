@@ -47,7 +47,7 @@ Original map files are read-only and never modified or committed to Git. You can
 
 1. **Automatic load on startup (recommended):** Copy or place your map image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.avif`, or `.svg`) inside the local `references/` directory in the repository root. Everything inside `references/` is excluded by `.gitignore`. If multiple images are placed in `references/`, a selector dropdown appears in the top bar (switching between same-dimension maps such as `hexless map.webp` and `map with hexes.webp` preserves your current pan and zoom).
 2. **Drag and drop:** Drag any image file directly from Windows Explorer onto the map viewer window (dropping a `.json` file loads a saved campaign).
-3. **File picker:** Click **Open Map** in the top-right toolbar.
+3. **Map Setup drawer:** Click **Map Setup** in the top-right toolbar to upload single or paired (`hexless` + `hexmap`) images, auto-detect or generate the 6-mile hex grid, and configure campaign toggles (population density, quarry transport friction, human hydraulic tech, *Bergregal* preset) in one place.
 
 If `references/` contains no image files yet, the viewer displays a built-in `2400 × 1600 px` sample cartographic sheet with pixel ruler ticks so you can test pan, zoom, grid calibration, and hex editing immediately.
 
@@ -55,7 +55,7 @@ If `references/` contains no image files yet, the viewer displays a built-in `24
 
 ## Scale Calibration & 6-Mile Hex Grid
 
-Click **Grid** (or press `G`) to toggle the non-destructive 6-mile hex overlay, and **Scale** to open the calibration drawer:
+Click **Grid** (or press `G`) to toggle the non-destructive 6-mile hex overlay, **Map Setup** for guided upload + detection, and **Scale** to fine-tune the calibration drawer:
 
 - **Auto-detect from paired maps (`hexless` + `hexmap`):** Pick a paired reference image from `references/` (or click **Pair File…**) and click **Detect Pair** to derive orientation, scale (`px/mi`), and exact `(originX, originY)` automatically from the pixel difference.
 - **Auto-detect from a single hexmap:** Open any map with drawn hexes and click **Single Map** to estimate orientation, scale, and origin directly without a hexless counterpart.
@@ -69,9 +69,10 @@ Click **Grid** (or press `G`) to toggle the non-destructive 6-mile hex overlay, 
 
 - **Single & multi-hex selection:** Click any 6-mile hex in **Select** mode (`V`) to inspect and edit it; hold `Shift` while clicking to add or remove hexes.
 - **Draw-over bulk selection:** Switch to **Brush** (`B`) and drag across the map to paint-select many hexes at once (hold `Alt` or toggle **Erase Mode** to deselect; use `Space + drag` or middle-mouse drag to pan while in brush mode).
+- **Settlements & Stronghold Values:** Open **Settlements** in the top bar to browse, filter, and edit every settlement's stronghold value (gp), market class, and monthly net revenue, alongside ACKS II `RR` p. 338 Minimum Stronghold Value benchmarks (`15,000 / 22,500 / 30,000 gp` per 6-mi hex).
 - **Civilization & domain eligibility:** Declaring hexes **Civilized** enables domains by default and defaults unset terrain to **Farmland** (always editable to any other terrain type). **Non-civilized** hexes disable domains by default, but can explicitly opt in to domains via **Allow domains (e.g. orc / beastmen)**.
 - **Overlays:** Switch the top-bar overlay between **Terrain**, **Political**, **Civilized**, **Pop Density**, **Freedom / Serfdom**, **Church Share**, **Land Value**, **Rural Revenue**, **Mines**, and **None**.
-- **Persistence:** Campaign data (`schemaVersion: 7`) auto-saves in browser storage and can be exported/imported as portable `.c1028.json` files from the **Inspector** (`I`) drawer (or loaded by dropping a `.json` file onto the window), completely independent of original map images. If autosave fails (e.g. storage quota), a persistent red banner says so and offers **Export JSON** / **Retry**. If the stored campaign cannot be read at startup, autosave is paused so it is not overwritten (download the stored data, load a backup, or explicitly overwrite). If another tab saves the campaign, this tab pauses autosave and offers **Reload latest** or an explicit overwrite.
+- **Persistence:** Campaign data (`schemaVersion: 7`) auto-saves in browser storage and can be exported/imported as portable `.c1028.json` files directly via the top-bar **Save / Load** buttons, **Map Setup**, or the **Inspector** (`I`) drawer (or loaded by dropping a `.json` file onto the window), completely independent of original map images. If autosave fails (e.g. storage quota), a persistent red banner says so and offers **Export JSON** / **Retry**. If the stored campaign cannot be read at startup, autosave is paused so it is not overwritten (download the stored data, load a backup, or explicitly overwrite). If another tab saves the campaign, this tab pauses autosave and offers **Reload latest** or an explicit overwrite.
 
 ---
 

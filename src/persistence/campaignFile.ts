@@ -678,6 +678,10 @@ function sanitizeSettlements(
         ? Math.max(0, obj.monopolyRatePerFamilyGp)
         : 0;
     const monopolyNotes = typeof obj.monopolyNotes === 'string' ? obj.monopolyNotes : '';
+    const strongholdValueGp =
+      typeof obj.strongholdValueGp === 'number' && Number.isFinite(obj.strongholdValueGp)
+        ? Math.max(0, Math.round(obj.strongholdValueGp))
+        : 0;
 
     result.push({
       id: rawId,
@@ -693,6 +697,7 @@ function sanitizeSettlements(
         ? obj.marketClassOverride
         : null,
       isFortified: typeof obj.isFortified === 'boolean' ? obj.isFortified : false,
+      ...(strongholdValueGp > 0 ? { strongholdValueGp } : {}),
       source: obj.source === 'recognized' ? 'recognized' : 'manual',
       domainIdOverride:
         typeof obj.domainIdOverride === 'string' &&

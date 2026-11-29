@@ -33,6 +33,7 @@ import {
   type HexSplitAxis,
 } from '../geometry/polygonIntersection';
 import {
+  computeEffectivePieceAreas,
   findDirectDomainAtPoint,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
@@ -54,6 +55,7 @@ import {
 import {
   DEFAULT_DOMAIN_FISCAL_SETTINGS,
   STRONGHOLD_MAINTENANCE_RATE_MONTHLY,
+  computeMinimumStrongholdValueGp,
   createDefaultHexLandValueData,
   type DomainFiscalLedger,
   type DomainFiscalSettings,
@@ -706,6 +708,8 @@ interface DomainLedgerAccumulator {
   urbanTaxRevenueGp: number;
   tradeRevenueGp: number;
   monopolyRevenueGp: number;
+  settlementStrongholdValueGp: number;
+  effectiveSixMileHexes: number;
   freeholderXpAdjustmentGp: number;
   churchSerfEquivalent: number;
   churchFreeholderEquivalent: number;
@@ -782,6 +786,8 @@ export function computeDomainEconomies(params: {
       urbanTaxRevenueGp: 0,
       tradeRevenueGp: 0,
       monopolyRevenueGp: 0,
+      settlementStrongholdValueGp: 0,
+      effectiveSixMileHexes: 0,
       freeholderXpAdjustmentGp: 0,
       churchSerfEquivalent: 0,
       churchFreeholderEquivalent: 0,
@@ -794,7 +800,8 @@ export function computeDomainEconomies(params: {
     });
   }
 
-  // 1. Prepare territory polygon entries by resolution
+  // 1. Prepare territory polygon entries by resolution & exact effective 6-mi area per domain (RR p. 338)
+  const pieceAreas = computeEffectivePieceAreas(territories, baseConfig, calibration);
   const territoryByRes: Record<HexResolutionMiles, TerritoryPolyEntry[]> = {
     6: [],
     3: [],
@@ -802,6 +809,13 @@ export function computeDomainEconomies(params: {
   };
   for (const piece of territories) {
     if (!validDomainIds.has(piece.domainId)) continue;
+    const areaInfo = pieceAreas.get(piece.id);
+    if (areaInfo) {
+      const domAcc = accByDomain.get(piece.domainId);
+      if (domAcc) {
+        domAcc.effectiveSixMileHexes += areaInfo.effectiveSixMileHexes;
+      }
+    }
     const entry = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
     if (!entry) continue;
     territoryByRes[piece.resolution].push({ ...entry, piece });
@@ -1134,11 +1148,20 @@ export function computeDomainEconomies(params: {
     const totalExpensesGp = urbanBreakdown.expensesMonthlyGp;
     const netContributionGp = urbanBreakdown.netMonthlyGp;
 
+    const settlementStrongholdGp =
+      typeof settlement.strongholdValueGp === 'number' &&
+      Number.isFinite(settlement.strongholdValueGp) &&
+      settlement.strongholdValueGp > 0
+        ? Math.round(settlement.strongholdValueGp)
+        : 0;
+
     const lineItem: SettlementFiscalLineItem = {
       settlementId: settlement.id,
       name: settlement.name,
       urbanFamilies: n,
       isFreeCity,
+      isFortified: Boolean(settlement.isFortified),
+      strongholdValueGp: settlementStrongholdGp,
       effectiveMarketClass: urbanBreakdown.effectiveMarketClass,
       effectiveUrbanTaxRateGp: normalizeZero(effectiveUrbanTaxRateGp),
       isCustomUrbanTaxRate,
@@ -1176,6 +1199,7 @@ export function computeDomainEconomies(params: {
       acc.urbanTaxRevenueGp += taxRevenueGp;
       acc.tradeRevenueGp += tradeRevenueGp;
       acc.monopolyRevenueGp += monopolyRevenueGp;
+      acc.settlementStrongholdValueGp += settlementStrongholdGp;
     }
   }
 
@@ -1389,9 +1413,22 @@ export function computeDomainEconomies(params: {
     const familyUpkeepExpenseGp = normalizeZero(
       titheBaseFamilies * fiscal.upkeepRateGp + acc.miningUpkeepExpenseGp,
     );
+    const settlementStrongholdValueGp = normalizeZero(acc.settlementStrongholdValueGp);
+    const domainExtraStrongholdValueGp = normalizeZero(fiscal.strongholdValueGp);
+    const totalStrongholdValueGp = normalizeZero(
+      settlementStrongholdValueGp + domainExtraStrongholdValueGp,
+    );
+    const effectiveSixMileHexes = normalizeZero(acc.effectiveSixMileHexes);
+    const minimumStrongholdValueGp = computeMinimumStrongholdValueGp(
+      domain.classification,
+      effectiveSixMileHexes,
+    );
+    const strongholdBenchmarkDeltaGp = normalizeZero(
+      totalStrongholdValueGp - minimumStrongholdValueGp,
+    );
     const strongholdMaintenanceGp =
-      fiscal.strongholdValueGp > 0
-        ? normalizeZero(fiscal.strongholdValueGp * STRONGHOLD_MAINTENANCE_RATE_MONTHLY)
+      totalStrongholdValueGp > 0
+        ? normalizeZero(totalStrongholdValueGp * STRONGHOLD_MAINTENANCE_RATE_MONTHLY)
         : 0;
     const upkeepExpenseGp = normalizeZero(familyUpkeepExpenseGp + strongholdMaintenanceGp);
     const tributePaidGp = normalizeZero(fiscal.manualTributePaidGp);
@@ -1488,6 +1525,12 @@ export function computeDomainEconomies(params: {
       liturgyExpenseGp,
       titheExpenseGp,
       familyUpkeepExpenseGp,
+      settlementStrongholdValueGp,
+      domainExtraStrongholdValueGp,
+      totalStrongholdValueGp,
+      effectiveSixMileHexes,
+      minimumStrongholdValueGp,
+      strongholdBenchmarkDeltaGp,
       strongholdMaintenanceGp,
       upkeepExpenseGp,
       tributePaidGp,

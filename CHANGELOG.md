@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.1 — 2026-11-29 (Core GUI & Stronghold Polish: Settlements Tab, Per-Settlement Strongholds & Unified Map Setup)
+
+Backwards-compatible with `schemaVersion: 7` (additive optional `SettlementRecord.strongholdValueGp`, omitted when `0`).
+
+- **Per-Settlement Stronghold Values & ACKS II `RR` p. 338 Benchmarks (`src/campaign/worldEntities.ts`, `src/simulation/economyTypes.ts`, `src/simulation/economy.ts`, `src/persistence/campaignFile.ts`):**
+  - Added optional `SettlementRecord.strongholdValueGp` (auto-enabling `isFortified` when `> 0` in UI) and rolled included settlements' stronghold values cleanly into `DomainFiscalLedger.settlementStrongholdValueGp` + standalone rural `domainExtraStrongholdValueGp` = `totalStrongholdValueGp` (`0.5%/mo` maintenance, zero double-counting, Free Cities excluded).
+  - Added `MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP` (`15,000 / 22,500 / 30,000 gp`) and `computeMinimumStrongholdValueGp`, computing exact `effectiveSixMileHexes`, `minimumStrongholdValueGp`, and `strongholdBenchmarkDeltaGp` per domain and surfacing them in both `EconomyControls` and `SettlementsPanel`.
+- **Dedicated Settlements Tab (`src/components/SettlementsPanel.tsx`, `src/components/WorldEntitiesSection.tsx`):**
+  - Added a top-bar **Settlements** drawer with campaign KPIs, collapsible `RR` p. 338 domain stronghold benchmarks, search/domain/fortified filters, sorting by stronghold value / population / market class / name, inline stronghold quick-editing, map focus, and expandable full `SettlementEditorCard` editing.
+- **Unified Map Setup & Top-Bar Persistence (`src/components/MapSetupPanel.tsx`, `src/App.tsx`):**
+  - Added a guided **Map Setup** drawer uniting single/paired map upload, automatic hex-grid detection/generation, campaign creation toggles (C1028 vs. ACKS II population density, quarry transport friction, human hydraulic metallurgy, seasonal ag-cap slot, *Bergregal* preset), and persistence actions, alongside quick top-bar **Save / Load** JSON buttons.
+
 ## 0.11.0 — 2026-11-29 (Stage 9: Medieval Human Mining, Quarrying & *Bergrecht*, `schemaVersion: 7`)
 
 Implements all 7 GM-ratified Stage 9 rules from `docs/HUMAN_MINING_AND_BERGRECHT.md` with lossless `v1–v6 → v7` persistence migration.
