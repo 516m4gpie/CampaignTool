@@ -83,7 +83,7 @@ import {
   loadCampaignStartup,
   parseAndMigrateCampaignDocument,
   serializeCampaignDocument,
-  type CampaignDocumentV6,
+  type CampaignDocumentV7,
   type CampaignMapReference,
 } from './persistence/campaignFile';
 import { useCampaignAutosave } from './persistence/useCampaignAutosave';
@@ -93,6 +93,7 @@ import {
   assignTerritoryPieces,
   buildDomainRenderGeometry,
   computeDomainSummaries,
+  findDirectDomainAtPoint,
   removeDomainCascade,
   unassignTerritoryPieces,
   type DomainBrushShape,
@@ -115,6 +116,14 @@ import {
   createDefaultDomainFiscalSettings,
   evaluateHexOverlayEconomyFast,
 } from './simulation/economy';
+import { createDefaultMineRecord } from './simulation/mining';
+import {
+  MINE_DEPOSIT_BY_ID,
+  createDefaultMiningRules,
+  type MineDepositType,
+  type MineRecord,
+  type MiningRulesConfig,
+} from './simulation/miningTypes';
 
 type ActiveDrawer = 'none' | 'inspector' | 'domains' | 'grid';
 
@@ -143,7 +152,7 @@ export function App() {
   const dragDepthRef = useRef(0);
 
   const [startupLoad] = useState(() => loadCampaignStartup(window.localStorage));
-  const initialCampaign: CampaignDocumentV6 = startupLoad.doc;
+  const initialCampaign: CampaignDocumentV7 = startupLoad.doc;
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
   const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>({
     ...initialCampaign.grid,
@@ -170,6 +179,8 @@ export function App() {
       domains: initialCampaign.domains,
       domainTerritories: initialCampaign.domainTerritories,
       demographicRules: initialCampaign.demographicRules,
+      mines: initialCampaign.mines,
+      miningRules: initialCampaign.miningRules,
     }),
   );
 
@@ -183,6 +194,7 @@ export function App() {
     useState<boolean>(false);
   const [showSettlements, setShowSettlements] = useState<boolean>(true);
   const [showFeatures, setShowFeatures] = useState<boolean>(true);
+  const [showMines, setShowMines] = useState<boolean>(true);
   const [selectedEntity, setSelectedEntity] = useState<WorldEntityRef | null>(null);
   const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
   const [interactionMode, setInteractionMode] = useState<MapInteractionMode>('select');
@@ -230,6 +242,8 @@ export function App() {
   const domains = world.domains;
   const domainTerritories = world.domainTerritories;
   const demographicRules = world.demographicRules;
+  const mines = world.mines;
+  const miningRules = world.miningRules;
 
   const mapRefMatch = useMemo(
     () => evaluateMapReferenceMatch(savedMapReference, mapImage),
@@ -275,6 +289,8 @@ export function App() {
         hexGridConfig,
         calibration,
         demographicRules,
+        mines,
+        miningRules,
       ),
     [
       domains,
@@ -284,6 +300,8 @@ export function App() {
       hexGridConfig,
       calibration,
       demographicRules,
+      mines,
+      miningRules,
     ],
   );
 
@@ -298,6 +316,8 @@ export function App() {
         baseConfig: hexGridConfig,
         calibration,
         demographicRules,
+        mines,
+        miningRules,
       }),
     [
       domains,
@@ -308,6 +328,8 @@ export function App() {
       hexGridConfig,
       calibration,
       demographicRules,
+      mines,
+      miningRules,
     ],
   );
 
@@ -321,6 +343,8 @@ export function App() {
         hexGridConfig,
         calibration,
         demographicRules,
+        mines,
+        miningRules,
       ),
     [
       domains,
@@ -330,8 +354,30 @@ export function App() {
       hexGridConfig,
       calibration,
       demographicRules,
+      mines,
+      miningRules,
     ],
   );
+
+  const hexesWithMines = useMemo(() => {
+    const map = new Map<string, { count: number; totalFamilies: number; color: string }>();
+    for (const m of mines) {
+      const coord = getEntityHexCoord(m, hexGridConfig, activeResolution, calibration);
+      const key = hexKey(coord);
+      const prev = map.get(key);
+      const color = MINE_DEPOSIT_BY_ID[m.depositType].color;
+      if (prev) {
+        map.set(key, {
+          count: prev.count + 1,
+          totalFamilies: prev.totalFamilies + m.assignedFamilies,
+          color: prev.color,
+        });
+      } else {
+        map.set(key, { count: 1, totalFamilies: m.assignedFamilies, color });
+      }
+    }
+    return map;
+  }, [mines, hexGridConfig, activeResolution, calibration]);
 
   const sampleOverlayDemographics = useMemo(() => {
     const cache = new Map<
@@ -425,7 +471,7 @@ export function App() {
     return coords;
   }, [selectedHexKeys]);
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV6 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV7 => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -447,6 +493,8 @@ export function App() {
       domains,
       domainTerritories,
       demographicRules,
+      mines,
+      miningRules,
     };
   }, [
     campaignName,
@@ -463,6 +511,8 @@ export function App() {
     domains,
     domainTerritories,
     demographicRules,
+    mines,
+    miningRules,
   ]);
 
   const autosave = useCampaignAutosave({
@@ -632,6 +682,8 @@ export function App() {
             domains: loaded.domains,
             domainTerritories: loaded.domainTerritories,
             demographicRules: loaded.demographicRules,
+            mines: loaded.mines,
+            miningRules: loaded.miningRules,
           }),
         );
         setActiveDomainId(loaded.domains[0]?.id ?? null);
@@ -665,7 +717,7 @@ export function App() {
           hexes1mi: loaded.hexes1mi,
         });
         setStatusToast(
-          `Loaded "${loaded.campaignName}" (${loaded.domains.length} domains, ${loaded.settlements.length} settlements, ${loaded.features.length} features, ${counts.total} hexes).`,
+          `Loaded "${loaded.campaignName}" (${loaded.domains.length} domains, ${loaded.settlements.length} settlements, ${loaded.mines.length} mines, ${loaded.features.length} features, ${counts.total} hexes).`,
         );
       } catch (err) {
         setErrorMessage(
@@ -690,12 +742,13 @@ export function App() {
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatusToast(
-      `Saved ${filename} (${domains.length} domains, ${settlements.length} settlements, ${features.length} features, ${layerCounts.total} hexes).`,
+      `Saved ${filename} (${domains.length} domains, ${settlements.length} settlements, ${mines.length} mines, ${features.length} features, ${layerCounts.total} hexes).`,
     );
   }, [
     buildCurrentCampaignDocument,
     domains.length,
     settlements.length,
+    mines.length,
     features.length,
     layerCounts.total,
   ]);
@@ -718,13 +771,15 @@ export function App() {
         domains: [],
         domainTerritories: [],
         demographicRules: createDefaultDemographicRules(),
+        mines: [],
+        miningRules: createDefaultMiningRules(),
       }),
     );
     setActiveDomainId(null);
     setSelectedHexKeys(new Set());
     setSelectedEntity(null);
     setInteractionMode('select');
-    setStatusToast('Cleared campaign hexes, domains, settlements, and features.');
+    setStatusToast('Cleared campaign hexes, domains, settlements, mines, and features.');
   }, [mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
 
   const handleUseCurrentMapAsReference = useCallback(() => {
@@ -744,6 +799,15 @@ export function App() {
           ...nextRules,
           growthLimitsPer6Mi: { ...nextRules.growthLimitsPer6Mi },
         },
+      }),
+    );
+  }, []);
+
+  const handleChangeMiningRules = useCallback((nextRules: MiningRulesConfig) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        miningRules: { ...nextRules },
       }),
     );
   }, []);
@@ -959,14 +1023,16 @@ export function App() {
       const match =
         entity.kind === 'settlement'
           ? settlements.find((s) => s.id === entity.id)
-          : features.find((f) => f.id === entity.id);
+          : entity.kind === 'mine'
+            ? mines.find((m) => m.id === entity.id)
+            : features.find((f) => f.id === entity.id);
       if (!match) return;
       const coord = getEntityHexCoord(match, hexGridConfig, activeResolution, calibration);
       setSelectedEntity(entity);
       setSelectedHexKeys(new Set([hexKey(coord)]));
       setActiveDrawer('inspector');
     },
-    [settlements, features, hexGridConfig, activeResolution, calibration],
+    [settlements, mines, features, hexGridConfig, activeResolution, calibration],
   );
 
   const handleFocusEntity = useCallback(
@@ -974,11 +1040,13 @@ export function App() {
       const match =
         entity.kind === 'settlement'
           ? settlements.find((s) => s.id === entity.id)
-          : features.find((f) => f.id === entity.id);
+          : entity.kind === 'mine'
+            ? mines.find((m) => m.id === entity.id)
+            : features.find((f) => f.id === entity.id);
       if (!match) return;
       viewportRef.current?.focusImagePoint({ x: match.x, y: match.y }, 0.72);
     },
-    [settlements, features],
+    [settlements, mines, features],
   );
 
   const handleSelectEntityFromDirectory = useCallback(
@@ -1003,7 +1071,9 @@ export function App() {
       const currentEntity =
         entity.kind === 'settlement'
           ? settlements.find((s) => s.id === entity.id)
-          : features.find((f) => f.id === entity.id);
+          : entity.kind === 'mine'
+            ? mines.find((m) => m.id === entity.id)
+            : features.find((f) => f.id === entity.id);
       if (!currentEntity) return;
 
       const movedName = currentEntity.name;
@@ -1017,6 +1087,14 @@ export function App() {
             ...prev.present,
             settlements: prev.present.settlements.map((s) =>
               s.id === entity.id ? { ...s, x: nextX, y: nextY } : s,
+            ),
+          });
+        }
+        if (entity.kind === 'mine') {
+          return pushHistoryState(prev, {
+            ...prev.present,
+            mines: prev.present.mines.map((m) =>
+              m.id === entity.id ? { ...m, x: nextX, y: nextY } : m,
             ),
           });
         }
@@ -1230,11 +1308,67 @@ export function App() {
         domains: prev.present.domains.map((d) =>
           d.seatSettlementId === id ? { ...d, seatSettlementId: null } : d,
         ),
+        mines: prev.present.mines.map((m) =>
+          m.linkedSettlementId === id ? { ...m, linkedSettlementId: null } : m,
+        ),
       }),
     );
     setSelectedEntity((curr) =>
       curr?.kind === 'settlement' && curr.id === id ? null : curr,
     );
+  }, []);
+
+  const createMineRecordAtPoint = useCallback(
+    (point: Point, depositType: MineDepositType): MineRecord => {
+      const hit = findDirectDomainAtPoint(point, domainTerritories, hexGridConfig, calibration);
+      const enclosingDomain = hit ? domains.find((d) => d.id === hit.domainId) ?? null : null;
+      return createDefaultMineRecord({
+        id: createStableId('min'),
+        x: Math.round(point.x * 10) / 10,
+        y: Math.round(point.y * 10) / 10,
+        depositType,
+        laborRegime: enclosingDomain?.isDwarvenDomain ? 'dwarf_bta' : undefined,
+        rules: miningRules,
+      });
+    },
+    [domainTerritories, domains, hexGridConfig, calibration, miningRules],
+  );
+
+  const handleAddMineOnHex = useCallback(
+    (coord: AxialCoord, depositType: MineDepositType) => {
+      const activeCfg = gridConfigForResolution(hexGridConfig, activeResolution);
+      const center = hexToImagePoint(coord, activeCfg, calibration);
+      const created = createMineRecordAtPoint(center, depositType);
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          mines: [...prev.present.mines, created],
+        }),
+      );
+      setShowMines(true);
+      setSelectedEntity({ kind: 'mine', id: created.id });
+      setStatusToast(`Added ${created.name} at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`);
+    },
+    [hexGridConfig, activeResolution, calibration, createMineRecordAtPoint],
+  );
+
+  const handleUpdateMine = useCallback((id: string, patch: Partial<MineRecord>) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        mines: prev.present.mines.map((m) => (m.id === id ? { ...m, ...patch } : m)),
+      }),
+    );
+  }, []);
+
+  const handleDeleteMine = useCallback((id: string) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        mines: prev.present.mines.filter((m) => m.id !== id),
+      }),
+    );
+    setSelectedEntity((curr) => (curr?.kind === 'mine' && curr.id === id ? null : curr));
   }, []);
 
   const handleAddFeatureOnHex = useCallback(
@@ -1479,6 +1613,16 @@ export function App() {
           domains: cleaned.domains,
           domainTerritories: cleaned.territories,
           settlements: cleaned.settlements,
+          mines: prev.present.mines.map((m) =>
+            m.regalianDomainId === id || m.surfaceOwnerDomainId === id
+              ? {
+                  ...m,
+                  regalianDomainId: m.regalianDomainId === id ? null : m.regalianDomainId,
+                  surfaceOwnerDomainId:
+                    m.surfaceOwnerDomainId === id ? null : m.surfaceOwnerDomainId,
+                }
+              : m,
+          ),
         });
       });
       if (activeDomainId === id) {
@@ -1789,11 +1933,32 @@ export function App() {
         setStatusToast(
           `Placed geographical feature at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`,
         );
+        return;
+      }
+
+      if (interactionMode === 'place-mine') {
+        const created = createMineRecordAtPoint(imagePoint, 'iron');
+        const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
+        setWorldHistory((prev) =>
+          pushHistoryState(prev, {
+            ...prev.present,
+            mines: [...prev.present.mines, created],
+          }),
+        );
+        setShowMines(true);
+        setSelectedEntity({ kind: 'mine', id: created.id });
+        setSelectedHexKeys(new Set([hexKey(coord)]));
+        setActiveDrawer('inspector');
+        setInteractionMode('select');
+        setStatusToast(
+          `Placed ${created.name} at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`,
+        );
       }
     },
     [
       interactionMode,
       createSettlementRecordAtPoint,
+      createMineRecordAtPoint,
       hexGridConfig,
       activeResolution,
       calibration,
@@ -1974,6 +2139,7 @@ export function App() {
             <option value="church_share">Overlay: Church Share</option>
             <option value="land_value">Overlay: Land Value</option>
             <option value="rural_revenue">Overlay: Rural Revenue</option>
+            <option value="mines">Overlay: Mines &amp; Quarries</option>
             <option value="none">Overlay: None</option>
           </select>
 
@@ -2100,6 +2266,7 @@ export function App() {
           hexLayers={hexLayers}
           settlements={settlements}
           features={features}
+          mines={mines}
           customFeatureTemplates={customFeatureTemplates}
           domainGeometries={domainGeometries}
           showDomainBorders={showDomainBorders}
@@ -2108,9 +2275,11 @@ export function App() {
           domainBrushShape={domainBrushShape}
           showSettlements={showSettlements}
           showFeatures={showFeatures}
+          showMines={showMines}
           selectedEntity={selectedEntity}
           selectedHexKeys={selectedHexKeys}
           coarseHexesWithOverrides={coarseHexesWithOverrides}
+          hexesWithMines={hexesWithMines}
           sampleOverlayDemographics={sampleOverlayDemographics}
           sampleOverlayEconomy={sampleOverlayEconomy}
           interactionMode={interactionMode}
@@ -2143,7 +2312,8 @@ export function App() {
           overlayMode === 'freedom' ||
           overlayMode === 'church_share' ||
           overlayMode === 'land_value' ||
-          overlayMode === 'rural_revenue') && (
+          overlayMode === 'rural_revenue' ||
+          overlayMode === 'mines') && (
           <div id="demographic-overlay-legend" className="overlay-legend-pill" aria-hidden="true">
             {overlayMode === 'pop_density' && (
               <>
@@ -2238,6 +2408,27 @@ export function App() {
                 </span>
               </>
             )}
+            {overlayMode === 'mines' && (
+              <>
+                <strong>Mines &amp; Quarries:</strong>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: '#7e8894' }} />
+                  Iron / Stone
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: '#c6d1dc' }} />
+                  Silver-Lead
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: '#e6b83c' }} />
+                  Gold
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch" style={{ background: '#d98a4a' }} />
+                  Dwarf Ring
+                </span>
+              </>
+            )}
           </div>
         )}
 
@@ -2256,7 +2447,9 @@ export function App() {
                         ? 'Place Settlement: Click any location on the map to place a settlement marker.'
                         : interactionMode === 'place-feature'
                           ? 'Place Geographical Feature: Click any location on the map to place a feature marker.'
-                          : interactionMode === 'pick-origin'
+                          : interactionMode === 'place-mine'
+                            ? 'Place Mine / Quarry: Click any location on the map to place a mine or quarry marker.'
+                            : interactionMode === 'pick-origin'
                             ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
                             : !calibrationPoints.pointA
                               ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
@@ -2495,6 +2688,7 @@ export function App() {
             domainDemographics={domainDemographics}
             domainEconomies={domainEconomies}
             demographicRules={demographicRules}
+            miningRules={miningRules}
             settlements={settlements}
             activeDomainId={activeDomainId}
             domainBrushShape={domainBrushShape}
@@ -2516,6 +2710,7 @@ export function App() {
             onChangeOverlayMode={setOverlayMode}
             onChangeInteractionMode={setInteractionMode}
             onChangeDemographicRules={handleChangeDemographicRules}
+            onChangeMiningRules={handleChangeMiningRules}
             onFocusEntity={handleFocusEntity}
             onUndo={handleUndo}
             onRedo={handleRedo}
@@ -2531,14 +2726,17 @@ export function App() {
             hexLayers={hexLayers}
             settlements={settlements}
             features={features}
+            mines={mines}
             customFeatureTemplates={customFeatureTemplates}
             domains={domains}
             domainTerritories={domainTerritories}
             demographicRules={demographicRules}
+            miningRules={miningRules}
             regionalDemographics={regionalDemographics}
             activeDomainId={activeDomainId}
             showSettlements={showSettlements}
             showFeatures={showFeatures}
+            showMines={showMines}
             selectedEntity={selectedEntity}
             interactionMode={interactionMode}
             isRecognizingSettlements={isRecognizingSettlements}
@@ -2549,6 +2747,7 @@ export function App() {
             canRedo={worldHistory.future.length > 0}
             onUpdateSelectedHexes={handleUpdateSelectedHexes}
             onChangeDemographicRules={handleChangeDemographicRules}
+            onChangeMiningRules={handleChangeMiningRules}
             onAssignDomainTargets={handleAssignDomainTargets}
             onUnassignDomainTargets={handleUnassignDomainTargets}
             onOpenDomainsDrawer={handleOpenDomainsDrawer}
@@ -2559,11 +2758,15 @@ export function App() {
             onAddFeatureOnHex={handleAddFeatureOnHex}
             onUpdateFeature={handleUpdateFeature}
             onDeleteFeature={handleDeleteFeature}
+            onAddMineOnHex={handleAddMineOnHex}
+            onUpdateMine={handleUpdateMine}
+            onDeleteMine={handleDeleteMine}
             onAddCustomTemplate={handleAddCustomTemplate}
             onUpdateCustomTemplate={handleUpdateCustomTemplate}
             onDeleteCustomTemplate={handleDeleteCustomTemplate}
             onToggleShowSettlements={setShowSettlements}
             onToggleShowFeatures={setShowFeatures}
+            onToggleShowMines={setShowMines}
             onRecognizeSettlements={() => void handleRecognizeSettlements()}
             onChangeInteractionMode={setInteractionMode}
             onSelectEntityFromDirectory={handleSelectEntityFromDirectory}
@@ -2602,8 +2805,8 @@ export function App() {
             ·
           </span>
           <span id="campaign-count-readout" className="hud-scale">
-            {domains.length} domains · {settlements.length} towns · {features.length} features ·{' '}
-            {layerCounts.total} hexes
+            {domains.length} domains · {settlements.length} towns · {mines.length} mines ·{' '}
+            {features.length} features · {layerCounts.total} hexes
           </span>
           <span className="hud-separator" aria-hidden="true">
             ·

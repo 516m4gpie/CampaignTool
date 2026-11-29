@@ -69,6 +69,16 @@ import {
   type SerfdomCategory,
   type SerfdomCounts,
 } from './demographicTypes';
+import {
+  getMineAgCapSlotsDeducted,
+  getMineFreedomWeight,
+  getMinesInHex,
+} from './mining';
+import {
+  DEFAULT_MINING_RULES,
+  type MineRecord,
+  type MiningRulesConfig,
+} from './miningTypes';
 
 // Re-export all Stage 8 demographic contracts and constants
 export * from './demographicTypes';
@@ -1051,6 +1061,8 @@ export function computeHexCarryingCapacity(params: {
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
   rules: DemographicRulesConfig;
+  mines?: readonly MineRecord[];
+  miningRules?: MiningRulesConfig;
 }): HexCapBreakdown {
   const {
     coord,
@@ -1062,6 +1074,8 @@ export function computeHexCarryingCapacity(params: {
     baseConfig,
     calibration,
     rules,
+    mines = [],
+    miningRules = DEFAULT_MINING_RULES,
   } = params;
 
   const q = normalizeZero(coord.q);
@@ -1192,7 +1206,15 @@ export function computeHexCarryingCapacity(params: {
     ? Math.max(0, Number.isFinite(rules.majorRiverCapMultiplier) ? rules.majorRiverCapMultiplier : 1)
     : 1;
 
-  const minerFamiliesDeducted = safeNonNeg(hexRecord.demographics?.minerFamilies);
+  const legacyHexMiners = safeNonNeg(hexRecord.demographics?.minerFamilies);
+  const mineRecordAgSlots =
+    mines.length > 0
+      ? getMinesInHex(mines, { q, r }, baseConfig, resolution, calibration).reduce(
+          (sum, m) => sum + getMineAgCapSlotsDeducted(m, miningRules),
+          0,
+        )
+      : 0;
+  const minerFamiliesDeducted = normalizeZero(legacyHexMiners + mineRecordAgSlots);
 
   const computedMaxRuralFamilies = isWaterHex
     ? 0
@@ -2130,6 +2152,8 @@ export function inspectHexDemographics(params: {
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
   rules: DemographicRulesConfig;
+  mines?: readonly MineRecord[];
+  miningRules?: MiningRulesConfig;
 }): HexDemographicsInspection {
   const {
     coord,
@@ -2140,6 +2164,8 @@ export function inspectHexDemographics(params: {
     baseConfig,
     calibration,
     rules,
+    mines = [],
+    miningRules = DEFAULT_MINING_RULES,
   } = params;
 
   const q = normalizeZero(coord.q);
@@ -2166,6 +2192,8 @@ export function inspectHexDemographics(params: {
     baseConfig,
     calibration,
     rules,
+    mines,
+    miningRules,
   });
 
   // Case 1: Direct demographic record at this resolution (or 6-mi base hex)
@@ -2480,6 +2508,18 @@ export function inspectHexDemographics(params: {
  * 6-mi, 3-mi, and 1-mi territory pieces, half-hex splits (50/50 or customized),
  * finer territory enclaves, finer rural demographic overrides, and direct settlements.
  */
+function addMineFreedomToSerfdom(
+  counts: SerfdomCounts,
+  families: number,
+  weight: 0 | 1 | 2 | 3 | null,
+): SerfdomCounts {
+  if (weight === null || families <= 0) return counts;
+  if (weight === 0) return { ...counts, full_serf: counts.full_serf + families };
+  if (weight === 1) return { ...counts, two_thirds_serf: counts.two_thirds_serf + families };
+  if (weight === 2) return { ...counts, one_third_serf: counts.one_third_serf + families };
+  return { ...counts, freeholder: counts.freeholder + families };
+}
+
 export function computeDomainDemographics(
   domains: readonly DomainRecord[],
   territories: readonly DomainTerritoryPiece[],
@@ -2488,6 +2528,8 @@ export function computeDomainDemographics(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
   rules: DemographicRulesConfig,
+  mines: readonly MineRecord[] = [],
+  miningRules: MiningRulesConfig = DEFAULT_MINING_RULES,
 ): Map<string, DomainDemographicSummary> {
   const result = new Map<string, DomainDemographicSummary>();
   if (domains.length === 0) return result;
@@ -2820,6 +2862,8 @@ export function computeDomainDemographics(
       baseConfig,
       calibration,
       rules,
+      mines,
+      miningRules,
     });
 
     if (inspection.halves && piece.part.kind === 'half' && piece.part.axis === inspection.halves.axis) {
@@ -2834,6 +2878,33 @@ export function computeDomainDemographics(
       acc.warnings.push(
         `Hex (${piece.q},${piece.r}) at ${piece.resolution}-mi exceeds cap (${formatCompactNumber(inspection.totalRuralFamilies)} / ${formatCompactNumber(inspection.cap.effectiveMaxRuralFamilies)} fam)`,
       );
+    }
+  }
+
+  // 4b. Accumulate Stage 9 coordinate-anchored MineRecord families, ag-cap deductions, and freedom morale
+  if (mines.length > 0) {
+    for (const mine of mines) {
+      const n = Number.isFinite(mine.assignedFamilies)
+        ? Math.max(0, Math.floor(mine.assignedFamilies))
+        : 0;
+      if (n <= 0) continue;
+      const hit = findDirectDomainAtPoint(
+        { x: mine.x, y: mine.y },
+        territories,
+        baseConfig,
+        calibration,
+      );
+      if (!hit) continue;
+      const acc = accByDomain.get(hit.domainId);
+      if (!acc) continue;
+
+      acc.minerFamilies += n;
+      const agSlots = getMineAgCapSlotsDeducted(mine, miningRules);
+      if (agSlots > 0) {
+        acc.ruralCarryingCapacity = Math.max(0, acc.ruralCarryingCapacity - agSlots);
+      }
+      const weight = getMineFreedomWeight(mine, miningRules);
+      acc.pooledSerfdom = addMineFreedomToSerfdom(acc.pooledSerfdom, n, weight);
     }
   }
 
@@ -2917,6 +2988,8 @@ export function computeRegionalDemographicsSummary(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
   rules: DemographicRulesConfig,
+  mines: readonly MineRecord[] = [],
+  miningRules: MiningRulesConfig = DEFAULT_MINING_RULES,
 ): RegionalDemographicsSummary {
   const personsPerFamily =
     Number.isFinite(rules.personsPerFamily) && rules.personsPerFamily > 0
@@ -3056,6 +3129,22 @@ export function computeRegionalDemographicsSummary(
     urbanFamilies += uFam;
     if (uFam > 0) {
       raceEntries.push({ weight: uFam, composition: settlement.raceComposition });
+    }
+  }
+
+  if (mines.length > 0) {
+    for (const mine of mines) {
+      const n = Number.isFinite(mine.assignedFamilies)
+        ? Math.max(0, Math.floor(mine.assignedFamilies))
+        : 0;
+      if (n <= 0) continue;
+      minerFamilies += n;
+      const agSlots = getMineAgCapSlotsDeducted(mine, miningRules);
+      if (agSlots > 0) {
+        ruralCarryingCapacity = Math.max(0, ruralCarryingCapacity - agSlots);
+      }
+      const weight = getMineFreedomWeight(mine, miningRules);
+      pooledSerfdom = addMineFreedomToSerfdom(pooledSerfdom, n, weight);
     }
   }
 

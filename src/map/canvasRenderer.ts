@@ -42,6 +42,7 @@ import type {
   HexOverlayEconomyResult,
   HexOverlayEconomySample,
 } from '../simulation/economyTypes';
+import { MINE_DEPOSIT_BY_ID, type MineRecord } from '../simulation/miningTypes';
 import {
   computeVisibleImageRect,
   imageToScreen,
@@ -61,7 +62,8 @@ export type HexOverlayMode =
   | 'freedom'
   | 'church_share'
   | 'land_value'
-  | 'rural_revenue';
+  | 'rural_revenue'
+  | 'mines';
 
 export interface HexOverlayDemographicResult {
   whole: HexOverlayDemographicSample;
@@ -74,10 +76,11 @@ export interface HexOverlayDemographicResult {
 
 export type WorldEntityRef =
   | { kind: 'settlement'; id: string }
-  | { kind: 'feature'; id: string };
+  | { kind: 'feature'; id: string }
+  | { kind: 'mine'; id: string };
 
 export interface DraggingEntityPreview {
-  kind: 'settlement' | 'feature';
+  kind: 'settlement' | 'feature' | 'mine';
   id: string;
   origin: Point;
   current: Point;
@@ -87,9 +90,11 @@ export interface DraggingEntityPreview {
 export interface WorldEntitiesRenderState {
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
+  mines?: readonly MineRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   showSettlements: boolean;
   showFeatures: boolean;
+  showMines?: boolean;
   selectedEntity?: WorldEntityRef | null;
   hoveredEntity?: WorldEntityRef | null;
   draggingEntity?: DraggingEntityPreview | null;
@@ -119,6 +124,7 @@ export interface HexGridRenderState {
   hexLayers?: MultiscaleHexLayers;
   selectedHexKeys?: ReadonlySet<string>;
   coarseHexesWithOverrides?: ReadonlySet<string>;
+  hexesWithMines?: ReadonlyMap<string, { count: number; totalFamilies: number; color: string }>;
   sampleOverlayDemographics?: (coord: AxialCoord) => HexOverlayDemographicResult | null;
   sampleOverlayEconomy?: (coord: AxialCoord) => HexOverlayEconomyResult | null;
 }
@@ -282,6 +288,7 @@ function drawHexGridLayer(
     hexLayers,
     selectedHexKeys,
     coarseHexesWithOverrides,
+    hexesWithMines,
     sampleOverlayDemographics,
     sampleOverlayEconomy,
   } = hexGrid;
@@ -294,11 +301,13 @@ function drawHexGridLayer(
     overlayMode === 'church_share';
   const isEconomyOverlay =
     overlayMode === 'land_value' || overlayMode === 'rural_revenue';
+  const isMinesOverlay = overlayMode === 'mines';
   const hasOverlay =
     ((overlayMode === 'terrain' || overlayMode === 'civilization') &&
       layersHaveAnyData(hexLayers)) ||
     (isDemographicOverlay && Boolean(sampleOverlayDemographics) && layersHaveAnyData(hexLayers)) ||
-    (isEconomyOverlay && Boolean(sampleOverlayEconomy) && layersHaveAnyData(hexLayers));
+    (isEconomyOverlay && Boolean(sampleOverlayEconomy) && layersHaveAnyData(hexLayers)) ||
+    (isMinesOverlay && Boolean(hexesWithMines && hexesWithMines.size > 0));
   const shouldDrawGridLines = activeConfig.visible && activeConfig.opacity > 0;
   const hasOverridePips = Boolean(
     coarseHexesWithOverrides && coarseHexesWithOverrides.size > 0,
@@ -339,10 +348,38 @@ function drawHexGridLayer(
   ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
   ctx.clip();
 
-  // 1. Optional thematic fill overlay (Terrain, Civilized, Demographics, Land Value, Rural Revenue)
-  if (hasOverlay && hexLayers) {
+  // 1. Optional thematic fill overlay (Terrain, Civilized, Demographics, Land Value, Rural Revenue, Mines)
+  if (hasOverlay) {
     ctx.globalAlpha = 1;
     for (const coord of visibleHexes) {
+      if (isMinesOverlay && hexesWithMines) {
+        const info = hexesWithMines.get(hexKey(coord));
+        if (!info) continue;
+        ctx.beginPath();
+        traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+        ctx.fillStyle = hexColorToRgba(info.color, 0.44);
+        ctx.fill();
+        if (screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
+          const center = imageToScreen(
+            hexToImagePoint(coord, activeConfig, calibration),
+            viewport,
+          );
+          const lbl = info.totalFamilies > 0 ? `${info.totalFamilies}m` : `${info.count}×`;
+          ctx.save();
+          ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = 'rgba(18, 20, 24, 0.85)';
+          ctx.fillText(lbl, center.x + 1, center.y + 1);
+          ctx.fillStyle = '#fdf4df';
+          ctx.fillText(lbl, center.x, center.y);
+          ctx.restore();
+        }
+        continue;
+      }
+
+      if (!hexLayers) continue;
+
       if (isEconomyOverlay && sampleOverlayEconomy) {
         const sampled = sampleOverlayEconomy(coord);
         if (!sampled) continue;
@@ -728,7 +765,12 @@ export function hitTestWorldEntity(
   viewport: ViewportState,
   settlements: readonly SettlementRecord[],
   features: readonly GeoFeatureRecord[],
-  options: { showSettlements: boolean; showFeatures: boolean },
+  options: {
+    showSettlements: boolean;
+    showFeatures: boolean;
+    mines?: readonly MineRecord[];
+    showMines?: boolean;
+  },
 ): WorldEntityRef | null {
   let best: WorldEntityRef | null = null;
   let bestDist = ENTITY_HIT_RADIUS_PX;
@@ -740,6 +782,18 @@ export function hitTestWorldEntity(
       if (d <= bestDist) {
         bestDist = d;
         best = { kind: 'settlement', id: s.id };
+      }
+    }
+    if (best) return best;
+  }
+
+  if (options.showMines && options.mines && options.mines.length > 0) {
+    for (const m of options.mines) {
+      const sp = imageToScreen({ x: m.x, y: m.y }, viewport);
+      const d = Math.hypot(screenPoint.x - sp.x, screenPoint.y - sp.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = { kind: 'mine', id: m.id };
       }
     }
     if (best) return best;
@@ -808,15 +862,17 @@ function drawWorldEntitiesLayer(
   const {
     settlements,
     features,
+    mines = [],
     customFeatureTemplates,
     showSettlements,
     showFeatures,
+    showMines = true,
     selectedEntity,
     hoveredEntity,
     draggingEntity,
   } = world;
 
-  if (!showSettlements && !showFeatures) return;
+  if (!showSettlements && !showFeatures && !showMines) return;
 
   const pad = 48;
   const minScreenX = Math.max(mapBounds.x - pad, -pad);
@@ -930,6 +986,110 @@ function drawWorldEntitiesLayer(
         ctx.fillStyle = '#f3ebd8';
         ctx.strokeText(f.name, sp.x, sp.y + r + 3);
         ctx.fillText(f.name, sp.x, sp.y + r + 3);
+      }
+    }
+  }
+
+  // 1b. Stage 9 Mines & Quarries (framed mineral badge w/ crossed-pick glyph)
+  if (showMines && mines.length > 0) {
+    const baseR = Math.min(10.5, Math.max(6, 6.4 + viewport.scale * 3.2));
+
+    for (const m of mines) {
+      const isDragging =
+        draggingEntity?.kind === 'mine' && draggingEntity.id === m.id;
+      const imgPt = isDragging ? draggingEntity.current : { x: m.x, y: m.y };
+      const sp = imageToScreen(imgPt, viewport);
+      if (
+        sp.x < minScreenX ||
+        sp.x > maxScreenX ||
+        sp.y < minScreenY ||
+        sp.y > maxScreenY
+      ) {
+        continue;
+      }
+
+      const isSelected =
+        selectedEntity?.kind === 'mine' && selectedEntity.id === m.id;
+      const isHovered =
+        hoveredEntity?.kind === 'mine' && hoveredEntity.id === m.id;
+      const depositMeta = MINE_DEPOSIT_BY_ID[m.depositType];
+      const r = isSelected || isHovered || isDragging ? baseR + 1.5 : baseR;
+
+      if (isSelected || isHovered || isDragging) {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r + 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(240, 207, 133, 0.24)';
+        ctx.fill();
+        ctx.strokeStyle = '#f5dea6';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+
+      // Outer ring for Dwarven BtA vaults (bronze) or Tier 3/4 Bergfreiheit charters (gold)
+      if (m.laborRegime === 'dwarf_bta') {
+        drawPolygonMarker(ctx, sp.x, sp.y, 6, r + 2.4, Math.PI / 6);
+        ctx.strokeStyle = '#14171b';
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+        ctx.strokeStyle = '#d98a4a';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } else if (m.charterTier >= 3) {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r + 2.3, 0, Math.PI * 2);
+        ctx.strokeStyle = '#14171b';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.strokeStyle = '#e6c26e';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      // Core shape: rotated square for Quarries, hexagon for Mines
+      if (depositMeta.isQuarry) {
+        ctx.beginPath();
+        ctx.rect(sp.x - r * 0.85, sp.y - r * 0.85, r * 1.7, r * 1.7);
+      } else {
+        drawPolygonMarker(ctx, sp.x, sp.y, 6, r, Math.PI / 6);
+      }
+      ctx.fillStyle = depositMeta.color;
+      ctx.fill();
+      ctx.strokeStyle = '#14171b';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Crisp crossed-pick / chisel X glyph inside marker
+      const g = r * 0.48;
+      ctx.beginPath();
+      ctx.moveTo(sp.x - g, sp.y - g);
+      ctx.lineTo(sp.x + g, sp.y + g);
+      ctx.moveTo(sp.x + g, sp.y - g);
+      ctx.lineTo(sp.x - g, sp.y + g);
+      ctx.strokeStyle = '#181b20';
+      ctx.lineWidth = 1.7;
+      ctx.stroke();
+
+      // Label when zoomed >= 0.36, selected, hovered, or dragging
+      if (viewport.scale >= 0.36 || isSelected || isHovered || isDragging) {
+        const fontSize = Math.min(12.5, Math.max(9.5, Math.round(9.5 + viewport.scale * 2.4)));
+        const badge =
+          m.laborRegime === 'dwarf_bta'
+            ? 'Dwarf'
+            : m.laborRegime === 'work_gang'
+              ? 'Gang'
+              : `T${m.charterTier}`;
+        const label =
+          viewport.scale >= 0.55 || isSelected || isHovered
+            ? `${m.name} [${badge}]`
+            : m.name;
+        ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(14, 17, 21, 0.90)';
+        ctx.fillStyle = isSelected || isHovered ? '#ffe8b6' : '#f3ebd8';
+        ctx.strokeText(label, sp.x, sp.y + r + 3.5);
+        ctx.fillText(label, sp.x, sp.y + r + 3.5);
       }
     }
   }

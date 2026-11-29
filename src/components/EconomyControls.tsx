@@ -437,6 +437,7 @@ export function DomainFiscalLedgerSection({
 }: DomainFiscalLedgerSectionProps) {
   const [settingsExpanded, setSettingsExpanded] = useState(false);
   const [settlementsExpanded, setSettlementsExpanded] = useState(false);
+  const [minesExpanded, setMinesExpanded] = useState(false);
 
   const fiscal: DomainFiscalSettings = domain.fiscal ?? DEFAULT_DOMAIN_FISCAL_SETTINGS;
 
@@ -666,13 +667,26 @@ export function DomainFiscalLedgerSection({
             <dt>
               Land Revenue
               {ledger.manualMiningRevenueGp > 0
-                ? ` (${formatGp(ledger.ruralLandRevenueGp)} + ${formatGp(ledger.manualMiningRevenueGp)} mining)`
+                ? ` (${formatGp(ledger.ruralLandRevenueGp)} + ${formatGp(ledger.manualMiningRevenueGp)} manual mining)`
                 : ''}
             </dt>
             <dd id="ledger-land-revenue" className="mono-value">
               {formatGp(ledger.landRevenueGp)} gp
             </dd>
           </div>
+          {(ledger.miningRevenueGp > 0 || ledger.mineContributions.length > 0) && (
+            <div className="summary-dl-row">
+              <dt>
+                Mines &amp; Bergrecht
+                {ledger.miningRegalianRevenueGp > 0 || ledger.miningErbkuxRevenueGp > 0
+                  ? ` (Regal ${formatGp(ledger.miningRegalianRevenueGp)} · Erbkux ${formatGp(ledger.miningErbkuxRevenueGp)})`
+                  : ''}
+              </dt>
+              <dd id="ledger-mining-revenue" className="mono-value">
+                {formatGp(ledger.miningRevenueGp)} gp
+              </dd>
+            </div>
+          )}
           <div className="summary-dl-row">
             <dt>
               Service Revenue (4× {formatNum(ledger.serfEquivalent + ledger.urbanFamilies)})
@@ -863,6 +877,47 @@ export function DomainFiscalLedgerSection({
         </div>
       )}
 
+      {/* Stage 9 Mines & Quarries Breakdown */}
+      {ledger.mineContributions.length > 0 && (
+        <div className="ledger-block">
+          <div className="field-label-row">
+            <h4 className="ledger-subheading">
+              Mines &amp; Quarries ({ledger.mineContributions.length})
+            </h4>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => setMinesExpanded((prev) => !prev)}
+            >
+              {minesExpanded ? 'Hide' : 'Details'}
+            </button>
+          </div>
+          {minesExpanded && (
+            <div className="ledger-settlement-list">
+              {ledger.mineContributions.map((m) => (
+                <div key={`${m.mineId}-${m.role}`} className="ledger-settlement-row">
+                  <span>
+                    <strong>{m.name}</strong> ({m.depositShortLabel} ·{' '}
+                    {m.laborRegime === 'dwarf_bta' ? 'Dwarf BtA' : `T${m.effectiveCharterTier}`} ·{' '}
+                    {m.assignedFamilies} fam
+                    {m.role === 'regalian_only'
+                      ? ' · Crown Bergregal'
+                      : m.role === 'surface_only'
+                        ? ' · Surface Erbkux'
+                        : ''}
+                    )
+                  </span>
+                  <span className="mono-value">
+                    {m.netCashToDomainGp >= 0 ? '+' : ''}
+                    {formatGp(m.netCashToDomainGp)} gp
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Ecclesiastical Estates Side-Readout (strictly separate from secular treasury) */}
       <div
         id="ledger-church-side-readout"
@@ -877,8 +932,11 @@ export function DomainFiscalLedgerSection({
         </div>
         <p className="field-hint">
           {formatNum(ledger.ecclesiasticalEstates.churchFamilies)} church fam (
-          {formatNum(ledger.ecclesiasticalEstates.churchSerfEquivalent)} church serf-eq) ·{' '}
-          {ledger.ecclesiasticalEstates.formulaSummary}. Excluded from secular lord treasury.
+          {formatNum(ledger.ecclesiasticalEstates.churchSerfEquivalent)} church serf-eq)
+          {ledger.ecclesiasticalEstates.estimatedMiningErbkuxGp > 0
+            ? ` · +${formatGp(ledger.ecclesiasticalEstates.estimatedMiningErbkuxGp)} gp Church Erbkux`
+            : ''}{' '}
+          · {ledger.ecclesiasticalEstates.formulaSummary}. Excluded from secular lord treasury.
         </p>
       </div>
     </section>

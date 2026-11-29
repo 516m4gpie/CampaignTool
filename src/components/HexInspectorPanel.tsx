@@ -43,10 +43,21 @@ import type {
 } from '../simulation/demographicTypes';
 import { formatRaceMixShort } from '../simulation/demographics';
 import {
+  DEFAULT_MINING_RULES,
+  type MineDepositType,
+  type MineRecord,
+  type MiningRulesConfig,
+} from '../simulation/miningTypes';
+import {
   DemographicRulesSection,
   HexDemographicsSection,
 } from './DemographicControls';
 import { HexLandValueSection } from './EconomyControls';
+import {
+  HexMinesSection,
+  MinesOverviewSection,
+  MiningRulesSection,
+} from './MiningControls';
 import { CAMPAIGN_SCHEMA_VERSION } from '../persistence/campaignFile';
 import type { MapInteractionMode } from './MapViewport';
 import {
@@ -61,14 +72,17 @@ interface HexInspectorPanelProps {
   hexLayers: MultiscaleHexLayers;
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
+  mines?: readonly MineRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   domains: readonly DomainRecord[];
   domainTerritories: readonly DomainTerritoryPiece[];
   demographicRules: DemographicRulesConfig;
+  miningRules?: MiningRulesConfig;
   regionalDemographics: RegionalDemographicsSummary;
   activeDomainId: string | null;
   showSettlements: boolean;
   showFeatures: boolean;
+  showMines?: boolean;
   selectedEntity: WorldEntityRef | null;
   interactionMode: MapInteractionMode;
   isRecognizingSettlements: boolean;
@@ -79,6 +93,7 @@ interface HexInspectorPanelProps {
   canRedo: boolean;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
   onChangeDemographicRules: (next: DemographicRulesConfig) => void;
+  onChangeMiningRules?: (next: MiningRulesConfig) => void;
   onAssignDomainTargets: (
     domainId: string,
     targets: TerritoryTarget[],
@@ -99,11 +114,15 @@ interface HexInspectorPanelProps {
   ) => void;
   onUpdateFeature: (id: string, patch: Partial<GeoFeatureRecord>) => void;
   onDeleteFeature: (id: string) => void;
+  onAddMineOnHex?: (coord: AxialCoord, depositType: MineDepositType) => void;
+  onUpdateMine?: (id: string, patch: Partial<MineRecord>) => void;
+  onDeleteMine?: (id: string) => void;
   onAddCustomTemplate: (name: string, color: string, summary: string) => void;
   onUpdateCustomTemplate: (id: string, patch: Partial<CustomFeatureTemplate>) => void;
   onDeleteCustomTemplate: (id: string) => void;
   onToggleShowSettlements: (show: boolean) => void;
   onToggleShowFeatures: (show: boolean) => void;
+  onToggleShowMines?: (show: boolean) => void;
   onRecognizeSettlements: () => void;
   onChangeInteractionMode: (mode: MapInteractionMode) => void;
   onSelectEntityFromDirectory: (entity: WorldEntityRef) => void;
@@ -137,14 +156,17 @@ export function HexInspectorPanel({
   hexLayers,
   settlements,
   features,
+  mines = [],
   customFeatureTemplates,
   domains,
   domainTerritories,
   demographicRules,
+  miningRules = DEFAULT_MINING_RULES,
   regionalDemographics,
   activeDomainId,
   showSettlements,
   showFeatures,
+  showMines = true,
   selectedEntity,
   interactionMode,
   isRecognizingSettlements,
@@ -155,6 +177,7 @@ export function HexInspectorPanel({
   canRedo,
   onUpdateSelectedHexes,
   onChangeDemographicRules,
+  onChangeMiningRules,
   onAssignDomainTargets,
   onUnassignDomainTargets,
   onOpenDomainsDrawer,
@@ -165,11 +188,15 @@ export function HexInspectorPanel({
   onAddFeatureOnHex,
   onUpdateFeature,
   onDeleteFeature,
+  onAddMineOnHex,
+  onUpdateMine,
+  onDeleteMine,
   onAddCustomTemplate,
   onUpdateCustomTemplate,
   onDeleteCustomTemplate,
   onToggleShowSettlements,
   onToggleShowFeatures,
+  onToggleShowMines,
   onRecognizeSettlements,
   onChangeInteractionMode,
   onSelectEntityFromDirectory,
@@ -481,6 +508,28 @@ export function HexInspectorPanel({
               rules={demographicRules}
               onChangeRules={onChangeDemographicRules}
             />
+
+            {onToggleShowMines && (
+              <MinesOverviewSection
+                mines={mines}
+                showMines={showMines}
+                interactionMode={interactionMode}
+                activeResolution={activeResolution}
+                baseConfig={hexGridConfig}
+                calibration={calibration}
+                onToggleShowMines={onToggleShowMines}
+                onChangeInteractionMode={onChangeInteractionMode}
+                onSelectEntity={onSelectEntityFromDirectory}
+                onFocusEntity={onFocusEntity}
+              />
+            )}
+
+            {onChangeMiningRules && (
+              <MiningRulesSection
+                rules={miningRules}
+                onChange={onChangeMiningRules}
+              />
+            )}
 
             <section className="drawer-section">
               <h3 className="section-heading">Multiscale World Summary</h3>
@@ -1036,6 +1085,8 @@ export function HexInspectorPanel({
               hexGridConfig={hexGridConfig}
               calibration={calibration}
               demographicRules={demographicRules}
+              mines={mines}
+              miningRules={miningRules}
               onUpdateSelectedHexes={onUpdateSelectedHexes}
             />
 
@@ -1074,6 +1125,28 @@ export function HexInspectorPanel({
                 onAddFeatureOnHex={onAddFeatureOnHex}
                 onUpdateFeature={onUpdateFeature}
                 onDeleteFeature={onDeleteFeature}
+                onFocusEntity={onFocusEntity}
+              />
+            )}
+
+            {/* Stage 9 Mines & Quarries on Single Selected Hex */}
+            {isSingle && singleView && onAddMineOnHex && onUpdateMine && onDeleteMine && (
+              <HexMinesSection
+                coord={singleView.coord}
+                activeResolution={activeResolution}
+                mines={mines}
+                hexLayers={hexLayers}
+                domains={domains}
+                territories={domainTerritories}
+                settlements={settlements}
+                features={features}
+                baseConfig={hexGridConfig}
+                calibration={calibration}
+                rules={miningRules}
+                selectedEntity={selectedEntity}
+                onAddMineOnHex={onAddMineOnHex}
+                onUpdateMine={onUpdateMine}
+                onDeleteMine={onDeleteMine}
                 onFocusEntity={onFocusEntity}
               />
             )}

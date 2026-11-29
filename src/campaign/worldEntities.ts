@@ -22,6 +22,7 @@ import {
   type DemographicRulesConfig,
   type RaceComposition,
 } from '../simulation/demographicTypes';
+import type { MineRecord, MiningRulesConfig } from '../simulation/miningTypes';
 
 // ---------------------------------------------------------------------------
 // ACKS II Market Classes & Settlement Types (RR p. 352; JJ p. 200, 213)
@@ -861,9 +862,11 @@ export interface CampaignWorldState {
   domains: DomainRecord[];
   domainTerritories: DomainTerritoryPiece[];
   demographicRules: DemographicRulesConfig;
+  mines: MineRecord[];
+  miningRules: MiningRulesConfig;
 }
 
-export function createStableId(prefix: 'stl' | 'ftr' | 'tpl' | 'dom'): string {
+export function createStableId(prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min'): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }

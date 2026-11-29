@@ -166,6 +166,8 @@ export interface DomainRecord {
   classification: DomainClassification;
   color: string;
   seatSettlementId: string | null;
+  /** Stage 9: When true, domain follows By This Axe dwarven vault mining rules by default. */
+  isDwarvenDomain?: boolean;
   /** Stage 10 domain fiscal rates, stronghold value, and manual tribute/mining placeholders. */
   fiscal?: DomainFiscalSettings;
   tags: string[];
@@ -1259,6 +1261,7 @@ export function sanitizeDomainRecord(
       typeof raw.seatSettlementId === 'string' && raw.seatSettlementId.trim().length > 0
         ? raw.seatSettlementId.trim()
         : null,
+    ...(raw.isDwarvenDomain === true ? { isDwarvenDomain: true } : {}),
     fiscal: sanitizeDomainFiscalSettings(raw.fiscal),
     tags: Array.isArray(raw.tags)
       ? normalizeTags(raw.tags.filter((t): t is string => typeof t === 'string'))

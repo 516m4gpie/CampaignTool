@@ -568,7 +568,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
 
     const v6Json = serializeCampaignDocument(migrated);
     const reparsed = parseAndMigrateCampaignDocument(v6Json);
-    expect(reparsed.schemaVersion).toBe(6);
+    expect(reparsed.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(reparsed.demographicRules.majorRiverCapMultiplier).toBe(1.25);
     expect(reparsed.demographicRules.enableLittoralWaterBonus).toBe(true);
     expect(reparsed.demographicRules.churchRoundingMode).toBe('floor');
@@ -580,7 +580,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.settlements[0].racialTradeBonusOverride).toBe(true);
   });
 
-  it('migrates schemaVersion 5 losslessly to schemaVersion 6 (folding racial overrides & preserving Stage 10 landValue, fiscal settings, and settlement Customize fields)', () => {
+  it('migrates schemaVersion 5 losslessly to current schema (folding racial overrides & preserving Stage 10 landValue, fiscal settings, and settlement Customize fields)', () => {
     const legacyV5Json = JSON.stringify({
       schemaVersion: 5,
       app: 'C1028',
@@ -667,7 +667,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
 
     const migrated = parseAndMigrateCampaignDocument(legacyV5Json);
-    expect(migrated.schemaVersion).toBe(6);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.demographicRules.racialTradeBonusGp).toBe(0.75);
     expect(migrated.settlements[0].racialTradeBonusOverride).toBe(true);
     expect(migrated.settlements[1].racialTradeBonusOverride).toBe(false);
@@ -684,7 +684,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       manualMiningRevenueGp: 0,
     });
 
-    // Populate Stage 10 fields and verify deterministic v6 round-trip
+    // Populate Stage 10 fields and verify deterministic round-trip
     migrated.hexes6mi['2,3'].landValue = {
       baseRoll: 7,
       rolledFormula: '2d3+3',
@@ -713,7 +713,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     };
 
     const roundTripped = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
-    expect(roundTripped.schemaVersion).toBe(6);
+    expect(roundTripped.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(roundTripped.hexes6mi['2,3'].landValue).toEqual({
       baseRoll: 7,
       rolledFormula: '2d3+3',
@@ -792,6 +792,167 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(malformedV5.domains[0].fiscal?.ruralTaxRateGp).toBe(0);
     expect(malformedV5.domains[0].fiscal?.strongholdValueGp).toBe(0);
     expect(malformedV5.domains[0].fiscal?.manualMiningRevenueGp).toBe(0);
+  });
+
+  it('migrates schemaVersion 6 losslessly to schemaVersion 7 and round-trips Stage 9 mines, miningRules, and isDwarvenDomain', () => {
+    const legacyV6Json = JSON.stringify({
+      schemaVersion: 6,
+      app: 'C1028',
+      campaignName: 'Arrat v6',
+      updatedAt: '2026-11-28T10:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {},
+      hexes3mi: {},
+      hexes1mi: {},
+      settlements: [
+        {
+          id: 'stl-bergstadt',
+          name: 'Silberstadt',
+          x: 500,
+          y: 500,
+          settlementType: 'village',
+          urbanFamilies: 150,
+          marketClassOverride: null,
+          isFortified: true,
+          source: 'manual',
+          selfPaidLiturgies: true,
+          tags: [],
+          notes: '',
+        },
+      ],
+      features: [],
+      customFeatureTemplates: [],
+      domains: [
+        {
+          id: 'dom-crown',
+          name: 'Crown of Arrat',
+          kind: 'kingdom',
+          customKindLabel: '',
+          classification: 'civilized',
+          color: '#3e78b2',
+          seatSettlementId: null,
+          tags: [],
+          notes: '',
+        },
+        {
+          id: 'dom-dwarf',
+          name: 'Karak Ironhold',
+          kind: 'other',
+          customKindLabel: 'Dwarven Vault',
+          classification: 'borderlands',
+          color: '#b86b43',
+          seatSettlementId: null,
+          isDwarvenDomain: true,
+          tags: [],
+          notes: '',
+        },
+      ],
+      domainTerritories: [],
+      demographicRules: {
+        personsPerFamily: 5,
+        growthLimitsPer6Mi: { outlands: 340, borderlands: 700, civilized: 1400 },
+        enableLittoralWaterBonus: false,
+        majorRiverCapMultiplier: 1.0,
+        churchRoundingMode: 'round',
+        nonHumanDiversityCutoffPct: 5,
+        racialTradeBonusGp: 0.5,
+        enableCulturalDiversityMoralePenalty: false,
+      },
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV6Json);
+    expect(migrated.schemaVersion).toBe(7);
+    expect(migrated.mines).toEqual([]);
+    expect(migrated.miningRules.humanGrossMultiplier).toBe(0.7);
+    expect(migrated.miningRules.seasonalAgCapSlot).toBe(1.0);
+    expect(migrated.miningRules.bergregalPreset).toBe('saxon_german');
+    expect(migrated.miningRules.enableQuarryTransportFriction).toBe(true);
+    expect(migrated.miningRules.humanHydraulicTechUnlocked).toBe(true);
+    expect(migrated.domains.find((d) => d.id === 'dom-dwarf')?.isDwarvenDomain).toBe(true);
+    expect(migrated.domains.find((d) => d.id === 'dom-crown')?.isDwarvenDomain).toBeUndefined();
+
+    // Populate Stage 9 mines & custom toggles and verify lossless v7 round-trip
+    migrated.miningRules = {
+      ...migrated.miningRules,
+      seasonalAgCapSlot: 0.5,
+      bergregalPreset: 'bohemian_1300',
+      zehntRate: 0.125,
+      mintPreemptionRate: 0.1,
+      enableQuarryTransportFriction: false,
+      humanHydraulicTechUnlocked: false,
+    };
+    migrated.mines = [
+      {
+        id: 'min-silver',
+        name: 'Silberberg Shaft',
+        x: 512.5,
+        y: 508.25,
+        depositType: 'silver_lead',
+        laborRegime: 'human_full_time',
+        charterTier: 4,
+        regalianDomainId: 'dom-crown',
+        surfaceOwnerMode: 'church',
+        surfaceOwnerDomainId: null,
+        assignedFamilies: 300,
+        sustainableCapacity: 500,
+        depositReserves: 90000,
+        initialReserves: 120000,
+        industrialImprovementBonus: 2,
+        isShallowPhaseOverride: null,
+        linkedSettlementId: 'stl-bergstadt',
+        hasActiveConstructionNearby: false,
+        timberAccessDenied: true,
+        manualRevenueOverrideGp: null,
+        tags: ['bergfreiheit'],
+        notes: 'Chartered 1024',
+      },
+      {
+        id: 'min-dwarf',
+        name: 'Invited Dwarven Guild',
+        x: 600,
+        y: 620,
+        depositType: 'gold',
+        laborRegime: 'dwarf_bta',
+        charterTier: 1,
+        regalianDomainId: 'dom-nonexistent',
+        surfaceOwnerMode: 'territorial_lord',
+        surfaceOwnerDomainId: null,
+        assignedFamilies: 200,
+        sustainableCapacity: 400,
+        depositReserves: 96000,
+        initialReserves: 96000,
+        industrialImprovementBonus: 4,
+        isShallowPhaseOverride: null,
+        linkedSettlementId: 'stl-nonexistent',
+        hasActiveConstructionNearby: false,
+        timberAccessDenied: false,
+        manualRevenueOverrideGp: null,
+        tags: [],
+        notes: '',
+      },
+    ];
+
+    const v7RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
+    expect(v7RoundTrip.schemaVersion).toBe(7);
+    expect(v7RoundTrip.miningRules.seasonalAgCapSlot).toBe(0.5);
+    expect(v7RoundTrip.miningRules.bergregalPreset).toBe('bohemian_1300');
+    expect(v7RoundTrip.miningRules.zehntRate).toBe(0.125);
+    expect(v7RoundTrip.miningRules.mintPreemptionRate).toBe(0.1);
+    expect(v7RoundTrip.miningRules.enableQuarryTransportFriction).toBe(false);
+    expect(v7RoundTrip.miningRules.humanHydraulicTechUnlocked).toBe(false);
+    expect(v7RoundTrip.mines).toHaveLength(2);
+    const silver = v7RoundTrip.mines.find((m) => m.id === 'min-silver')!;
+    const dwarf = v7RoundTrip.mines.find((m) => m.id === 'min-dwarf')!;
+    expect(silver.regalianDomainId).toBe('dom-crown');
+    expect(silver.surfaceOwnerMode).toBe('church');
+    expect(silver.linkedSettlementId).toBe('stl-bergstadt');
+    expect(silver.timberAccessDenied).toBe(true);
+    // Dangling foreign keys sanitized cleanly to null
+    expect(dwarf.regalianDomainId).toBeNull();
+    expect(dwarf.linkedSettlementId).toBeNull();
+    expect(dwarf.industrialImprovementBonus).toBe(4);
   });
 
   it('rejects malformed JSON and unsupported future schema versions', () => {

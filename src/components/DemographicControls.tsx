@@ -1068,6 +1068,8 @@ export interface HexDemographicsSectionProps {
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
   demographicRules: DemographicRulesConfig;
+  mines?: readonly import('../simulation/miningTypes').MineRecord[];
+  miningRules?: import('../simulation/miningTypes').MiningRulesConfig;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
 }
 
@@ -1080,6 +1082,8 @@ export function HexDemographicsSection({
   hexGridConfig,
   calibration,
   demographicRules,
+  mines,
+  miningRules,
   onUpdateSelectedHexes,
 }: HexDemographicsSectionProps) {
   const [activeHalfTab, setActiveHalfTab] = useState<HexHalfSide>('negative');
@@ -1117,6 +1121,8 @@ export function HexDemographicsSection({
         baseConfig: hexGridConfig,
         calibration,
         rules: demographicRules,
+        mines,
+        miningRules,
       });
       inspectionByKey.set(key, insp);
       totalRural += insp.totalRuralFamilies;
@@ -1377,6 +1383,8 @@ export function HexDemographicsSection({
     baseConfig: hexGridConfig,
     calibration,
     rules: demographicRules,
+    mines,
+    miningRules,
   });
 
   const directRec = activeLayer[hexKey(coord)];

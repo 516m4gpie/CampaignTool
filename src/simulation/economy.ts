@@ -68,6 +68,14 @@ import {
   type SettlementFiscalLineItem,
   type TerrainLandValueDice,
 } from './economyTypes';
+import { evaluateMine } from './mining';
+import {
+  DEFAULT_MINING_RULES,
+  MINE_DEPOSIT_BY_ID,
+  type DomainMineFiscalLineItem,
+  type MineRecord,
+  type MiningRulesConfig,
+} from './miningTypes';
 
 // Re-export all Stage 10 economic contracts and constants
 export * from './economyTypes';
@@ -677,12 +685,23 @@ interface DomainLedgerAccumulator {
   churchRuralFamilies: number;
   serfEquivalent: number;
   freeholderEquivalent: number;
-  minerFamilies: number;
+  /** Legacy HexDemographics.minerFamilies (flat BtA expense hook). */
+  hexMinerFamilies: number;
+  /** Stage 9 MineRecord families resident in this domain (exact charter-tier expenses). */
+  mineRecordFamilies: number;
   urbanFamilies: number;
   /** Urban families in included settlements meeting the >= 75 family urban fiscal threshold (RR p. 352). */
   fiscalUrbanFamilies: number;
   domainPaidLiturgyUrbanFamilies: number;
   ruralLandRevenueGp: number;
+  miningRevenueGp: number;
+  miningRegalianRevenueGp: number;
+  miningErbkuxRevenueGp: number;
+  miningGarrisonExpenseGp: number;
+  miningLiturgyExpenseGp: number;
+  miningTitheExpenseGp: number;
+  miningUpkeepExpenseGp: number;
+  miningFreeholderXpAdjustmentGp: number;
   urbanServiceRevenueGp: number;
   urbanTaxRevenueGp: number;
   tradeRevenueGp: number;
@@ -691,8 +710,10 @@ interface DomainLedgerAccumulator {
   churchSerfEquivalent: number;
   churchFreeholderEquivalent: number;
   churchEstateRevenueGp: number;
+  churchMiningErbkuxGp: number;
   includedSettlements: SettlementFiscalLineItem[];
   excludedFreeCities: SettlementFiscalLineItem[];
+  mineContributions: DomainMineFiscalLineItem[];
   ruralContributions: HexRuralFiscalContribution[];
 }
 
@@ -700,7 +721,8 @@ interface DomainLedgerAccumulator {
  * Computes exact, non-overlapping monthly fiscal ledgers for every domain across
  * 6-mi, 3-mi, and 1-mi territory pieces, full/half-hex splits (50/50 or customized
  * `halfOverrides`), finer enclaves, finer demographic overrides, direct settlements,
- * free cities, ecclesiastical estates side-readout, stronghold maintenance, and XP income.
+ * free cities, Stage 9 mines/quarries/Bergrecht charters, ecclesiastical estates
+ * side-readout, stronghold maintenance, and XP income.
  */
 export function computeDomainEconomies(params: {
   domains: readonly DomainRecord[];
@@ -711,6 +733,8 @@ export function computeDomainEconomies(params: {
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
   demographicRules: DemographicRulesConfig;
+  mines?: readonly MineRecord[];
+  miningRules?: MiningRulesConfig;
 }): Map<string, DomainFiscalLedger> {
   const {
     domains,
@@ -721,6 +745,8 @@ export function computeDomainEconomies(params: {
     baseConfig,
     calibration,
     demographicRules,
+    mines = [],
+    miningRules = DEFAULT_MINING_RULES,
   } = params;
 
   const result = new Map<string, DomainFiscalLedger>();
@@ -738,11 +764,20 @@ export function computeDomainEconomies(params: {
       churchRuralFamilies: 0,
       serfEquivalent: 0,
       freeholderEquivalent: 0,
-      minerFamilies: 0,
+      hexMinerFamilies: 0,
+      mineRecordFamilies: 0,
       urbanFamilies: 0,
       fiscalUrbanFamilies: 0,
       domainPaidLiturgyUrbanFamilies: 0,
       ruralLandRevenueGp: 0,
+      miningRevenueGp: 0,
+      miningRegalianRevenueGp: 0,
+      miningErbkuxRevenueGp: 0,
+      miningGarrisonExpenseGp: 0,
+      miningLiturgyExpenseGp: 0,
+      miningTitheExpenseGp: 0,
+      miningUpkeepExpenseGp: 0,
+      miningFreeholderXpAdjustmentGp: 0,
       urbanServiceRevenueGp: 0,
       urbanTaxRevenueGp: 0,
       tradeRevenueGp: 0,
@@ -751,8 +786,10 @@ export function computeDomainEconomies(params: {
       churchSerfEquivalent: 0,
       churchFreeholderEquivalent: 0,
       churchEstateRevenueGp: 0,
+      churchMiningErbkuxGp: 0,
       includedSettlements: [],
       excludedFreeCities: [],
+      mineContributions: [],
       ruralContributions: [],
     });
   }
@@ -959,7 +996,7 @@ export function computeDomainEconomies(params: {
             acc.churchRuralFamilies += contribChurch;
             acc.serfEquivalent += contribSerfEq;
             acc.freeholderEquivalent += contribFreeEq;
-            acc.minerFamilies += contribMiners;
+            acc.hexMinerFamilies += contribMiners;
             acc.ruralLandRevenueGp += contribRuralLandRev;
             acc.freeholderXpAdjustmentGp += contribFreeholderXpAdj;
             acc.churchSerfEquivalent += contribChurchSerfEq;
@@ -1142,6 +1179,138 @@ export function computeDomainEconomies(params: {
     }
   }
 
+  // 4b. Evaluate Stage 9 coordinate-anchored MineRecord entities (with unified or split Crown/Territorial/Surface/Church routing)
+  if (mines.length > 0) {
+    for (const mine of mines) {
+      const ev = evaluateMine(mine, {
+        hexLayers,
+        domains,
+        territories,
+        settlements,
+        features,
+        allMines: mines,
+        baseConfig,
+        calibration,
+        rules: miningRules,
+        resolveHexLandValue: (coord) => getCachedLV(6, hexKey(coord)),
+      });
+
+      const meta = MINE_DEPOSIT_BY_ID[mine.depositType];
+
+      if (ev.territorialDomainId) {
+        const terrAcc = accByDomain.get(ev.territorialDomainId);
+        if (terrAcc) {
+          const terrGross = ev.isOverridden
+            ? normalizeZero(ev.territorialNetCashGp + ev.territorialTotalExpenseGp)
+            : ev.territorialDirectGrossGp;
+          const regUnified = ev.regalianDomainId === ev.territorialDomainId;
+          const surfUnified =
+            ev.surfaceOwnerDomainId !== null &&
+            ev.surfaceOwnerDomainId === ev.territorialDomainId;
+
+          terrAcc.mineRecordFamilies += ev.assignedFamilies;
+          terrAcc.miningRevenueGp += terrGross;
+          if (regUnified) {
+            terrAcc.miningRegalianRevenueGp += ev.regalianTotalGp;
+          }
+          if (surfUnified) {
+            terrAcc.miningErbkuxRevenueGp += ev.secularSurfaceErbkuxGp;
+          }
+          terrAcc.miningGarrisonExpenseGp += ev.territorialGarrisonExpenseGp;
+          terrAcc.miningLiturgyExpenseGp += ev.territorialLiturgyExpenseGp;
+          terrAcc.miningTitheExpenseGp += ev.territorialTitheExpenseGp;
+          terrAcc.miningUpkeepExpenseGp += ev.territorialUpkeepExpenseGp;
+          terrAcc.miningFreeholderXpAdjustmentGp += ev.freeholderXpAdjustmentGp;
+          terrAcc.churchMiningErbkuxGp += ev.churchSurfaceErbkuxGp;
+
+          terrAcc.mineContributions.push({
+            mineId: mine.id,
+            name: mine.name,
+            depositType: mine.depositType,
+            depositShortLabel: meta.shortLabel,
+            laborRegime: mine.laborRegime,
+            effectiveCharterTier: ev.effectiveCharterTier,
+            assignedFamilies: ev.assignedFamilies,
+            role: 'territorial',
+            grossRevenueToDomainGp: normalizeZero(terrGross),
+            regalianShareToDomainGp: regUnified ? normalizeZero(ev.regalianTotalGp) : 0,
+            surfaceErbkuxToDomainGp: surfUnified ? normalizeZero(ev.secularSurfaceErbkuxGp) : 0,
+            expensesToDomainGp: normalizeZero(ev.territorialTotalExpenseGp),
+            netCashToDomainGp: normalizeZero(ev.territorialNetCashGp),
+            privateGewerkenSurplusGp: normalizeZero(ev.privateGewerkenSurplusGp),
+            churchErbkuxGp: normalizeZero(ev.churchSurfaceErbkuxGp),
+            xpContributionGp: normalizeZero(ev.territorialNetCashGp + ev.freeholderXpAdjustmentGp),
+            warnings: ev.warnings,
+          });
+        }
+      }
+
+      // External Crown Bergregal holder (distinct from territorial domain)
+      if (
+        ev.regalianDomainId &&
+        ev.regalianDomainId !== ev.territorialDomainId &&
+        ev.externalRegalianRevenueGp > EPS
+      ) {
+        const regAcc = accByDomain.get(ev.regalianDomainId);
+        if (regAcc) {
+          regAcc.miningRevenueGp += ev.externalRegalianRevenueGp;
+          regAcc.miningRegalianRevenueGp += ev.externalRegalianRevenueGp;
+          regAcc.mineContributions.push({
+            mineId: mine.id,
+            name: mine.name,
+            depositType: mine.depositType,
+            depositShortLabel: meta.shortLabel,
+            laborRegime: mine.laborRegime,
+            effectiveCharterTier: ev.effectiveCharterTier,
+            assignedFamilies: ev.assignedFamilies,
+            role: 'regalian_only',
+            grossRevenueToDomainGp: normalizeZero(ev.externalRegalianRevenueGp),
+            regalianShareToDomainGp: normalizeZero(ev.externalRegalianRevenueGp),
+            surfaceErbkuxToDomainGp: 0,
+            expensesToDomainGp: 0,
+            netCashToDomainGp: normalizeZero(ev.externalRegalianRevenueGp),
+            privateGewerkenSurplusGp: 0,
+            churchErbkuxGp: 0,
+            xpContributionGp: normalizeZero(ev.externalRegalianRevenueGp),
+            warnings: [],
+          });
+        }
+      }
+
+      // External Secular Surface Owner (distinct from territorial domain)
+      if (
+        ev.surfaceOwnerDomainId &&
+        ev.surfaceOwnerDomainId !== ev.territorialDomainId &&
+        ev.externalSurfaceRevenueGp > EPS
+      ) {
+        const surfAcc = accByDomain.get(ev.surfaceOwnerDomainId);
+        if (surfAcc) {
+          surfAcc.miningRevenueGp += ev.externalSurfaceRevenueGp;
+          surfAcc.miningErbkuxRevenueGp += ev.externalSurfaceRevenueGp;
+          surfAcc.mineContributions.push({
+            mineId: mine.id,
+            name: mine.name,
+            depositType: mine.depositType,
+            depositShortLabel: meta.shortLabel,
+            laborRegime: mine.laborRegime,
+            effectiveCharterTier: ev.effectiveCharterTier,
+            assignedFamilies: ev.assignedFamilies,
+            role: 'surface_only',
+            grossRevenueToDomainGp: normalizeZero(ev.externalSurfaceRevenueGp),
+            regalianShareToDomainGp: 0,
+            surfaceErbkuxToDomainGp: normalizeZero(ev.externalSurfaceRevenueGp),
+            expensesToDomainGp: 0,
+            netCashToDomainGp: normalizeZero(ev.externalSurfaceRevenueGp),
+            privateGewerkenSurplusGp: 0,
+            churchErbkuxGp: 0,
+            xpContributionGp: normalizeZero(ev.externalSurfaceRevenueGp),
+            warnings: [],
+          });
+        }
+      }
+    }
+  }
+
   // 5. Finalize DomainFiscalLedger for every domain
   for (const domain of domains) {
     const acc = accByDomain.get(domain.id)!;
@@ -1158,7 +1327,10 @@ export function computeDomainEconomies(params: {
     const urbanFamilies = acc.urbanFamilies;
     const fiscalUrbanFamilies = acc.fiscalUrbanFamilies;
     const domainPaidLiturgyUrbanFamilies = acc.domainPaidLiturgyUrbanFamilies;
-    const minerFamilies = acc.minerFamilies <= EPS ? 0 : normalizeZero(acc.minerFamilies);
+    const hexMinerFamilies = acc.hexMinerFamilies <= EPS ? 0 : normalizeZero(acc.hexMinerFamilies);
+    const mineRecordFamilies =
+      acc.mineRecordFamilies <= EPS ? 0 : normalizeZero(acc.mineRecordFamilies);
+    const minerFamilies = normalizeZero(hexMinerFamilies + mineRecordFamilies);
     const totalFamilies = normalizeZero(ruralFamilies + urbanFamilies + minerFamilies);
 
     const ruralLandRevenueGp =
@@ -1169,6 +1341,12 @@ export function computeDomainEconomies(params: {
     // Secular Revenue
     const manualMiningRevenueGp = normalizeZero(fiscal.manualMiningRevenueGp);
     const landRevenueGp = normalizeZero(ruralLandRevenueGp + manualMiningRevenueGp);
+    const miningRevenueGp =
+      Math.abs(acc.miningRevenueGp) <= EPS ? 0 : normalizeZero(acc.miningRevenueGp);
+    const miningRegalianRevenueGp =
+      Math.abs(acc.miningRegalianRevenueGp) <= EPS ? 0 : normalizeZero(acc.miningRegalianRevenueGp);
+    const miningErbkuxRevenueGp =
+      Math.abs(acc.miningErbkuxRevenueGp) <= EPS ? 0 : normalizeZero(acc.miningErbkuxRevenueGp);
     const ruralServiceRevenueGp = normalizeZero(serfEquivalent * 4);
     const urbanServiceRevenueGp = normalizeZero(acc.urbanServiceRevenueGp);
     const serviceRevenueGp = normalizeZero(ruralServiceRevenueGp + urbanServiceRevenueGp);
@@ -1180,6 +1358,7 @@ export function computeDomainEconomies(params: {
     const tributeReceivedGp = normalizeZero(fiscal.manualTributeReceivedGp);
     const totalRevenueGp = normalizeZero(
       landRevenueGp +
+        miningRevenueGp +
         serviceRevenueGp +
         taxRevenueGp +
         tradeRevenueGp +
@@ -1187,20 +1366,29 @@ export function computeDomainEconomies(params: {
         tributeReceivedGp,
     );
 
-    // Secular Expenses (< 75 urban family hamlets incur 0 gp urban expenses per RR p. 352)
-    const garrisonBaseFamilies = ruralFamilies + fiscalUrbanFamilies + minerFamilies;
-    const garrisonExpenseGp = normalizeZero(garrisonBaseFamilies * fiscal.garrisonRateGp);
+    // Secular Expenses (< 75 urban family hamlets incur 0 gp urban expenses per RR p. 352;
+    // Stage 9 MineRecord families use exact charter-tier expenses without double-counting legacy hexMinerFamilies)
+    const garrisonBaseFamilies = ruralFamilies + fiscalUrbanFamilies + hexMinerFamilies;
+    const garrisonExpenseGp = normalizeZero(
+      garrisonBaseFamilies * fiscal.garrisonRateGp + acc.miningGarrisonExpenseGp,
+    );
     const ruralLiturgyExpenseGp = normalizeZero(serfEquivalent * fiscal.liturgyRateGp);
     const urbanLiturgyExpenseGp = normalizeZero(
       domainPaidLiturgyUrbanFamilies * fiscal.liturgyRateGp,
     );
-    const minerLiturgyExpenseGp = normalizeZero(minerFamilies * fiscal.liturgyRateGp);
+    const minerLiturgyExpenseGp = normalizeZero(
+      hexMinerFamilies * fiscal.liturgyRateGp + acc.miningLiturgyExpenseGp,
+    );
     const liturgyExpenseGp = normalizeZero(
       ruralLiturgyExpenseGp + urbanLiturgyExpenseGp + minerLiturgyExpenseGp,
     );
-    const titheBaseFamilies = serfEquivalent + fiscalUrbanFamilies + minerFamilies;
-    const titheExpenseGp = normalizeZero(titheBaseFamilies * fiscal.titheRateGp);
-    const familyUpkeepExpenseGp = normalizeZero(titheBaseFamilies * fiscal.upkeepRateGp);
+    const titheBaseFamilies = serfEquivalent + fiscalUrbanFamilies + hexMinerFamilies;
+    const titheExpenseGp = normalizeZero(
+      titheBaseFamilies * fiscal.titheRateGp + acc.miningTitheExpenseGp,
+    );
+    const familyUpkeepExpenseGp = normalizeZero(
+      titheBaseFamilies * fiscal.upkeepRateGp + acc.miningUpkeepExpenseGp,
+    );
     const strongholdMaintenanceGp =
       fiscal.strongholdValueGp > 0
         ? normalizeZero(fiscal.strongholdValueGp * STRONGHOLD_MAINTENANCE_RATE_MONTHLY)
@@ -1220,16 +1408,27 @@ export function computeDomainEconomies(params: {
 
     // Net & XP Income
     const netMonthlyIncomeGp = normalizeZero(totalRevenueGp - totalExpensesGp);
-    const freeholderXpAdjustmentGp =
+    const miningFreeholderXpAdjustmentGp =
+      Math.abs(acc.miningFreeholderXpAdjustmentGp) <= EPS
+        ? 0
+        : normalizeZero(acc.miningFreeholderXpAdjustmentGp);
+    const ruralFreeholderXpAdj =
       Math.abs(acc.freeholderXpAdjustmentGp) <= EPS
         ? 0
         : normalizeZero(acc.freeholderXpAdjustmentGp);
+    const freeholderXpAdjustmentGp = normalizeZero(
+      ruralFreeholderXpAdj + miningFreeholderXpAdjustmentGp,
+    );
     const incomeForXpPurposesGp = normalizeZero(
       netMonthlyIncomeGp + freeholderXpAdjustmentGp,
     );
     const incomeForXpFormulaSummary =
-      freeholderEquivalent > EPS
-        ? `Net ${formatCompact(netMonthlyIncomeGp)} gp + Freeholder XP Adj ${formatCompact(freeholderXpAdjustmentGp)} gp (${formatCompact(freeholderEquivalent)} free-eq fam) = ${formatCompact(incomeForXpPurposesGp)} gp/mo`
+      freeholderEquivalent > EPS || Math.abs(miningFreeholderXpAdjustmentGp) > EPS
+        ? `Net ${formatCompact(netMonthlyIncomeGp)} gp + Freeholder/Gewerken XP Adj ${formatCompact(freeholderXpAdjustmentGp)} gp${
+            Math.abs(miningFreeholderXpAdjustmentGp) > EPS
+              ? ` (incl. ${formatCompact(miningFreeholderXpAdjustmentGp)} gp mining)`
+              : ` (${formatCompact(freeholderEquivalent)} free-eq fam)`
+          } = ${formatCompact(incomeForXpPurposesGp)} gp/mo`
         : `Net ${formatCompact(netMonthlyIncomeGp)} gp (0 freeholder-eq fam) = ${formatCompact(incomeForXpPurposesGp)} gp/mo`;
 
     // Ecclesiastical Estates Side-Readout (strictly excluded from secular treasury)
@@ -1237,12 +1436,21 @@ export function computeDomainEconomies(params: {
       acc.churchSerfEquivalent <= EPS ? 0 : normalizeZero(acc.churchSerfEquivalent);
     const churchFreeholderEquivalent =
       acc.churchFreeholderEquivalent <= EPS ? 0 : normalizeZero(acc.churchFreeholderEquivalent);
-    const estimatedLandlordRevenueGp =
+    const estimatedMiningErbkuxGp =
+      acc.churchMiningErbkuxGp <= EPS ? 0 : normalizeZero(acc.churchMiningErbkuxGp);
+    const ruralChurchEstatesGp =
       acc.churchEstateRevenueGp <= EPS ? 0 : normalizeZero(acc.churchEstateRevenueGp);
+    const estimatedLandlordRevenueGp = normalizeZero(
+      ruralChurchEstatesGp + estimatedMiningErbkuxGp,
+    );
     const churchFormulaSummary =
-      churchRuralFamilies > EPS
-        ? `${formatCompact(churchSerfEquivalent)} church serf-eq × (LV + 4) = ${formatCompact(estimatedLandlordRevenueGp)} gp/mo (separate from secular treasury)`
-        : '0 church families';
+      churchRuralFamilies > EPS && estimatedMiningErbkuxGp > EPS
+        ? `${formatCompact(churchSerfEquivalent)} church serf-eq × (LV + 4) + ${formatCompact(estimatedMiningErbkuxGp)} gp Church Erbkux = ${formatCompact(estimatedLandlordRevenueGp)} gp/mo (separate from secular treasury)`
+        : churchRuralFamilies > EPS
+          ? `${formatCompact(churchSerfEquivalent)} church serf-eq × (LV + 4) = ${formatCompact(estimatedLandlordRevenueGp)} gp/mo (separate from secular treasury)`
+          : estimatedMiningErbkuxGp > EPS
+            ? `Church surface Erbkux / Quarry Gale = ${formatCompact(estimatedMiningErbkuxGp)} gp/mo (separate from secular treasury)`
+            : '0 church families';
 
     result.set(domain.id, {
       domainId: domain.id,
@@ -1260,6 +1468,9 @@ export function computeDomainEconomies(params: {
       ruralLandRevenueGp,
       manualMiningRevenueGp,
       landRevenueGp,
+      miningRevenueGp,
+      miningRegalianRevenueGp,
+      miningErbkuxRevenueGp,
       ruralServiceRevenueGp,
       urbanServiceRevenueGp,
       serviceRevenueGp,
@@ -1284,17 +1495,20 @@ export function computeDomainEconomies(params: {
       totalExpensesExcludingGarrisonGp,
       netMonthlyIncomeGp,
       freeholderXpAdjustmentGp,
+      miningFreeholderXpAdjustmentGp,
       incomeForXpPurposesGp,
       incomeForXpFormulaSummary,
       ecclesiasticalEstates: {
         churchFamilies: churchRuralFamilies,
         churchSerfEquivalent,
         churchFreeholderEquivalent,
+        estimatedMiningErbkuxGp,
         estimatedLandlordRevenueGp,
         formulaSummary: churchFormulaSummary,
       },
       includedSettlements: acc.includedSettlements,
       excludedFreeCities: acc.excludedFreeCities,
+      mineContributions: acc.mineContributions,
       ruralContributions: acc.ruralContributions,
     });
   }

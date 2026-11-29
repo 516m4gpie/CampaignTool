@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.11.0 — 2026-11-29 (Stage 9: Medieval Human Mining, Quarrying & *Bergrecht*, `schemaVersion: 7`)
+
+Implements all 7 GM-ratified Stage 9 rules from `docs/HUMAN_MINING_AND_BERGRECHT.md` with lossless `v1–v6 → v7` persistence migration.
+
+- **Mining & *Bergrecht* Simulation Engine (`src/simulation/miningTypes.ts`, `src/simulation/mining.ts`):**
+  - Added the 11-deposit calibrated mineral & quarry catalog (`stone_std`, `copper`, `iron`, `stone_prized`, `silver_lead`, `ornamental`, `electrum`, `gold`, `gem_semi`, `rock_salt`, `brilliant`), 4 labor regimes (`human_seasonal`, `human_full_time`, `dwarf_bta`, `work_gang`), and 4 *Bergrecht* charter tiers (`1` Direct, `2` Customary *Bergordnung*, `3` Full *Bergfreiheit*, `4` *Freie Bergstadt*).
+  - Implemented all 7 GM-ratified toggles in `MiningRulesConfig`: `0.70×` human efficiency, toggleable `1.0` / `0.5` Seasonal *Bergsmän* ag-cap slot, split Tier 2 / Tier 3 default charters, selectable Saxon/German (`10% + 5%`) vs. Bohemian *Ius Regale Montanorum* (`12.5% + 10%`) vs. Custom *Bergregal* presets with inline historical/fiscal UI descriptions, toggleable quarry transport friction (`-50%` Standard Stone / `-2 gp` Prized unless river/sea, active construction, or `≤ 24` mi from a `≥ 500`-family settlement), woodland charcoal coppice sustainability cap (`100` FT / `200` Seasonal smelters before `BtA` Despoiling), and timeline-aware human hydraulic tech gating (`+2 gp` FT / `+1 gp` Seasonal when unlocked, `+1 gp` early-timeline cap; **Dwarves always `+4 gp`**).
+  - Added deterministic seeded capacity/reserve roller (`rollMineCapacityAndReserves`), seasonal deep-vein flooding penalty (`-2 gp`), timber-denial penalty (`-1 gp`), exact surplus conservation across Tiers 1–4, and `0`-family no-`NaN` handling.
+- **Two Separate Dwarven Checkboxes (`src/politics/domains.ts`, `src/components/DomainsPanel.tsx`, `src/components/MiningControls.tsx`):**
+  - Added domain-level `DomainRecord.isDwarvenDomain` (defaults newly placed mines inside that domain to `'dwarf_bta'` and reserves the hook for the future Dwarven Domains subsystem).
+  - Added independent per-mine **Dwarven Mine (Invited / Vault Dwarves — BtA rules)** toggle (`MineRecord.laborRegime === 'dwarf_bta'`) so secular/human rulers can invite dwarves to build and operate individual mines under pure `BtA` rules.
+- **Economy, Demographics & Map UI Integration (`src/simulation/economy.ts`, `src/simulation/demographics.ts`, `src/map/canvasRenderer.ts`, `src/components/MiningControls.tsx`, `src/components/EconomyControls.tsx`, `src/components/MapViewport.tsx`, `src/App.tsx`):**
+  - Wired Stage 9 mines into `computeDomainEconomies` (unified and split Crown *Bergregal* / Territorial / Surface / Church *Erbkux* routing, exact charter-tier expenses, `JJ` p. 406 XP add-back, and zero double-counting with legacy `HexDemographics.minerFamilies`) and into `demographics.ts` (agricultural carrying-capacity deductions, miner headcounts, and pooled exact-integer freedom morale for human mines).
+  - Added coordinate-anchored, draggable Mine & Quarry map markers (hexagon mines, square quarries, crossed-pick glyph, bronze Dwarven `BtA` ring, gold T3/T4 *Bergfreiheit* ring), **Place Mine** tool, **Mines** hex overlay mode, Hex Inspector mine editor cards, Domains Panel mining ledger + `MiningRulesConfig` controls, and cascading cleanup when domains/settlements are deleted.
+- **Persistence (`src/persistence/campaignFile.ts`):** Upgraded to `schemaVersion: 7` (`c1028.campaign.v7` + `c1028.campaign.v7.meta`, retaining `c1028.campaign.v6` in legacy fallback chain) with lossless `v1–v6 → v7` migration, deterministic mine sorting, and dangling foreign-key sanitization.
+- **Verification (`tests/mining.test.ts`, `tests/campaignPersistence.test.ts`):** Added deterministic unit tests verifying all 11 deposit types, Seasonal vs. Full-Time Iron on `LV 4`, Tier 1–3 conservation, split Crown/Baron/Church *Erbkux* routing, all 7 GM-ratified toggles, Dwarven independence, Borderlands *Bergstadt* scenario, `0`-family edge case, seeded capacity roller, and `v6 → v7` persistence round-trip.
+
 ## 0.10.6 — 2026-11-28 (Pre-Stage 9: `game_designer` subagent & medieval human mining / *Bergrecht* homebrew design)
 
 Documentation, subagent tooling, and proposed homebrew ruleset iteration (no application code or save schema changes; `schemaVersion: 6` unchanged).

@@ -251,6 +251,12 @@ export interface DomainFiscalLedger {
   ruralLandRevenueGp: number;
   manualMiningRevenueGp: number;
   landRevenueGp: number;
+  /** Stage 9 total secular gross revenue from MineRecord entities (territorial + regalian + secular Erbkux). */
+  miningRevenueGp: number;
+  /** Crown Bergregal (Zehnt + Mint Preemption) portion of miningRevenueGp received by this domain. */
+  miningRegalianRevenueGp: number;
+  /** Secular Surface Owner Erbkux / Quarry Gale portion of miningRevenueGp received by this domain. */
+  miningErbkuxRevenueGp: number;
   ruralServiceRevenueGp: number;
   urbanServiceRevenueGp: number;
   serviceRevenueGp: number;
@@ -278,8 +284,10 @@ export interface DomainFiscalLedger {
 
   // Net & XP Income (gp/mo)
   netMonthlyIncomeGp: number;
-  /** Σ (hex_N_free_eq × (hex_effectiveLV + 4 − (liturgy + tithe + upkeep))). */
+  /** Σ (hex_N_free_eq × (hex_effectiveLV + 4 − (liturgy + tithe + upkeep))) + miningFreeholderXpAdjustmentGp. */
   freeholderXpAdjustmentGp: number;
+  /** Stage 9 private Gewerken / Bergsmän surplus add-back (JJ p. 406). */
+  miningFreeholderXpAdjustmentGp: number;
   /** Net Monthly Income + freeholderXpAdjustmentGp (JJ p. 406; GM spreadsheet row 29). */
   incomeForXpPurposesGp: number;
   incomeForXpFormulaSummary: string;
@@ -289,7 +297,9 @@ export interface DomainFiscalLedger {
     churchFamilies: number;
     churchSerfEquivalent: number;
     churchFreeholderEquivalent: number;
-    /** Estimated landlord revenue = Σ (hex_N_church_serf_eq × (hex_effectiveLV + 4)). */
+    /** Stage 9 Church surface-owner Erbkux / Quarry Gale revenue (gp/mo). */
+    estimatedMiningErbkuxGp: number;
+    /** Estimated landlord revenue = Σ (hex_N_church_serf_eq × (hex_effectiveLV + 4)) + estimatedMiningErbkuxGp. */
     estimatedLandlordRevenueGp: number;
     formulaSummary: string;
   };
@@ -297,6 +307,7 @@ export interface DomainFiscalLedger {
   // Inspectable line items
   includedSettlements: SettlementFiscalLineItem[];
   excludedFreeCities: SettlementFiscalLineItem[];
+  mineContributions: import('./miningTypes').DomainMineFiscalLineItem[];
   ruralContributions: HexRuralFiscalContribution[];
 }
 

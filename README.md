@@ -2,7 +2,7 @@
 
 Local, single-user GM application for the C1028 (Arrat) ACKS II campaign.
 
-**Current increment (Stage 10):** Interactive map viewer with calibrated non-nesting **6-mile, 3-mile, and 1-mile** hex grids, hex editing, settlements and geographical features, domains with full/half-hex territories, demographics (serfdom, ecclesiastical estates, races), land value and a monthly domain fiscal ledger, with versioned campaign JSON persistence (`schemaVersion: 6`). See `ROADMAP.md` for completed stages and `PROJECT.md` for the longer-term vision.
+**Current increment (Stage 9 — schema v7):** Interactive map viewer with calibrated non-nesting **6-mile, 3-mile, and 1-mile** hex grids, hex editing, settlements and geographical features, domains with full/half-hex territories, demographics (serfdom, ecclesiastical estates, races), land value, a monthly domain fiscal ledger, and medieval human/dwarven mines, quarries & *Bergrecht* charters, with versioned campaign JSON persistence (`schemaVersion: 7`). See `ROADMAP.md` for completed stages and `PROJECT.md` for the longer-term vision.
 
 ---
 
@@ -70,8 +70,8 @@ Click **Grid** (or press `G`) to toggle the non-destructive 6-mile hex overlay, 
 - **Single & multi-hex selection:** Click any 6-mile hex in **Select** mode (`V`) to inspect and edit it; hold `Shift` while clicking to add or remove hexes.
 - **Draw-over bulk selection:** Switch to **Brush** (`B`) and drag across the map to paint-select many hexes at once (hold `Alt` or toggle **Erase Mode** to deselect; use `Space + drag` or middle-mouse drag to pan while in brush mode).
 - **Civilization & domain eligibility:** Declaring hexes **Civilized** enables domains by default and defaults unset terrain to **Farmland** (always editable to any other terrain type). **Non-civilized** hexes disable domains by default, but can explicitly opt in to domains via **Allow domains (e.g. orc / beastmen)**.
-- **Overlays:** Switch the top-bar overlay between **Terrain**, **Civilized**, and **None**.
-- **Persistence:** Campaign data (`schemaVersion: 6`) auto-saves in browser storage and can be exported/imported as portable `.c1028.json` files from the **Inspector** (`I`) drawer (or loaded by dropping a `.json` file onto the window), completely independent of original map images. If autosave fails (e.g. storage quota), a persistent red banner says so and offers **Export JSON** / **Retry**. If the stored campaign cannot be read at startup, autosave is paused so it is not overwritten (download the stored data, load a backup, or explicitly overwrite). If another tab saves the campaign, this tab pauses autosave and offers **Reload latest** or an explicit overwrite.
+- **Overlays:** Switch the top-bar overlay between **Terrain**, **Political**, **Civilized**, **Pop Density**, **Freedom / Serfdom**, **Church Share**, **Land Value**, **Rural Revenue**, **Mines**, and **None**.
+- **Persistence:** Campaign data (`schemaVersion: 7`) auto-saves in browser storage and can be exported/imported as portable `.c1028.json` files from the **Inspector** (`I`) drawer (or loaded by dropping a `.json` file onto the window), completely independent of original map images. If autosave fails (e.g. storage quota), a persistent red banner says so and offers **Export JSON** / **Retry**. If the stored campaign cannot be read at startup, autosave is paused so it is not overwritten (download the stored data, load a backup, or explicitly overwrite). If another tab saves the campaign, this tab pauses autosave and offers **Reload latest** or an explicit overwrite.
 
 ---
 

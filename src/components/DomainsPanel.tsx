@@ -29,9 +29,11 @@ import {
 } from '../simulation/demographicTypes';
 import { formatRaceMixShort } from '../simulation/demographics';
 import type { DomainFiscalLedger } from '../simulation/economyTypes';
+import { DEFAULT_MINING_RULES, type MiningRulesConfig } from '../simulation/miningTypes';
 import { DemographicRulesSection } from './DemographicControls';
 import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
+import { MiningRulesSection } from './MiningControls';
 
 interface DomainsPanelProps {
   activeResolution: HexResolutionMiles;
@@ -43,6 +45,7 @@ interface DomainsPanelProps {
   domainDemographics: ReadonlyMap<string, DomainDemographicSummary>;
   domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
   demographicRules: DemographicRulesConfig;
+  miningRules?: MiningRulesConfig;
   settlements: readonly SettlementRecord[];
   activeDomainId: string | null;
   domainBrushShape: DomainBrushShape;
@@ -69,6 +72,7 @@ interface DomainsPanelProps {
   onChangeOverlayMode: (mode: HexOverlayMode) => void;
   onChangeInteractionMode: (mode: MapInteractionMode) => void;
   onChangeDemographicRules: (next: DemographicRulesConfig) => void;
+  onChangeMiningRules?: (next: MiningRulesConfig) => void;
   onFocusEntity: (entity: WorldEntityRef) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -85,6 +89,7 @@ export function DomainsPanel({
   domainDemographics,
   domainEconomies,
   demographicRules,
+  miningRules = DEFAULT_MINING_RULES,
   settlements,
   activeDomainId,
   domainBrushShape,
@@ -106,6 +111,7 @@ export function DomainsPanel({
   onChangeOverlayMode,
   onChangeInteractionMode,
   onChangeDemographicRules,
+  onChangeMiningRules,
   onFocusEntity,
   onUndo,
   onRedo,
@@ -848,6 +854,23 @@ export function DomainsPanel({
                 </select>
               </label>
 
+              {/* Independent Domain-Level Dwarven Flag (distinct from per-mine Dwarven checkbox!) */}
+              <label className="toggle-row" htmlFor="edit-domain-dwarven-checkbox">
+                <span>
+                  Dwarven Domain (BtA vault mining default · dedicated dwarven domain rules planned)
+                </span>
+                <input
+                  id="edit-domain-dwarven-checkbox"
+                  type="checkbox"
+                  checked={Boolean(activeDomain.isDwarvenDomain)}
+                  onChange={(e) =>
+                    onUpdateDomain(activeDomain.id, {
+                      isDwarvenDomain: e.target.checked,
+                    })
+                  }
+                />
+              </label>
+
               <div className="field-stack">
                 <span className="field-label">Tags</span>
                 {activeDomain.tags.length > 0 && (
@@ -959,6 +982,13 @@ export function DomainsPanel({
           rules={demographicRules}
           onChangeRules={onChangeDemographicRules}
         />
+
+        {onChangeMiningRules && (
+          <MiningRulesSection
+            rules={miningRules}
+            onChange={onChangeMiningRules}
+          />
+        )}
       </div>
     </aside>
   );

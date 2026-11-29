@@ -16,6 +16,7 @@ import type {
   GeoFeatureRecord,
   SettlementRecord,
 } from '../campaign/worldEntities';
+import type { MineRecord } from '../simulation/miningTypes';
 import {
   computeHexMetrics,
   hexCoordEquals,
@@ -68,7 +69,8 @@ export type MapInteractionMode =
   | 'pick-origin'
   | 'calibrate-scale'
   | 'place-settlement'
-  | 'place-feature';
+  | 'place-feature'
+  | 'place-mine';
 
 export interface MapViewportHandle {
   fitToView: () => void;
@@ -87,6 +89,7 @@ interface MapViewportProps {
   hexLayers: MultiscaleHexLayers;
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
+  mines?: readonly MineRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   domainGeometries: readonly DomainRenderGeometry[];
   showDomainBorders: boolean;
@@ -95,9 +98,11 @@ interface MapViewportProps {
   domainBrushShape: DomainBrushShape;
   showSettlements: boolean;
   showFeatures: boolean;
+  showMines?: boolean;
   selectedEntity: WorldEntityRef | null;
   selectedHexKeys: ReadonlySet<string>;
   coarseHexesWithOverrides: ReadonlySet<string>;
+  hexesWithMines?: ReadonlyMap<string, { count: number; totalFamilies: number; color: string }>;
   sampleOverlayDemographics?: (coord: AxialCoord) => HexOverlayDemographicResult | null;
   sampleOverlayEconomy?: (coord: AxialCoord) => import('../simulation/economyTypes').HexOverlayEconomyResult | null;
   interactionMode: MapInteractionMode;
@@ -210,6 +215,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       hexLayers,
       settlements,
       features,
+      mines = [],
       customFeatureTemplates,
       domainGeometries,
       showDomainBorders,
@@ -218,9 +224,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       domainBrushShape,
       showSettlements,
       showFeatures,
+      showMines = true,
       selectedEntity,
       selectedHexKeys,
       coarseHexesWithOverrides,
+      hexesWithMines,
       sampleOverlayDemographics,
       sampleOverlayEconomy,
       interactionMode,
@@ -260,6 +268,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const hexLayersRef = useRef<MultiscaleHexLayers>(hexLayers);
     const settlementsRef = useRef<readonly SettlementRecord[]>(settlements);
     const featuresRef = useRef<readonly GeoFeatureRecord[]>(features);
+    const minesRef = useRef<readonly MineRecord[]>(mines);
     const customTemplatesRef = useRef<readonly CustomFeatureTemplate[]>(customFeatureTemplates);
     const domainGeometriesRef = useRef<readonly DomainRenderGeometry[]>(domainGeometries);
     const showDomainBordersRef = useRef<boolean>(showDomainBorders);
@@ -268,9 +277,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const domainBrushShapeRef = useRef<DomainBrushShape>(domainBrushShape);
     const showSettlementsRef = useRef<boolean>(showSettlements);
     const showFeaturesRef = useRef<boolean>(showFeatures);
+    const showMinesRef = useRef<boolean>(showMines);
     const selectedEntityRef = useRef<WorldEntityRef | null>(selectedEntity);
     const selectedHexKeysRef = useRef<ReadonlySet<string>>(selectedHexKeys);
     const coarseOverridesRef = useRef<ReadonlySet<string>>(coarseHexesWithOverrides);
+    const hexesWithMinesRef = useRef(hexesWithMines);
     const sampleOverlayDemographicsRef = useRef(sampleOverlayDemographics);
     const sampleOverlayEconomyRef = useRef(sampleOverlayEconomy);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
@@ -309,6 +320,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     hexLayersRef.current = hexLayers;
     settlementsRef.current = settlements;
     featuresRef.current = features;
+    minesRef.current = mines;
     customTemplatesRef.current = customFeatureTemplates;
     domainGeometriesRef.current = domainGeometries;
     showDomainBordersRef.current = showDomainBorders;
@@ -317,9 +329,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     domainBrushShapeRef.current = domainBrushShape;
     showSettlementsRef.current = showSettlements;
     showFeaturesRef.current = showFeatures;
+    showMinesRef.current = showMines;
     selectedEntityRef.current = selectedEntity;
     selectedHexKeysRef.current = selectedHexKeys;
     coarseOverridesRef.current = coarseHexesWithOverrides;
+    hexesWithMinesRef.current = hexesWithMines;
     sampleOverlayDemographicsRef.current = sampleOverlayDemographics;
     sampleOverlayEconomyRef.current = sampleOverlayEconomy;
     interactionModeRef.current = interactionMode;
@@ -416,6 +430,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           hexLayers: hexLayersRef.current,
           selectedHexKeys: selectedHexKeysRef.current,
           coarseHexesWithOverrides: coarseOverridesRef.current,
+          hexesWithMines: hexesWithMinesRef.current,
           sampleOverlayDemographics: sampleOverlayDemographicsRef.current,
           sampleOverlayEconomy: sampleOverlayEconomyRef.current,
         },
@@ -428,9 +443,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         worldEntities: {
           settlements: settlementsRef.current,
           features: featuresRef.current,
+          mines: minesRef.current,
           customFeatureTemplates: customTemplatesRef.current,
           showSettlements: showSettlementsRef.current,
           showFeatures: showFeaturesRef.current,
+          showMines: showMinesRef.current,
           selectedEntity: selectedEntityRef.current,
           hoveredEntity: hoveredEntityRef.current,
           draggingEntity: draggingEntityRef.current,
@@ -554,6 +571,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       hexLayers,
       settlements,
       features,
+      mines,
       customFeatureTemplates,
       domainGeometries,
       showDomainBorders,
@@ -562,9 +580,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       domainBrushShape,
       showSettlements,
       showFeatures,
+      showMines,
       selectedEntity,
       selectedHexKeys,
       coarseHexesWithOverrides,
+      hexesWithMines,
       sampleOverlayDemographics,
       sampleOverlayEconomy,
       interactionMode,
@@ -623,6 +643,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
                 {
                   showSettlements: showSettlementsRef.current,
                   showFeatures: showFeaturesRef.current,
+                  mines: minesRef.current,
+                  showMines: showMinesRef.current,
                 },
               )
             : null;
@@ -886,6 +908,10 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         const match = settlementsRef.current.find((s) => s.id === entity.id);
         return match ? { x: match.x, y: match.y } : null;
       }
+      if (entity.kind === 'mine') {
+        const match = minesRef.current.find((m) => m.id === entity.id);
+        return match ? { x: match.x, y: match.y } : null;
+      }
       const match = featuresRef.current.find((f) => f.id === entity.id);
       return match ? { x: match.x, y: match.y } : null;
     };
@@ -938,6 +964,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
                 {
                   showSettlements: showSettlementsRef.current,
                   showFeatures: showFeaturesRef.current,
+                  mines: minesRef.current,
+                  showMines: showMinesRef.current,
                 },
               )
             : null;
@@ -1191,7 +1219,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         mode === 'pick-origin' ||
         mode === 'calibrate-scale' ||
         mode === 'place-settlement' ||
-        mode === 'place-feature'
+        mode === 'place-feature' ||
+        mode === 'place-mine'
       ) {
         if (inside) onMapClick(imagePoint);
         return;
@@ -1233,6 +1262,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           {
             showSettlements: showSettlementsRef.current,
             showFeatures: showFeaturesRef.current,
+            mines: minesRef.current,
+            showMines: showMinesRef.current,
           },
         )
       ) {

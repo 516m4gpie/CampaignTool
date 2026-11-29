@@ -61,9 +61,22 @@ import {
   type HexOreMode,
   type JjOreGrade,
 } from '../simulation/economyTypes';
+import {
+  BERGREGAL_PRESET_BY_ID,
+  createDefaultMiningRules,
+  isBergrechtCharterTier,
+  isMineDepositType,
+  isMineLaborRegime,
+  type BergregalPresetId,
+  type DefaultCharterTierMode,
+  type MineRecord,
+  type MineSurfaceOwnerMode,
+  type MiningRulesConfig,
+} from '../simulation/miningTypes';
 
-export const CAMPAIGN_SCHEMA_VERSION = 6;
-export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v6';
+export const CAMPAIGN_SCHEMA_VERSION = 7;
+export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v7';
+export const LEGACY_V6_STORAGE_KEY = 'c1028.campaign.v6';
 export const LEGACY_V5_STORAGE_KEY = 'c1028.campaign.v5';
 export const LEGACY_V4_STORAGE_KEY = 'c1028.campaign.v4';
 export const LEGACY_V3_STORAGE_KEY = 'c1028.campaign.v3';
@@ -77,7 +90,7 @@ export interface CampaignMapReference {
   height: number;
 }
 
-export interface CampaignDocumentV6 {
+export interface CampaignDocumentV7 {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   app: 'C1028';
   campaignName: string;
@@ -103,11 +116,16 @@ export interface CampaignDocumentV6 {
   domainTerritories: DomainTerritoryPiece[];
   /** Campaign-level configurable demographic, serfdom, church, and racial urban rules. */
   demographicRules: DemographicRulesConfig;
+  /** Stage 9 coordinate-anchored mines & quarries (multiscale-safe). */
+  mines: MineRecord[];
+  /** Stage 9 configurable medieval human mining, quarrying & Bergrecht rules. */
+  miningRules: MiningRulesConfig;
 }
 
-export type CampaignDocumentV5 = CampaignDocumentV6;
-export type CampaignDocumentV4 = CampaignDocumentV6;
-export type CampaignDocument = CampaignDocumentV6;
+export type CampaignDocumentV6 = CampaignDocumentV7;
+export type CampaignDocumentV5 = CampaignDocumentV7;
+export type CampaignDocumentV4 = CampaignDocumentV7;
+export type CampaignDocument = CampaignDocumentV7;
 
 function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
   if (raw === 3 || raw === 1) return raw;
@@ -117,7 +135,7 @@ function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
 export function createInitialCampaignDocument(
   overrides?: Partial<
     Pick<
-      CampaignDocumentV6,
+      CampaignDocumentV7,
       | 'campaignName'
       | 'mapReference'
       | 'calibration'
@@ -131,9 +149,11 @@ export function createInitialCampaignDocument(
       | 'domains'
       | 'domainTerritories'
       | 'demographicRules'
+      | 'mines'
+      | 'miningRules'
     >
   >,
-): CampaignDocumentV6 {
+): CampaignDocumentV7 {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -162,6 +182,10 @@ export function createInitialCampaignDocument(
           growthLimitsPer6Mi: { ...overrides.demographicRules.growthLimitsPer6Mi },
         }
       : createDefaultDemographicRules(),
+    mines: overrides?.mines ?? [],
+    miningRules: overrides?.miningRules
+      ? { ...overrides.miningRules }
+      : createDefaultMiningRules(),
   };
 }
 
@@ -833,6 +857,7 @@ function sanitizeDomains(
           (!validSettlementIds || validSettlementIds.has(obj.seatSettlementId.trim()))
             ? obj.seatSettlementId.trim()
             : null,
+        isDwarvenDomain: obj.isDwarvenDomain === true ? true : undefined,
         fiscal: obj.fiscal as DomainRecord['fiscal'],
         tags: Array.isArray(obj.tags)
           ? obj.tags.filter((t): t is string => typeof t === 'string')
@@ -906,8 +931,196 @@ function sortTerritories(territories: readonly DomainTerritoryPiece[]): DomainTe
   });
 }
 
+function sanitizeMiningRules(raw: unknown): MiningRulesConfig {
+  const d = createDefaultMiningRules();
+  if (typeof raw !== 'object' || raw === null) return d;
+  const obj = raw as Record<string, unknown>;
+
+  const clampRatio = (val: unknown, fallback: number): number =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : fallback;
+
+  const bergregalPreset: BergregalPresetId =
+    obj.bergregalPreset === 'saxon_german' ||
+    obj.bergregalPreset === 'bohemian_1300' ||
+    obj.bergregalPreset === 'custom'
+      ? obj.bergregalPreset
+      : d.bergregalPreset;
+
+  const presetMeta =
+    bergregalPreset !== 'custom' ? BERGREGAL_PRESET_BY_ID[bergregalPreset] : null;
+
+  const defaultCharterTierMode: DefaultCharterTierMode =
+    obj.defaultCharterTierMode === 'all_t1' || obj.defaultCharterTierMode === 'split_t2_t3'
+      ? obj.defaultCharterTierMode
+      : d.defaultCharterTierMode;
+
+  return {
+    humanGrossMultiplier:
+      typeof obj.humanGrossMultiplier === 'number' &&
+      Number.isFinite(obj.humanGrossMultiplier) &&
+      obj.humanGrossMultiplier > 0 &&
+      obj.humanGrossMultiplier <= 2
+        ? obj.humanGrossMultiplier
+        : d.humanGrossMultiplier,
+    seasonalFarmShare: clampRatio(obj.seasonalFarmShare, d.seasonalFarmShare),
+    seasonalAgCapSlot: obj.seasonalAgCapSlot === 0.5 ? 0.5 : 1.0,
+    defaultCharterTierMode,
+    bergregalPreset,
+    zehntRate: presetMeta ? presetMeta.zehntRate : clampRatio(obj.zehntRate, d.zehntRate),
+    mintPreemptionRate: presetMeta
+      ? presetMeta.mintPreemptionRate
+      : clampRatio(obj.mintPreemptionRate, d.mintPreemptionRate),
+    erbkuxShare: presetMeta ? presetMeta.erbkuxShare : clampRatio(obj.erbkuxShare, d.erbkuxShare),
+    quarryGaleRate: clampRatio(obj.quarryGaleRate, d.quarryGaleRate),
+    enableQuarryTransportFriction:
+      typeof obj.enableQuarryTransportFriction === 'boolean'
+        ? obj.enableQuarryTransportFriction
+        : d.enableQuarryTransportFriction,
+    quarryLandlockedPenalty: clampRatio(obj.quarryLandlockedPenalty, d.quarryLandlockedPenalty),
+    prizedStoneLandlockedPenaltyGp:
+      typeof obj.prizedStoneLandlockedPenaltyGp === 'number' &&
+      Number.isFinite(obj.prizedStoneLandlockedPenaltyGp) &&
+      obj.prizedStoneLandlockedPenaltyGp >= 0
+        ? obj.prizedStoneLandlockedPenaltyGp
+        : d.prizedStoneLandlockedPenaltyGp,
+    woodlandSustainableCap:
+      typeof obj.woodlandSustainableCap === 'number' &&
+      Number.isFinite(obj.woodlandSustainableCap) &&
+      obj.woodlandSustainableCap >= 0
+        ? Math.round(obj.woodlandSustainableCap)
+        : d.woodlandSustainableCap,
+    humanHydraulicTechUnlocked:
+      typeof obj.humanHydraulicTechUnlocked === 'boolean'
+        ? obj.humanHydraulicTechUnlocked
+        : d.humanHydraulicTechUnlocked,
+    enableBergrechtCharters:
+      typeof obj.enableBergrechtCharters === 'boolean'
+        ? obj.enableBergrechtCharters
+        : d.enableBergrechtCharters,
+    enableDespoiling:
+      typeof obj.enableDespoiling === 'boolean' ? obj.enableDespoiling : d.enableDespoiling,
+  };
+}
+
+function sanitizeMines(
+  raw: unknown,
+  validDomainIds?: ReadonlySet<string>,
+  validSettlementIds?: ReadonlySet<string>,
+): MineRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: MineRecord[] = [];
+
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    if (!id || seen.has(id)) continue;
+    const x = obj.x;
+    const y = obj.y;
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+      continue;
+    }
+    seen.add(id);
+
+    const depositType = isMineDepositType(obj.depositType) ? obj.depositType : 'iron';
+    const laborRegime = isMineLaborRegime(obj.laborRegime) ? obj.laborRegime : 'human_seasonal';
+    const charterTier = isBergrechtCharterTier(obj.charterTier) ? obj.charterTier : 2;
+    const surfaceOwnerMode: MineSurfaceOwnerMode =
+      obj.surfaceOwnerMode === 'church' ||
+      obj.surfaceOwnerMode === 'custom_domain' ||
+      obj.surfaceOwnerMode === 'territorial_lord'
+        ? obj.surfaceOwnerMode
+        : 'territorial_lord';
+
+    const rawRegDomain =
+      typeof obj.regalianDomainId === 'string' && obj.regalianDomainId.trim().length > 0
+        ? obj.regalianDomainId.trim()
+        : null;
+    const regalianDomainId =
+      rawRegDomain && (!validDomainIds || validDomainIds.has(rawRegDomain)) ? rawRegDomain : null;
+
+    const rawSurfDomain =
+      typeof obj.surfaceOwnerDomainId === 'string' && obj.surfaceOwnerDomainId.trim().length > 0
+        ? obj.surfaceOwnerDomainId.trim()
+        : null;
+    const surfaceOwnerDomainId =
+      rawSurfDomain && (!validDomainIds || validDomainIds.has(rawSurfDomain))
+        ? rawSurfDomain
+        : null;
+
+    const rawLinkedStl =
+      typeof obj.linkedSettlementId === 'string' && obj.linkedSettlementId.trim().length > 0
+        ? obj.linkedSettlementId.trim()
+        : null;
+    const linkedSettlementId =
+      rawLinkedStl && (!validSettlementIds || validSettlementIds.has(rawLinkedStl))
+        ? rawLinkedStl
+        : null;
+
+    const assignedFamilies =
+      typeof obj.assignedFamilies === 'number' && Number.isFinite(obj.assignedFamilies)
+        ? Math.max(0, Math.round(obj.assignedFamilies))
+        : 0;
+    const sustainableCapacity =
+      typeof obj.sustainableCapacity === 'number' && Number.isFinite(obj.sustainableCapacity)
+        ? Math.max(0, Math.round(obj.sustainableCapacity))
+        : 100;
+    const depositReserves =
+      typeof obj.depositReserves === 'number' && Number.isFinite(obj.depositReserves)
+        ? Math.max(0, Math.round(obj.depositReserves))
+        : sustainableCapacity * 240;
+    const initialReserves =
+      typeof obj.initialReserves === 'number' && Number.isFinite(obj.initialReserves)
+        ? Math.max(depositReserves, Math.round(obj.initialReserves))
+        : Math.max(depositReserves, sustainableCapacity * 240);
+    const industrialImprovementBonus =
+      typeof obj.industrialImprovementBonus === 'number' &&
+      Number.isFinite(obj.industrialImprovementBonus)
+        ? Math.max(0, Math.min(4, Math.round(obj.industrialImprovementBonus)))
+        : 0;
+    const manualRevenueOverrideGp =
+      typeof obj.manualRevenueOverrideGp === 'number' && Number.isFinite(obj.manualRevenueOverrideGp)
+        ? obj.manualRevenueOverrideGp
+        : null;
+
+    out.push({
+      id,
+      name:
+        typeof obj.name === 'string' && obj.name.trim().length > 0
+          ? obj.name.trim()
+          : 'Unnamed Mine',
+      x: Math.round(x * 100) / 100,
+      y: Math.round(y * 100) / 100,
+      depositType,
+      laborRegime,
+      charterTier,
+      regalianDomainId,
+      surfaceOwnerMode,
+      surfaceOwnerDomainId,
+      assignedFamilies,
+      sustainableCapacity,
+      depositReserves,
+      initialReserves,
+      industrialImprovementBonus,
+      isShallowPhaseOverride:
+        typeof obj.isShallowPhaseOverride === 'boolean' ? obj.isShallowPhaseOverride : null,
+      linkedSettlementId,
+      hasActiveConstructionNearby: Boolean(obj.hasActiveConstructionNearby),
+      timberAccessDenied: Boolean(obj.timberAccessDenied),
+      manualRevenueOverrideGp,
+      tags: Array.isArray(obj.tags)
+        ? normalizeTags(obj.tags.filter((t): t is string => typeof t === 'string'))
+        : [],
+      notes: typeof obj.notes === 'string' ? obj.notes : '',
+    });
+  }
+
+  return out;
+}
+
 export interface SerializedCampaignPayload {
-  /** Deterministic pretty-printed v6 JSON string ready to persist. */
+  /** Deterministic pretty-printed v7 JSON string ready to persist. */
   json: string;
   /** Canonical JSON with the volatile top-level `updatedAt` normalized away for no-op comparison. */
   contentKey: string;
@@ -916,11 +1129,11 @@ export interface SerializedCampaignPayload {
 }
 
 /**
- * Normalizes and serializes a v6 campaign document once, returning both the
+ * Normalizes and serializes a v7 campaign document once, returning both the
  * persisted JSON and a volatile-timestamp-free `contentKey` so autosave can
  * detect no-op writes without serializing the campaign twice.
  */
-export function prepareSerializedCampaign(doc: CampaignDocumentV6): SerializedCampaignPayload {
+export function prepareSerializedCampaign(doc: CampaignDocumentV7): SerializedCampaignPayload {
   const prelimSettlements = sanitizeSettlements(doc.settlements);
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
   const sortedDomains = sanitizeDomains(doc.domains, validSettlementIds).sort(
@@ -939,9 +1152,12 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV6): SerializedCa
   const sortedTerritories = sortTerritories(
     sanitizeDomainTerritories(doc.domainTerritories, validDomainIds),
   );
+  const sortedMines = sanitizeMines(doc.mines, validDomainIds, validSettlementIds).sort(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  );
   const savedAt = doc.updatedAt || new Date().toISOString();
 
-  const normalized: CampaignDocumentV6 = {
+  const normalized: CampaignDocumentV7 = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -966,6 +1182,8 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV6): SerializedCa
     domains: sortedDomains,
     domainTerritories: sortedTerritories,
     demographicRules: sanitizeDemographicRules(doc.demographicRules),
+    mines: sortedMines,
+    miningRules: sanitizeMiningRules(doc.miningRules),
   };
 
   const json = `${JSON.stringify(normalized, null, 2)}\n`;
@@ -977,20 +1195,20 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV6): SerializedCa
 }
 
 /**
- * Serializes a v6 campaign document (multiscale hexes + demographics + land value +
+ * Serializes a v7 campaign document (multiscale hexes + demographics + land value +
  * settlements w/ Customize overrides + geographical features + custom templates +
- * domains w/ fiscal settings + full/half-hex territories + demographic rules config)
- * to deterministic, human-readable JSON.
+ * domains w/ fiscal settings & dwarven flag + full/half-hex territories + demographic
+ * rules + Stage 9 mines/quarries & miningRules config) to deterministic JSON.
  */
-export function serializeCampaignDocument(doc: CampaignDocumentV6): string {
+export function serializeCampaignDocument(doc: CampaignDocumentV7): string {
   return prepareSerializedCampaign(doc).json;
 }
 
 /**
- * Parses and validates/migrates a saved JSON campaign file (v1, v2, v3, v4, v5, or v6 -> v6).
+ * Parses and validates/migrates a saved JSON campaign file (v1..v7 -> v7).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
  */
-export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV6 {
+export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV7 {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -1023,11 +1241,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
       : {};
 
   // Lossless migrations:
-  // v1 -> v6: preserves hexes6mi (defaults hasRiver/hasMaritimeAccess=false), empty 3m/1m/entities/domains, default demographicRules
-  // v2 -> v6: preserves all 6m/3m/1m hexes, initializes empty settlements/features/templates/domains, default demographicRules
-  // v3 -> v6: preserves all hexes, settlements, features & templates; initializes empty domains/territories, default demographicRules
-  // v4 -> v6: preserves all hexes, settlements, features, templates, domains (adds default fiscal) & territories; default demographicRules
-  // v5 -> v6: preserves all demographics, migrates legacy racial bonus rules & settlement racialMasteryOverride/diversityBonusOverride -> racialTradeBonusOverride, adds default DomainRecord.fiscal
+  // v1..v5 -> v7: preserves all earlier data + initializes empty mines & default miningRules
+  // v6 -> v7: preserves all Stage 10 data (LV, fiscal, settlements, domains, territories) + initializes empty mines & default miningRules
   const prelimSettlements = version >= 3 ? sanitizeSettlements(obj.settlements) : [];
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
   const domains = version >= 4 ? sanitizeDomains(obj.domains, validSettlementIds) : [];
@@ -1038,6 +1253,10 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     version >= 4 ? sanitizeDomainTerritories(obj.domainTerritories, validDomainIds) : [];
   const demographicRules =
     version >= 5 ? sanitizeDemographicRules(obj.demographicRules) : createDefaultDemographicRules();
+  const mines =
+    version >= 7 ? sanitizeMines(obj.mines, validDomainIds, validSettlementIds) : [];
+  const miningRules =
+    version >= 7 ? sanitizeMiningRules(obj.miningRules) : createDefaultMiningRules();
 
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
@@ -1079,6 +1298,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     domains,
     domainTerritories,
     demographicRules,
+    mines,
+    miningRules,
   };
 }
 
@@ -1088,11 +1309,12 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
  * detect that another tab has written since it last loaded/saved without
  * parsing the (potentially large) campaign document.
  */
-export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v6.meta';
+export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v7.meta';
 
 /** Campaign storage keys in recovery priority order (newest schema first). */
 export const CAMPAIGN_STORAGE_KEYS_IN_PRIORITY: readonly string[] = [
   CAMPAIGN_STORAGE_KEY,
+  LEGACY_V6_STORAGE_KEY,
   LEGACY_V5_STORAGE_KEY,
   LEGACY_V4_STORAGE_KEY,
   LEGACY_V3_STORAGE_KEY,
