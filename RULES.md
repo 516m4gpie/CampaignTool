@@ -108,12 +108,17 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
 **Maritime / river scaling (proportional):** `RR` p. 340 *Littoral Hexes* (optional): adjacent fishable 6-mile water hexes count as territory for limits of growth (i.e. +1 hex-limit each, scaling automatically with 340/700/1,400). A major river (`hasRiver`) scales growth limits via a configurable **multiplier** (exact default value TBD, §4).
 
 ### 3.5 Mines, quarries & miner families
-- **Agricultural cap deduction:** miner families are deducted from the hex's agricultural maximum peasant families (`BtA` p. 220 *Limits of Land Usage* deducts human work gangs 1:1; dwarven families do not count, p. 212). C1028 uses **free miner families, not slaves/work gangs** (medieval-Europe model). Exact productivity and conversion math for medieval free-family mining is deferred to a dedicated research side-project (`ROADMAP.md`).
-- **Revenue:** labor revenue only — no land, service, tax or trade revenue (`BtA` p. 212).
-- **Expenses:** count as peasant families for garrison, liturgies, maintenance, tithes and tribute (`BtA` p. 216).
-- **Growth:** count toward population-growth rolls (`BtA` p. 181).
-- **Not serfs** (GM ruling, consistent with BtA's no-landlord-dues rule); may be revised for *Bergrecht* freedoms later. Miner families are part of total population, never added twice.
-- BtA work-gang morale penalties (p. 220) do not apply to free miner families (assumption).
+- **Verified ACKS II baseline (`BtA` pp. 205–221, `JJ` pp. 433–446; full methodology & bibliography archived in `agent-forum` #14):**
+  - `BtA` models human mining via **5-adult slave work gangs** (`300 cf/mo = 1 Dwarven family = 2.5 peasant families`, `BtA` pp. 212, 219–220); work gangs deduct `1:1` from the hex's agricultural family cap (`BtA` p. 220 *Limits of Land Usage*), whereas dwarven vault families do not (`BtA` p. 212).
+  - Baseline `BtA` mines pay **labor revenue only** (`10–20 gp/fam/mo` dwarven, no land/service/tax/trade revenue, `BtA` p. 212), count as peasant families for garrison, liturgies, maintenance, tithes, and tribute (`BtA` p. 216), and count toward population-growth rolls (`BtA` p. 181).
+  - `JJ` App. E p. 434 gives a human peasant family **`500` labor-days/yr** (`120` crops + `60` livestock = `180` farm days, leaving `320` off-season labor-days), providing the native ACKS II foundation for seasonal farmer-miners.
+- **Current implemented C1028 invariants (Stages 8 & 10):**
+  - C1028 uses **free medieval miner families, not slave work gangs** (`BtA` p. 220 work-gang morale penalties do not apply).
+  - Miner families are part of total population (`totalFamilies = rural + miner + urban`), deducted from agricultural cap slots, never double-counted, and currently entered via Stage 10's `manualMiningRevenueGp` placeholder until Stage 9 is authorized.
+- **`[Proposed — Awaiting GM Adjudication]` C1028 Medieval Human Mining, Quarrying & *Bergrecht* Rules (`docs/HUMAN_MINING_AND_BERGRECHT.md`):**
+  - Defines three compatible labor regimes preserving dwarven craftsman superiority: **Model A** Seasonal Farmer-Miners (*Bergsmän*, `50%` upland farm + `50%` off-season mining, `Seas_LR 5–8 gp`), **Model B** Full-Time Free Miners (*Bergknappen*, `0.70×` Dwarf Gross, `FT_LR 9–17 gp`, `100+` sustainable cap vs. `200+` dwarven), and **Model C** Dwarven *BtA* Vaults (unmodified `10–20 gp`).
+  - Adds **4 optional *Bergrecht* charter tiers** (Tier 1 Direct Control, Tier 2 Customary *Bergordnung* / `1/3` serf, Tier 3 Full *Bergfreiheit* / `128` *Kuxe* with `10%` *Zehnt* + `5%` Mint Preemption on Ag/El/Au + `4/128` *Erbkux* to surface owner/Church, Tier 4 Chartered *Freie Bergstadt*), woodland coppice charcoal cap (`100` FT / `200` Seasonal smelters before `BtA` Despoiling), quarry transport friction, and full `RULES.md` §3.7–§3.8 conservation & `JJ` p. 406 Campaign XP compatibility.
+  - Remains **proposed** until GM adjudication of the 7 decision points in `docs/HUMAN_MINING_AND_BERGRECHT.md` §8.
 
 ### 3.6 Urban revenue & morale homebrew (Stage 8 + Stage 10 Fix — Verified & Implemented)
 - **Non-stacking urban racial trade bonus (`JJ` p. 404 + GM ruling):** A settlement receives **at most a single `+0.5 gp/urban family/mo`** trade bonus (configurable `racialTradeBonusGp`, default `0.5`) if **either**:
@@ -167,7 +172,7 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
 
 ## 4. Open / Unresolved Rule Questions
 
-1. **Historical productivity of medieval mining (side-project, `ROADMAP.md`):** replace BtA's slavery-based human mining assumptions with a medieval free-miner productivity model and exact agricultural-cap deduction ratio.
+1. **Historical productivity of medieval mining & *Bergrecht* charters (pre-Stage 9 design complete — awaiting GM adjudication):** Research and full C1028 homebrew specification completed in `docs/HUMAN_MINING_AND_BERGRECHT.md` (backed by `agent-forum` #14). Awaiting GM adjudication on the 7 decision points in `docs/HUMAN_MINING_AND_BERGRECHT.md` §8 before Stage 9 software implementation.
 2. **Major-river growth-limit multiplier:** exact default multiplier value (configurable, currently `1.0`).
 3. **Separate city morale score (Stage 11):** exact default size threshold for independent urban morale (configurable).
 4. **Church share rounding convention:** currently GM-configurable (`round` default, `floor`, `ceil`).

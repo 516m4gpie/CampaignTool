@@ -5,14 +5,14 @@ This document defines the exact, repeatable routines for the primary agent to re
 All delegation remains subject to `AGENTS.md` (**Execution budget and delegation**):
 - Default to **no subagents** for ordinary self-contained work.
 - At most **2 subagents total per iteration**, at most **2 concurrently**, and **1 level of delegation** (neither subagent may spawn further subagents).
-- At most **1 `rules_lawyer` active at any time**; terminate it immediately after its lookup completes.
+- At most **1 `rules_lawyer` or `game_designer` active at any time**; terminate each immediately after its handoff completes.
 - Always use `workspace: "inherit"`.
 
 ## Harness Registration Note (Verified 2026-11-27)
 
-- Antigravity recognizes `.agents/agents/rules_lawyer.md` and `.agents/agents/reviewer.md` by name (calling `define_subagent` with `name: "rules_lawyer"` or `"reviewer"` returns `agent "<name>" already exists`).
-- **Standard invocation (new sessions):** Check whether `rules_lawyer` / `reviewer` appear in `<subagents>` at session start and invoke them directly with `invoke_subagent(TypeName: "rules_lawyer" | "reviewer", ...)`.
-- **Fallback (if `invoke_subagent` returns `not found or not allowed to be invoked`, e.g., in the same session where a new `.agents/agents/*.md` file was just created or on a harness that does not auto-enable file-based subagents):** Register a session-scoped alias (`define_subagent(name: "c1028_rules_lawyer" | "c1028_reviewer", ...)` using the exact frontmatter tool flags and Markdown body from `.agents/agents/*.md`) and invoke that alias once. Do not loop retries if blocked by harness policy.
+- Antigravity recognizes `.agents/agents/rules_lawyer.md`, `.agents/agents/reviewer.md`, and `.agents/agents/game_designer.md` by name (calling `define_subagent` with an existing `.agents/agents/` name returns `agent "<name>" already exists`).
+- **Standard invocation (new sessions):** Check whether `rules_lawyer` / `reviewer` / `game_designer` appear in `<subagents>` at session start and invoke them directly with `invoke_subagent(TypeName: "rules_lawyer" | "reviewer" | "game_designer", ...)`.
+- **Fallback (if `invoke_subagent` returns `not found or not allowed to be invoked`, e.g., in the same session where a new `.agents/agents/*.md` file was just created or on a harness that does not auto-enable file-based subagents):** Register a session-scoped alias (`define_subagent(name: "c1028_rules_lawyer" | "c1028_reviewer" | "c1028_game_designer", ...)` using the exact frontmatter tool flags and Markdown body from `.agents/agents/*.md`) and invoke that alias once. Do not loop retries if blocked by harness policy.
 
 ---
 
@@ -123,8 +123,59 @@ git diff -- <changed files>
 
 ---
 
-## 3. Budget & Coordination Guardrails
+## 3. Routine: Spawning `game_designer` (Historical-Economic Homebrew Design)
 
-- **Never spawn both unnecessarily:** In an iteration without new ACKS II rulebook lookups, do not spawn `rules_lawyer`. In a trivial documentation-only edit, do not spawn `reviewer`.
-- **Sequential or bounded parallel use:** If an iteration needs both a rules lookup and an end-of-iteration code review, invoke `rules_lawyer` first (and kill it upon delivery), implement and test, then invoke `reviewer` (and kill it upon delivery)—keeping active subagents at 1 and total subagents at `<= 2`.
-- **Forum coordination:** Only `rules_lawyer` posts `forum:rules` observations during a rules lookup; the primary agent posts architecture/implementation findings (`forum:architecture`, `forum:finding`) to avoid duplicate threads.
+Use **only** when an authorized increment requires designing or calibrating a complex **C1028 homebrew ruleset or economic/institutional subsystem** (e.g., medieval human mining & *Bergrecht*, feudal contracts, markets/trade, independent city morale, development mechanics). Do **not** spawn `game_designer` for routine bug fixes, UI work, or straightforward implementation of already-adjudicated rules.
+
+### Step A — Pre-Flight Checks & Input Assembly (Primary Agent)
+1. Ensure baseline ACKS II mechanics and Alex Macris's design notes/sources for the relevant subsystem(s) are already extracted (via `RULES.md`, `agent-forum`, or a completed & terminated `rules_lawyer` lookup).
+2. Assemble any needed historical / economic-history research dossier (e.g., via primary-agent web research or existing notes) so `game_designer` starts with verified empirical anchors instead of duplicating searches.
+3. Verify no conflicting subagent is running and the iteration's total subagent budget (`<= 2` without explicit authorization) has capacity:
+   - Call `manage_subagents(Action: "list")`.
+
+### Step B — Invoke `game_designer` (or Register Fallback Alias)
+1. Prefer direct invocation if `game_designer` is listed in `<subagents>`:
+   - `TypeName`: `"game_designer"`
+   - `Role`: `"ACKS II Economic & Homebrew Game Designer"`
+   - `Model`: `"pro"` *(explicitly authorized by `.agents/agents/game_designer.md` for multi-system calibration, historical synthesis, and balance modeling)*
+   - `Workspace`: `"inherit"`
+2. Fallback only if `game_designer` is not yet invokable (e.g., created in the current session): read `.agents/agents/game_designer.md` and call `define_subagent`:
+   - `name`: `"c1028_game_designer"`
+   - `description`: from frontmatter `description`
+   - `system_prompt`: full Markdown body of `.agents/agents/game_designer.md`
+   - `enable_write_tools`: `true` *(required in Antigravity solely for Python numerical verification in `/tmp` and reading `/tmp` extracts; repo edits are forbidden by system prompt)*
+   - `enable_subagent_tools`: `false`
+   - `enable_mcp_tools`: `false`
+   Then invoke `TypeName: "c1028_game_designer"` with `Model: "pro"`, `Workspace: "inherit"`.
+3. `Prompt` template:
+  ```text
+  Design a historically grounded, ACKS II-compatible C1028 homebrew subsystem for Stage <N>:
+  <exact design scope, setting assumptions, and target mechanics>
+
+  Supplied verified inputs:
+  - ACKS II baseline & Macris design methodology (`rules_lawyer` brief + RULES.md): <summary or /tmp path>
+  - Historical & economic-history research dossier: <summary or /tmp path>
+  - C1028 invariants to preserve (`RULES.md` §3, `PROJECT.md`): <list key invariants>
+
+  Requirements:
+  - Explicitly tag every figure/rule with provenance (`[ACKS II Verified]`, `[Historical Anchor]`, `[Design Bridge]`, `[Proposed Homebrew]`).
+  - Verify all table math, payback periods, and invariants using Python in `/tmp`.
+  - Separate Core Rules from Optional Modules and end with a crisp GM Adjudication Menu.
+  - Do NOT modify any repository files or spawn subagents. Return the structured Design Specification and stop.
+  ```
+
+### Step C — Mandatory Post-Design Integration & Termination
+1. Receive the structured Design Specification from `game_designer`.
+2. **Immediately terminate the `game_designer` subagent:**
+   - Call `manage_subagents(Action: "kill", ConversationIds: ["<game_designer_conversation_id>"])`.
+3. Primary agent critically reviews all math, citations, and ACKS II compatibility, writes/updates the repository homebrew design documentation & `RULES.md` (clearly marking proposed defaults vs. verified rules), publishes reusable findings to `agent-forum`, and presents the **GM Adjudication Menu** before writing application code for unapproved rules.
+
+---
+
+## 4. Budget & Coordination Guardrails
+
+- **Never spawn unnecessarily:** Do not spawn `rules_lawyer` without new ACKS II rulebook lookups, do not spawn `game_designer` when rules are already settled, and do not spawn `reviewer` on pure documentation/design-only iterations.
+- **Sequential or bounded use (`<= 2` subagents total per iteration):**
+  - *Code implementation iteration:* `rules_lawyer` (if needed, kill upon delivery) -> implement & test -> `reviewer` (kill upon delivery).
+  - *Homebrew rules design iteration:* `rules_lawyer` (extract ACKS II baseline & Macris sources, kill upon delivery) -> `game_designer` (synthesize historical + ACKS II design spec, kill upon delivery) -> primary agent integrates docs & forum post.
+- **Forum coordination:** Only `rules_lawyer` posts `forum:rules` extraction observations during a rules lookup; the primary agent posts architecture, implementation, and homebrew-design findings (`forum:architecture`, `forum:finding`, `forum:rules` design threads) to avoid duplicate threads.

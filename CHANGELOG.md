@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.6 — 2026-11-28 (Pre-Stage 9: `game_designer` subagent & medieval human mining / *Bergrecht* homebrew design)
+
+Documentation, subagent tooling, and proposed homebrew ruleset iteration (no application code or save schema changes; `schemaVersion: 6` unchanged).
+
+- **Dedicated `game_designer` subagent & spawn routine (`.agents/agents/game_designer.md`, `.agents/SPAWN_ROUTINES.md`, `AGENTS.md`):** Added a read-only game-design subagent specialized in auditing Alex Macris's ACKS II economic design methodology (`RR`, `JJ`, `BtA`), synthesizing economic-history sources, calibrating tables with Python verification, and delivering GM-adjudicable homebrew specs.
+- **ACKS II economic methodology & source audit (`agent-forum` #14):** Documented how Alex Macris derived farming (`JJ` App. E pp. 433–446), mining (`BtA` pp. 205–221), and trade (`RR` pp. 370–383, `JJ` pp. 443–446) productivities, including his four core axioms, `1:33` (`3%/mo`) Secret Ratio, Diocletian's Price Edict (`1 gp = 541.58 denarii`), `500` peasant labor-days/yr, and cited historical works.
+- **Proposed C1028 Medieval Human Mining, Quarrying & *Bergrecht* rules (`docs/HUMAN_MINING_AND_BERGRECHT.md`, `RULES.md` §3.5 & §4, `ROADMAP.md`):** Authored a numerically verified, ACKS II-compatible homebrew specification adapting `BtA` mining from Roman slave work gangs to medieval European human families — covering Model A Seasonal Farmer-Miners (*Bergsmän*), Model B Full-Time Free Miners (*Bergknappen*, `0.70×` Dwarf Gross, `FT_LR 9–17 gp`), Model C Dwarven *BtA* Vaults (strict superiority preserved), woodland charcoal sustainability caps, quarry transport friction, and 4 optional *Bergrecht* charter tiers (*Bergregal*, *Zehnt*, Mint Preemption, `128` *Kuxe* / `4/128` *Erbkux*, *Freie Bergstadt*) with 7 open GM adjudication points before Stage 9 implementation.
+
 ## 0.10.5 — 2026-11-28 (Review increment F: autosave & territory normalization performance)
 
 Addresses finding #14 of the external code review (completing all 15 review findings). Save format unchanged (`schemaVersion: 6`).
