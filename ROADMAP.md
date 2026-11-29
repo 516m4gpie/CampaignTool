@@ -17,13 +17,21 @@ Stages follow `PROJECT.md` Section 16. Only explicitly authorized stages are imp
 | 9 | Mines, quarries, and development | Planned (GM-ratified rules ready for implementation: `docs/HUMAN_MINING_AND_BERGRECHT.md`) |
 | 10 | ACKS II domain revenue and expense calculations | Completed (hex Terrain × River Land Value w/ seeded roll, Wasteland `-1 min 3`, per-hex BtA/JJ Ore mode, `+0..+3` improvement cap 9 & GM override; Stage 8 non-stacking `+0.5 gp` urban racial bonus fix; serf-equivalent vs. freeholder-equivalent rural/urban fiscal ledger, `JJ` p. 406 Income for XP Purposes, separate ecclesiastical estates side-readout, per-settlement Customize overrides, manual Stage 7/9 tribute & mining hooks, Land Value & Rural Revenue overlays, schema v6) |
 | 11 | Domain morale and demographic simulation | Planned |
-| 12 | Campaign time progression and historical records | Planned |
+| 12 | Campaign time progression and historical records (Generative vs. Campaign mode, `dd-mm-yyyy` day/month clock, world-state event log) | Planned |
 | 13 | Markets, production, supply and demand, and trade | Planned |
 
-## Future items recorded from GM adjudications (2026-11-27, not yet authorized)
+## Future items recorded from GM adjudications & GUI review (not yet authorized)
 
 Rule details live in `RULES.md` §3–4.
 
 - **Modifiable terrain features + random generation** (fits after Stage 5 / with Stage 9): every geographical feature (Judges Journal and custom) remains fully editable; add seeded random generation of terrain features (a) for one selected hex and (b) in bulk for all outland (non-civilized) hexes. Civilized hexes may still hold features (manually placed); bulk generation must not overwrite existing features.
 - **C1028 independent city morale & demographic simulation** (Stage 11): independent morale score for large cities above a configurable threshold, stochastic monthly population growth & domain morale rolls.
 - **Side-project — Historical productivity of medieval mining** (pre-Stage 9 research): **Completed & GM-Ratified (2026-11-29).** Audited Alex Macris's ACKS II economic design methodology (`agent-forum` #14) and ratified `docs/HUMAN_MINING_AND_BERGRECHT.md` (all 7 Stage 9 dials locked in §8; ready for Stage 9 schema v7 implementation when authorized).
+- **Generative Mode vs. Campaign Mode & `dd-mm-yyyy` Campaign Clock** (added 2026-11-29, fits Stage 12 / core workspace):
+  - **Generative Mode (GM Worldbuilding):** freely place and edit terrain, features, settlements, mines, domains, and baseline numbers without generating in-game history entries.
+  - **Campaign Mode (In-Play Tracking):** displays a `dd-mm-yyyy` campaign date indicator with controls to advance time by **day** or **month**, tracks in-game changes to domains, populations, territories, and world state with dated event/history records, and distinguishes baseline setup from in-game world evolution.
+- **Per-Settlement Stronghold Values & Dedicated Settlements Tab** (added 2026-11-29, standalone UI increment or with Stage 9):
+  - Add per-settlement `strongholdValueGp` on `SettlementRecord` (currently only a boolean `isFortified` exists on settlements while `strongholdValueGp` exists solely as a single domain-level input inside `DomainsPanel` → `EconomyControls`).
+  - Surface a dedicated **Settlements** tab/drawer (currently settlements and features live inside the `Inspector` drawer) displaying stronghold values, market classes, populations, and fiscal summaries, roll settlement strongholds into domain totals without double-counting, and show the ACKS II `RR` p. 338 Minimum Stronghold Value benchmark (`15,000 / 22,500 / 30,000 gp` per 6-mi hex).
+- **Unified Map Setup & Top-Bar Persistence Ergonomics** (added 2026-11-29, UI polish):
+  - Combine map image upload (paired `hexless` + `hexmap` or single `hexmap`) and automatic hex-grid generation into a single guided **Map Setup / New Campaign** flow (also housing campaign-creation toggles such as quarry transport friction), and expose quick **Save / Load JSON** controls in the top bar alongside the existing `Inspector` persistence panel.
