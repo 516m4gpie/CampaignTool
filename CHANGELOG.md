@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.13.0 — 2026-12-04 (Stage 12 Foundation: Generative Mode vs. Campaign Mode, `dd-mm-yyyy` Clock & World-State Evolution, `schemaVersion: 9`)
+
+Implements the dual-mode GM workspace separating pre-play worldbuilding from dated in-game campaign tracking with lossless `v1–v8 → v9` persistence migration.
+
+- **Pure Campaign Clock, Snapshots & Chronicle Engine (`src/campaign/campaignClock.ts`):**
+  - Added `WorkspaceMode` (`'generative' | 'campaign'`), strict `dd-mm-yyyy` formatting/parsing (`formatCampaignDate`, `parseCampaignDateInput`), day/month stepping (`advanceCampaignDateByDays`, `advanceCampaignDateByMonths`, `daysBetweenCampaignDates`) supporting both **Standard 12-Month** (with leap years) and **Uniform 12 × 30-Day** calendars.
+  - Added compact world-state snapshots (`captureWorldSnapshot`) and baseline/checkpoint delta diffing (`diffWorldSnapshots`: elapsed days, rural/urban/miner/total family deltas, net gp/mo deltas, and per-domain created/removed/allegiance/ruler/type/population changes).
+  - Added bounded chronicle storage (`appendCampaignEvent`) with same-day entity coalescing for automatic Campaign Mode edits while preserving all manual GM game events verbatim.
+- **Top-Bar Mode Switch, Quick Clock & Timeline Drawer (`src/components/CampaignClockPanel.tsx`, `src/App.tsx`, `src/index.css`):**
+  - Added a top-bar **Gen / Campaign** segmented switch and live `dd-mm-yyyy` clock widget (`+1d` / `+1m` step buttons + **Timeline** drawer trigger).
+  - In **Generative Mode**, GM edits to terrain, pops, settlements, mines, domains, and rulers do not generate chronicle noise, and the clock sets the campaign start date. Entering **Campaign Mode** auto-captures the Campaign Baseline snapshot; world edits log coalesced dated entries automatically; advancing by month optionally captures a dated checkpoint snapshot; custom dated game events can be added, filtered, and linked to domains.
+- **Persistence (`src/persistence/campaignFile.ts`):** Upgraded to `schemaVersion: 9` (`c1028.campaign.v9` + `c1028.campaign.v9.meta`, preserving `c1028.campaign.v8` in the legacy fallback chain) with lossless `v1–v8 → v9` migration.
+- **Verification (`tests/campaignClock.test.ts`, `tests/campaignPersistence.test.ts` + Playwright E2E):** Added deterministic unit tests for `dd-mm-yyyy` calendar math, snapshots, evolution diffs, event coalescing, and `v8 → v9` round-trip persistence, plus live Chromium/Playwright E2E verification (`18/18` test files, `134/134` tests, `0` console/page errors).
+
 ## 0.12.0 — 2026-12-04 (Stage 7: Rulers, Titles, Vassalage, ACKS II Domain Types & Political Map Modes, `schemaVersion: 8`)
 
 Implements Stage 7 feudal politics, character rulers, ACKS II `RR` domain types, automatic bottom-up tribute, and political map modes with lossless `v1–v7 → v8` persistence migration.

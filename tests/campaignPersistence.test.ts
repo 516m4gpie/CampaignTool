@@ -1046,7 +1046,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
 
     const migrated = parseAndMigrateCampaignDocument(legacyV7Json);
-    expect(migrated.schemaVersion).toBe(8);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.rulers).toEqual([]);
     expect(migrated.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(false);
     // v7 isDwarvenDomain migrates cleanly to domainType: 'dwarven'
@@ -1109,7 +1109,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     );
 
     const v8RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
-    expect(v8RoundTrip.schemaVersion).toBe(8);
+    expect(v8RoundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(v8RoundTrip.rulers).toHaveLength(1);
     expect(v8RoundTrip.rulers[0].proficiencies.bloodOfAncientKings).toBe(true);
     expect(v8RoundTrip.rulers[0].proficiencies.militaryStrategyRanks).toBe(2);
@@ -1189,5 +1189,110 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     const reloaded = loadCampaignFromStorage(fakeStorage);
     expect(reloaded.hexes6mi['2,3'].civilized).toBe(true);
     expect(reloaded.hexes6mi['2,3'].terrain).toBe('farmland');
+  });
+
+  it('migrates schemaVersion 8 to v9 cleanly and round-trips Generative/Campaign mode, dd-mm-yyyy clock, snapshots & chronicle events', () => {
+    const legacyV8Json = JSON.stringify({
+      schemaVersion: 8,
+      app: 'C1028',
+      campaignName: 'Arrat v8',
+      updatedAt: '2026-12-04T15:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {},
+      hexes3mi: {},
+      hexes1mi: {},
+      settlements: [],
+      features: [],
+      customFeatureTemplates: [],
+      domains: [],
+      domainTerritories: [],
+      rulers: [],
+      politicsRules: {
+        enableElvenUnderHumanLoyaltyPenalty: false,
+        elvenUnderHumanLoyaltyPenalty: -2,
+        enableClanholdOverOrdinaryMoralePenalty: true,
+        enableTributeInefficiency: true,
+        tributeRoundingMode: 'nearest_5',
+        titleCultureSet: 'common',
+      },
+      demographicRules: {},
+      mines: [],
+      miningRules: {},
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV8Json);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(migrated.campaignClock.workspaceMode).toBe('generative');
+    expect(migrated.campaignClock.currentDate).toEqual({ day: 1, month: 1, year: 1028 });
+    expect(migrated.campaignClock.baselineSnapshot).toBeNull();
+    expect(migrated.campaignClock.events).toEqual([]);
+
+    // Populate Campaign Mode clock, baseline snapshot, checkpoint snapshot, and dated events
+    migrated.campaignClock = {
+      workspaceMode: 'campaign',
+      currentDate: { day: 14, month: 4, year: 1028 },
+      startDate: { day: 1, month: 1, year: 1028 },
+      calendarMode: 'standard',
+      autoLogEditsInCampaignMode: true,
+      autoSnapshotOnMonthAdvance: true,
+      baselineSnapshot: {
+        id: 'snp-baseline',
+        date: { day: 1, month: 1, year: 1028 },
+        label: 'Campaign Baseline',
+        totalRuralFamilies: 600,
+        totalUrbanFamilies: 150,
+        totalMinerFamilies: 40,
+        totalFamilies: 790,
+        domainCount: 1,
+        rulerCount: 1,
+        settlementCount: 1,
+        mineCount: 1,
+        editedHexCount: 2,
+        totalNetMonthlyIncomeGp: 2400,
+        domains: [],
+        settlements: [],
+      },
+      snapshots: [
+        {
+          id: 'snp-feb',
+          date: { day: 1, month: 2, year: 1028 },
+          label: 'Monthly Checkpoint',
+          totalRuralFamilies: 620,
+          totalUrbanFamilies: 155,
+          totalMinerFamilies: 40,
+          totalFamilies: 815,
+          domainCount: 1,
+          rulerCount: 1,
+          settlementCount: 1,
+          mineCount: 1,
+          editedHexCount: 2,
+          totalNetMonthlyIncomeGp: 2520,
+          domains: [],
+          settlements: [],
+        },
+      ],
+      events: [
+        {
+          id: 'evt-1',
+          date: { day: 14, month: 4, year: 1028 },
+          category: 'military',
+          source: 'manual',
+          title: 'Spring Border Skirmish',
+          details: 'Militia held the river crossing',
+        },
+      ],
+    };
+
+    const json = serializeCampaignDocument(migrated);
+    const reparsed = parseAndMigrateCampaignDocument(json);
+    expect(reparsed.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(reparsed.campaignClock.workspaceMode).toBe('campaign');
+    expect(reparsed.campaignClock.currentDate).toEqual({ day: 14, month: 4, year: 1028 });
+    expect(reparsed.campaignClock.baselineSnapshot?.totalFamilies).toBe(790);
+    expect(reparsed.campaignClock.snapshots).toHaveLength(1);
+    expect(reparsed.campaignClock.events).toHaveLength(1);
+    expect(reparsed.campaignClock.events[0].title).toBe('Spring Border Skirmish');
   });
 });

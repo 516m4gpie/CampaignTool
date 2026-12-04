@@ -1,4 +1,9 @@
 import {
+  createDefaultCampaignClockState,
+  sanitizeCampaignClockState,
+  type CampaignClockState,
+} from '../campaign/campaignClock';
+import {
   isHexRecordEmpty,
   isTerrainType,
   normalizeTags,
@@ -84,8 +89,9 @@ import {
   type MiningRulesConfig,
 } from '../simulation/miningTypes';
 
-export const CAMPAIGN_SCHEMA_VERSION = 8;
-export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v8';
+export const CAMPAIGN_SCHEMA_VERSION = 9;
+export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v9';
+export const LEGACY_V8_STORAGE_KEY = 'c1028.campaign.v8';
 export const LEGACY_V7_STORAGE_KEY = 'c1028.campaign.v7';
 export const LEGACY_V6_STORAGE_KEY = 'c1028.campaign.v6';
 export const LEGACY_V5_STORAGE_KEY = 'c1028.campaign.v5';
@@ -101,7 +107,7 @@ export interface CampaignMapReference {
   height: number;
 }
 
-export interface CampaignDocumentV8 {
+export interface CampaignDocumentV9 {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   app: 'C1028';
   campaignName: string;
@@ -135,13 +141,16 @@ export interface CampaignDocumentV8 {
   mines: MineRecord[];
   /** Stage 9 configurable medieval human mining, quarrying & Bergrecht rules. */
   miningRules: MiningRulesConfig;
+  /** Stage 12 foundation: Generative vs. Campaign mode, `dd-mm-yyyy` clock, baseline/dated snapshots & chronicle. */
+  campaignClock: CampaignClockState;
 }
 
-export type CampaignDocumentV7 = CampaignDocumentV8;
-export type CampaignDocumentV6 = CampaignDocumentV8;
-export type CampaignDocumentV5 = CampaignDocumentV8;
-export type CampaignDocumentV4 = CampaignDocumentV8;
-export type CampaignDocument = CampaignDocumentV8;
+export type CampaignDocumentV8 = CampaignDocumentV9;
+export type CampaignDocumentV7 = CampaignDocumentV9;
+export type CampaignDocumentV6 = CampaignDocumentV9;
+export type CampaignDocumentV5 = CampaignDocumentV9;
+export type CampaignDocumentV4 = CampaignDocumentV9;
+export type CampaignDocument = CampaignDocumentV9;
 
 function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
   if (raw === 3 || raw === 1) return raw;
@@ -151,7 +160,7 @@ function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
 export function createInitialCampaignDocument(
   overrides?: Partial<
     Pick<
-      CampaignDocumentV8,
+      CampaignDocumentV9,
       | 'campaignName'
       | 'mapReference'
       | 'calibration'
@@ -169,9 +178,10 @@ export function createInitialCampaignDocument(
       | 'demographicRules'
       | 'mines'
       | 'miningRules'
+      | 'campaignClock'
     >
   >,
-): CampaignDocumentV8 {
+): CampaignDocumentV9 {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -208,6 +218,9 @@ export function createInitialCampaignDocument(
     miningRules: overrides?.miningRules
       ? { ...overrides.miningRules }
       : createDefaultMiningRules(),
+    campaignClock: overrides?.campaignClock
+      ? sanitizeCampaignClockState(overrides.campaignClock)
+      : createDefaultCampaignClockState(),
   };
 }
 
@@ -1263,7 +1276,7 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
   );
   const savedAt = doc.updatedAt || new Date().toISOString();
 
-  const normalized: CampaignDocumentV8 = {
+  const normalized: CampaignDocumentV9 = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -1292,6 +1305,7 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
     demographicRules: sanitizeDemographicRules(doc.demographicRules),
     mines: sortedMines,
     miningRules: sanitizeMiningRules(doc.miningRules),
+    campaignClock: sanitizeCampaignClockState(doc.campaignClock),
   };
 
   const json = `${JSON.stringify(normalized, null, 2)}\n`;
@@ -1303,21 +1317,22 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
 }
 
 /**
- * Serializes a v8 campaign document (multiscale hexes + demographics + land value +
+ * Serializes a v9 campaign document (multiscale hexes + demographics + land value +
  * settlements w/ strongholds & Customize overrides + geographical features + custom
  * templates + domains w/ domainType, ruler/vassalage & fiscal settings + full/half-hex
  * territories + Stage 7 character rulers & politicsRules + demographic rules +
- * Stage 9 mines/quarries & miningRules config) to deterministic JSON.
+ * Stage 9 mines/quarries & miningRules + Stage 12 Generative/Campaign mode & dd-mm-yyyy clock)
+ * to deterministic JSON.
  */
-export function serializeCampaignDocument(doc: CampaignDocumentV8): string {
+export function serializeCampaignDocument(doc: CampaignDocumentV9): string {
   return prepareSerializedCampaign(doc).json;
 }
 
 /**
- * Parses and validates/migrates a saved JSON campaign file (v1..v8 -> v8).
+ * Parses and validates/migrates a saved JSON campaign file (v1..v9 -> v9).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
  */
-export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV8 {
+export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV9 {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -1350,8 +1365,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
       : {};
 
   // Lossless migrations:
-  // v1..v7 -> v8: preserves all earlier data, migrates isDwarvenDomain -> domainType: 'dwarven',
-  // initializes empty rulers & default politicsRules (Elven-under-Human penalty OFF by default).
+  // v1..v8 -> v9: preserves all earlier data; initializes campaignClock in Generative Mode
+  // at 01-01-1028 with empty snapshots/events when upgrading from <= v8.
   const prelimSettlements = version >= 3 ? sanitizeSettlements(obj.settlements) : [];
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
   const rulers = version >= 8 ? sanitizeRulers(obj.rulers) : [];
@@ -1371,6 +1386,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     version >= 7 ? sanitizeMines(obj.mines, validDomainIds, validSettlementIds) : [];
   const miningRules =
     version >= 7 ? sanitizeMiningRules(obj.miningRules) : createDefaultMiningRules();
+  const campaignClock =
+    version >= 9 ? sanitizeCampaignClockState(obj.campaignClock) : createDefaultCampaignClockState();
 
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
@@ -1416,6 +1433,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     demographicRules,
     mines,
     miningRules,
+    campaignClock,
   };
 }
 
@@ -1425,11 +1443,12 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
  * detect that another tab has written since it last loaded/saved without
  * parsing the (potentially large) campaign document.
  */
-export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v8.meta';
+export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v9.meta';
 
 /** Campaign storage keys in recovery priority order (newest schema first). */
 export const CAMPAIGN_STORAGE_KEYS_IN_PRIORITY: readonly string[] = [
   CAMPAIGN_STORAGE_KEY,
+  LEGACY_V8_STORAGE_KEY,
   LEGACY_V7_STORAGE_KEY,
   LEGACY_V6_STORAGE_KEY,
   LEGACY_V5_STORAGE_KEY,

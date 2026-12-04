@@ -875,7 +875,9 @@ export interface CampaignWorldState {
   miningRules: MiningRulesConfig;
 }
 
-export function createStableId(prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr'): string {
+export function createStableId(
+  prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr' | 'evt' | 'snp',
+): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
