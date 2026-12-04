@@ -928,6 +928,7 @@ export function DomainsPanel({
                   domain: activeDomain,
                   ruler: activeRulerObj,
                   liegeDomain: activeLiegeObj,
+                  hasBarbarianOverlord: activeRealmNode?.hasBarbarianOverlord,
                   monthlyDomainIncomeGp: activeLedger?.incomeForXpPurposesGp ?? 0,
                   totalStrongholdValueGp: activeLedger?.totalStrongholdValueGp ?? 0,
                   minimumStrongholdValueGp: activeLedger?.minimumStrongholdValueGp ?? 0,
@@ -1278,9 +1279,9 @@ export function DomainsPanel({
                       </div>
 
                       {activeRealmNode && activeRealmNode.warnings.length > 0 && (
-                        <div className="inline-error">
+                        <div className="demo-warning-box" role="alert">
                           {activeRealmNode.warnings.map((w, idx) => (
-                            <div key={idx}>{w}</div>
+                            <div key={idx}>⚠ {w}</div>
                           ))}
                         </div>
                       )}

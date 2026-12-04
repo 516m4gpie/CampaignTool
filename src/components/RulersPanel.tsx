@@ -136,7 +136,7 @@ export function RulersPanel({
                   <button
                     key={r.id}
                     type="button"
-                    className={`mini-entity-pill${isSelected ? ' mini-entity-pill--active' : ''}`}
+                    className={`mini-entity-pill${isSelected ? ' is-active' : ''}`}
                     onClick={() => onSelectRuler(r.id)}
                   >
                     <span className="inline-check">
@@ -266,6 +266,24 @@ export function RulersPanel({
                 </div>
               </div>
 
+              {activeRuler.race === 'other' && (
+                <div className="field-block">
+                  <label htmlFor="ruler-custom-race-input">Custom Race Label</label>
+                  <input
+                    id="ruler-custom-race-input"
+                    type="text"
+                    className="text-input"
+                    placeholder="e.g. Nobiran, Zaharan, Half-Elf…"
+                    value={activeRuler.customRaceLabel ?? ''}
+                    onChange={(e) =>
+                      onUpdateRuler(activeRuler.id, {
+                        customRaceLabel: e.target.value.trim() ? e.target.value : undefined,
+                      })
+                    }
+                  />
+                </div>
+              )}
+
               <div className="two-col-inputs">
                 <div className="field-block">
                   <label htmlFor="ruler-level-input">Level (0–14)</label>
@@ -308,19 +326,64 @@ export function RulersPanel({
               </div>
 
               <div className="field-block">
+                <label htmlFor="ruler-cha-override-input">
+                  CHA Modifier Override (optional, blank = RR p. 18 table)
+                </label>
+                <input
+                  id="ruler-cha-override-input"
+                  type="number"
+                  min={-4}
+                  max={4}
+                  step={1}
+                  className="num-input"
+                  placeholder={`Auto (${formatSigned(getCharismaModifier(activeRuler.charisma))})`}
+                  value={
+                    typeof activeRuler.charismaModOverride === 'number'
+                      ? activeRuler.charismaModOverride
+                      : ''
+                  }
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    if (raw === '') {
+                      onUpdateRuler(activeRuler.id, { charismaModOverride: null });
+                      return;
+                    }
+                    const n = Number.parseInt(raw, 10);
+                    if (Number.isFinite(n)) {
+                      onUpdateRuler(activeRuler.id, {
+                        charismaModOverride: Math.max(-4, Math.min(4, n)),
+                      });
+                    }
+                  }}
+                />
+              </div>
+
+              <div className="field-block">
                 <label>Map Color (Political: Rulers mode)</label>
                 <div className="swatch-row">
                   {DOMAIN_COLOR_PALETTE.map((c) => (
                     <button
                       key={c}
                       type="button"
-                      className={`color-swatch${activeRuler.color.toLowerCase() === c.toLowerCase() ? ' color-swatch--active' : ''}`}
+                      className={`color-swatch${activeRuler.color.toLowerCase() === c.toLowerCase() ? ' is-active' : ''}`}
                       style={{ backgroundColor: c }}
                       title={c}
                       onClick={() => onUpdateRuler(activeRuler.id, { color: c })}
                     />
                   ))}
                 </div>
+              </div>
+
+              <div className="field-block">
+                <label htmlFor="ruler-notes-input">Character Notes</label>
+                <textarea
+                  id="ruler-notes-input"
+                  className="notes-input"
+                  rows={2}
+                  placeholder="Feudal oaths, personality, heirs, magic items, political ambitions…"
+                  value={activeRuler.notes}
+                  onChange={(e) => onUpdateRuler(activeRuler.id, { notes: e.target.value })}
+                />
               </div>
             </section>
 

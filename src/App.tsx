@@ -118,6 +118,7 @@ import {
   createDefaultRulerRecord,
   isPoliticalOverlayMode,
   projectPoliticalMapGeometries,
+  wouldCreateVassalCycle,
   type DomainFeudalDirectMetrics,
 } from './politics/rulers';
 import {
@@ -433,6 +434,21 @@ export function App() {
       realmNetwork: feudalRealmNetwork,
     });
   }, [overlayMode, domainGeometries, domains, rulers, feudalRealmNetwork]);
+
+  const displayActiveDomainId = useMemo(() => {
+    if (!activeDomainId) return null;
+    if (overlayMode === 'political_realms') {
+      return feudalRealmNetwork.byDomainId.get(activeDomainId)?.sovereignDomainId ?? activeDomainId;
+    }
+    if (overlayMode === 'political_rulers') {
+      const dom = domains.find((d) => d.id === activeDomainId);
+      if (dom?.rulerId) {
+        const match = displayDomainGeometries.find((g) => g.domain.rulerId === dom.rulerId);
+        return match?.domain.id ?? activeDomainId;
+      }
+    }
+    return activeDomainId;
+  }, [activeDomainId, overlayMode, feudalRealmNetwork, domains, displayDomainGeometries]);
 
   const regionalDemographics = useMemo(
     () =>
@@ -1695,19 +1711,31 @@ export function App() {
 
   const handleUpdateDomain = useCallback(
     (id: string, patch: Partial<DomainRecord>) => {
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
+      setWorldHistory((prev) => {
+        if (
+          'liegeDomainId' in patch &&
+          patch.liegeDomainId &&
+          wouldCreateVassalCycle(prev.present.domains, id, patch.liegeDomainId)
+        ) {
+          return prev;
+        }
+        return pushHistoryState(prev, {
           ...prev.present,
           domains: prev.present.domains.map((d) => {
             if (d.id !== id) return d;
-            const next = { ...d, ...patch };
+            const next: DomainRecord = { ...d, ...patch };
+            if ('domainType' in patch && !('isDwarvenDomain' in patch)) {
+              next.isDwarvenDomain = patch.domainType === 'dwarven' ? true : undefined;
+            } else if ('isDwarvenDomain' in patch && !('domainType' in patch)) {
+              next.domainType = patch.isDwarvenDomain ? 'dwarven' : 'regular';
+            }
             return {
               ...next,
               tags: normalizeTags(next.tags),
             };
           }),
-        }),
-      );
+        });
+      });
     },
     [],
   );
@@ -2491,7 +2519,7 @@ export function App() {
           customFeatureTemplates={customFeatureTemplates}
           domainGeometries={displayDomainGeometries}
           showDomainBorders={showDomainBorders}
-          activeDomainId={activeDomainId}
+          activeDomainId={displayActiveDomainId}
           activeDomainColor={activeDomain?.color ?? '#c9a66b'}
           domainBrushShape={domainBrushShape}
           showSettlements={showSettlements}

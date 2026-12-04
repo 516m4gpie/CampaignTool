@@ -456,4 +456,71 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(domains[1].color).toBe('#3e78b2');
     void hexToImagePoint({ q: 0, r: 0 }, gridConfigForResolution(BASE_GRID, 6), CALIBRATION);
   });
+
+  it('matches RR p. 344 Tribute by Realm Families table and propagates Barbarian Clanhold overlord morale to sub-vassals', () => {
+    // Verified printed cells from ACKS II RR p. 344 Tribute by Realm Families table
+    const printedTablePairs: Array<[number, number]> = [
+      [100, 285],
+      [200, 430],
+      [300, 550],
+      [400, 655],
+      [500, 750],
+      [1000, 1135],
+      [2000, 1720],
+      [5000, 2985],
+      [9000, 4245],
+    ];
+    for (const [families, expectedGp] of printedTablePairs) {
+      expect(computeRrTributeGp(families, 'nearest_5')).toBe(expectedGp);
+    }
+
+    // Barbarian sovereign -> Ordinary Duke -> Ordinary Baron sub-vassal
+    const clanSov = sanitizeDomainRecord(
+      { id: 'dom-horde', name: 'Steppe Horde', domainType: 'barbarian', classification: 'outlands' },
+      '#b85d3b',
+    );
+    const ordDuke = sanitizeDomainRecord(
+      {
+        id: 'dom-duke-ord',
+        name: 'Tributary Duchy',
+        domainType: 'regular',
+        classification: 'civilized',
+        liegeDomainId: clanSov.id,
+      },
+      '#3e78b2',
+    );
+    const ordBaron = sanitizeDomainRecord(
+      {
+        id: 'dom-baron-ord',
+        name: 'Sub-Vassal Barony',
+        domainType: 'regular',
+        classification: 'civilized',
+        liegeDomainId: ordDuke.id,
+      },
+      '#4e9a63',
+    );
+
+    const net = computeFeudalRealmNetwork({
+      domains: [clanSov, ordDuke, ordBaron],
+      rulers: [],
+      directMetricsByDomainId: new Map(),
+    });
+    expect(net.byDomainId.get(clanSov.id)!.hasBarbarianOverlord).toBe(false);
+    expect(net.byDomainId.get(ordDuke.id)!.hasBarbarianOverlord).toBe(true);
+    expect(net.byDomainId.get(ordBaron.id)!.hasBarbarianOverlord).toBe(true);
+
+    const subVassalMorale = evaluateDomainBaseMorale({
+      domain: ordBaron,
+      ruler: null,
+      liegeDomain: ordDuke,
+      hasBarbarianOverlord: net.byDomainId.get(ordBaron.id)!.hasBarbarianOverlord,
+      monthlyDomainIncomeGp: 0,
+      totalStrongholdValueGp: 30_000,
+      minimumStrongholdValueGp: 30_000,
+      garrisonRateGp: 2,
+      freedomMoraleMod: 0,
+    });
+    expect(subVassalMorale.clanholdOverlordMod).toBe(-2);
+    expect(subVassalMorale.totalBaseMorale).toBe(-2);
+  });
 });

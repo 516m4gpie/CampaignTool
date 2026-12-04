@@ -38,7 +38,7 @@ function clampInt(value: number, min: number, max: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Character Modifiers, Personal Authority & XP Thresholds (RR pp. 18, 114, 166, 337, 347–348)
+// 1. Character Modifiers, Personal Authority & XP Thresholds (RR pp. 18, 114, 166, 347–348, 423)
 // ---------------------------------------------------------------------------
 
 /** ACKS II RR p. 18 Charisma modifier table (3–18 -> -3..+3). */
@@ -77,9 +77,9 @@ export function getRulerMaxHenchmanVassals(
   return Math.max(1, 4 + chaMod + leadershipBonus + custom);
 }
 
-/** ACKS II RR p. 337 / JJ p. 199 Monthly Campaign XP Thresholds by character level (0..14). */
+/** ACKS II RR p. 423 / JJ p. 199 Monthly Campaign XP Thresholds by character level (0..14). */
 export const MONTHLY_XP_THRESHOLD_BY_LEVEL: readonly number[] = [
-  25, // Level 0 (RR p. 337 text: 0th-level has 25 gp threshold)
+  25, // Level 0 (0th-level uses 25 gp base bracket matching RR p. 348 Personal Authority)
   25, // Level 1
   75, // Level 2
   150, // Level 3
@@ -557,6 +557,8 @@ export function evaluateDomainBaseMorale(params: {
   domain: DomainRecord;
   ruler: RulerCharacterRecord | null;
   liegeDomain: DomainRecord | null;
+  /** True if any ancestor liege up to the sovereign is a Barbarian Clanhold (falls back to direct liegeDomain). */
+  hasBarbarianOverlord?: boolean;
   monthlyDomainIncomeGp: number;
   totalStrongholdValueGp: number;
   minimumStrongholdValueGp: number;
@@ -568,6 +570,7 @@ export function evaluateDomainBaseMorale(params: {
     domain,
     ruler,
     liegeDomain,
+    hasBarbarianOverlord,
     monthlyDomainIncomeGp,
     totalStrongholdValueGp,
     minimumStrongholdValueGp,
@@ -614,11 +617,14 @@ export function evaluateDomainBaseMorale(params: {
   const alignmentMod = ruler ? alignmentMismatchPenalty(ruler.alignment, domainAlignment) : 0;
 
   // RR p. 354 Ordinary human/demi-human domain subject to Barbarian Clanhold rule: -2 base morale
+  const underBarbarianOverlord =
+    typeof hasBarbarianOverlord === 'boolean'
+      ? hasBarbarianOverlord
+      : liegeDomain !== null && getEffectiveDomainType(liegeDomain) === 'barbarian';
   const clanholdOverlordMod =
     politicsRules.enableClanholdOverOrdinaryMoralePenalty &&
     domainType !== 'barbarian' &&
-    liegeDomain !== null &&
-    getEffectiveDomainType(liegeDomain) === 'barbarian'
+    underBarbarianOverlord
       ? -2
       : 0;
 
@@ -695,6 +701,8 @@ export interface DomainRealmNode {
   liegeDomainId: string | null;
   /** Top sovereign domain in this feudal chain (equals domainId if independent). */
   sovereignDomainId: string;
+  /** True if any ancestor liege up to the sovereign is a Barbarian Clanhold (RR p. 354). */
+  hasBarbarianOverlord: boolean;
   /** 0 = independent sovereign, 1 = direct vassal of sovereign, 2 = sub-vassal, etc. */
   feudalDepth: number;
   directVassalDomainIds: string[];
@@ -779,25 +787,30 @@ export function computeFeudalRealmNetwork(params: {
   const bottomUpOrder: string[] = [];
   const depthById = new Map<string, number>();
   const sovereignById = new Map<string, string>();
+  const hasBarbarianOverlordById = new Map<string, boolean>();
   const visited = new Set<string>();
 
-  const dfs = (id: string, depth: number, sovId: string) => {
+  const dfs = (id: string, depth: number, sovId: string, ancestorIsBarbarian: boolean) => {
     if (visited.has(id)) return;
     visited.add(id);
     depthById.set(id, depth);
     sovereignById.set(id, sovId);
+    hasBarbarianOverlordById.set(id, ancestorIsBarbarian);
+    const selfDom = domainById.get(id);
+    const nextAncestorBarbarian =
+      ancestorIsBarbarian || (selfDom ? getEffectiveDomainType(selfDom) === 'barbarian' : false);
     for (const childId of childrenByLiege.get(id) ?? []) {
-      dfs(childId, depth + 1, sovId);
+      dfs(childId, depth + 1, sovId, nextAncestorBarbarian);
     }
     bottomUpOrder.push(id);
   };
 
   for (const sovId of sovereignDomainIds) {
-    dfs(sovId, 0, sovId);
+    dfs(sovId, 0, sovId, false);
   }
   for (const d of cleanDomains) {
     if (!visited.has(d.id)) {
-      dfs(d.id, 0, d.id);
+      dfs(d.id, 0, d.id, false);
     }
   }
 
@@ -924,6 +937,7 @@ export function computeFeudalRealmNetwork(params: {
       rulerId: dom.rulerId ?? null,
       liegeDomainId: liegeDomain ? liegeDomain.id : null,
       sovereignDomainId: sovereignById.get(id) ?? id,
+      hasBarbarianOverlord: hasBarbarianOverlordById.get(id) ?? false,
       feudalDepth: depthById.get(id) ?? 0,
       directVassalDomainIds,
       allSubordinateDomainIds,
@@ -957,7 +971,7 @@ export function computeFeudalRealmNetwork(params: {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Per-Ruler Personal Union Summaries (PROJECT.md §4; RR pp. 18, 337, 347–348)
+// 6. Per-Ruler Personal Union Summaries (PROJECT.md §4; RR pp. 18, 347–348, 423)
 // ---------------------------------------------------------------------------
 
 export interface RulerSummary {
