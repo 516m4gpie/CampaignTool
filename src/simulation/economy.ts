@@ -35,12 +35,22 @@ import {
 import {
   computeEffectivePieceAreas,
   findDirectDomainAtPoint,
+  getEffectiveDomainType,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
   sanitizeDomainFiscalSettings,
   type DomainRecord,
   type DomainTerritoryPiece,
 } from '../politics/domains';
+import {
+  DEFAULT_POLITICS_RULES,
+  type PoliticsRulesConfig,
+  type RulerCharacterRecord,
+} from '../politics/politicsTypes';
+import {
+  computeFeudalRealmNetwork,
+  type DomainFeudalDirectMetrics,
+} from '../politics/rulers';
 import type { DemographicRulesConfig, SerfdomCounts } from './demographicTypes';
 import {
   buildDemographicAtoms,
@@ -739,6 +749,8 @@ export function computeDomainEconomies(params: {
   demographicRules: DemographicRulesConfig;
   mines?: readonly MineRecord[];
   miningRules?: MiningRulesConfig;
+  rulers?: readonly RulerCharacterRecord[];
+  politicsRules?: PoliticsRulesConfig;
 }): Map<string, DomainFiscalLedger> {
   const {
     domains,
@@ -751,6 +763,8 @@ export function computeDomainEconomies(params: {
     demographicRules,
     mines = [],
     miningRules = DEFAULT_MINING_RULES,
+    rulers = [],
+    politicsRules = DEFAULT_POLITICS_RULES,
   } = params;
 
   const result = new Map<string, DomainFiscalLedger>();
@@ -1335,10 +1349,57 @@ export function computeDomainEconomies(params: {
     }
   }
 
+  // 4c. Stage 7 Feudal Realm Network (bottom-up tribute 18×F^0.6 & RR p. 347 inefficiency)
+  const directMetricsByDomainId = new Map<string, DomainFeudalDirectMetrics>();
+  for (const domain of domains) {
+    const acc = accByDomain.get(domain.id)!;
+    const fiscal = acc.fiscal;
+    const rFam = acc.ruralFamilies <= EPS ? 0 : normalizeZero(acc.ruralFamilies);
+    const sEq = acc.serfEquivalent <= EPS ? 0 : normalizeZero(acc.serfEquivalent);
+    const uFam = acc.urbanFamilies;
+    const mFam = normalizeZero(
+      (acc.hexMinerFamilies <= EPS ? 0 : acc.hexMinerFamilies) +
+        (acc.mineRecordFamilies <= EPS ? 0 : acc.mineRecordFamilies),
+    );
+    const directGross = normalizeZero(
+      (acc.ruralLandRevenueGp <= EPS ? 0 : acc.ruralLandRevenueGp) +
+        fiscal.manualMiningRevenueGp +
+        (Math.abs(acc.miningRevenueGp) <= EPS ? 0 : acc.miningRevenueGp) +
+        sEq * 4 +
+        acc.urbanServiceRevenueGp +
+        rFam * fiscal.ruralTaxRateGp +
+        acc.urbanTaxRevenueGp +
+        acc.tradeRevenueGp +
+        acc.monopolyRevenueGp,
+    );
+    let maxUrbanSettlementFamilies = 0;
+    for (const s of acc.includedSettlements) {
+      if (s.urbanFamilies > maxUrbanSettlementFamilies) {
+        maxUrbanSettlementFamilies = s.urbanFamilies;
+      }
+    }
+    directMetricsByDomainId.set(domain.id, {
+      directFamilies: normalizeZero(rFam + uFam + mFam),
+      directSixMileHexes: normalizeZero(acc.effectiveSixMileHexes),
+      directGrossRevenueGp: directGross,
+      directNetIncomeBeforeTributeGp: directGross,
+      directRuralFamilies: rFam,
+      directUrbanFamilies: uFam,
+      maxUrbanSettlementFamilies,
+    });
+  }
+  const feudalNetwork = computeFeudalRealmNetwork({
+    domains,
+    rulers,
+    directMetricsByDomainId,
+    politicsRules,
+  });
+
   // 5. Finalize DomainFiscalLedger for every domain
   for (const domain of domains) {
     const acc = accByDomain.get(domain.id)!;
     const fiscal = acc.fiscal;
+    const realmNode = feudalNetwork.byDomainId.get(domain.id);
 
     const ruralFamilies = acc.ruralFamilies <= EPS ? 0 : normalizeZero(acc.ruralFamilies);
     const secularRuralFamilies =
@@ -1379,7 +1440,10 @@ export function computeDomainEconomies(params: {
     const taxRevenueGp = normalizeZero(ruralTaxRevenueGp + urbanTaxRevenueGp);
     const tradeRevenueGp = normalizeZero(acc.tradeRevenueGp);
     const monopolyRevenueGp = normalizeZero(acc.monopolyRevenueGp);
-    const tributeReceivedGp = normalizeZero(fiscal.manualTributeReceivedGp);
+    const autoTributeReceivedGp = normalizeZero(realmNode?.autoTributeReceivedGp ?? 0);
+    const manualTributeReceivedGp = normalizeZero(fiscal.manualTributeReceivedGp);
+    const tributeReceivedGp = normalizeZero(autoTributeReceivedGp + manualTributeReceivedGp);
+    const tributeEfficiencyRate = realmNode?.tributeEfficiencyRate ?? 1.0;
     const totalRevenueGp = normalizeZero(
       landRevenueGp +
         miningRevenueGp +
@@ -1419,8 +1483,10 @@ export function computeDomainEconomies(params: {
       settlementStrongholdValueGp + domainExtraStrongholdValueGp,
     );
     const effectiveSixMileHexes = normalizeZero(acc.effectiveSixMileHexes);
+    const effectiveClassForBenchmark =
+      getEffectiveDomainType(domain) === 'barbarian' ? 'outlands' : domain.classification;
     const minimumStrongholdValueGp = computeMinimumStrongholdValueGp(
-      domain.classification,
+      effectiveClassForBenchmark,
       effectiveSixMileHexes,
     );
     const strongholdBenchmarkDeltaGp = normalizeZero(
@@ -1431,7 +1497,11 @@ export function computeDomainEconomies(params: {
         ? normalizeZero(totalStrongholdValueGp * STRONGHOLD_MAINTENANCE_RATE_MONTHLY)
         : 0;
     const upkeepExpenseGp = normalizeZero(familyUpkeepExpenseGp + strongholdMaintenanceGp);
-    const tributePaidGp = normalizeZero(fiscal.manualTributePaidGp);
+    const autoTributePaidGp = normalizeZero(realmNode?.tributePaidToLiegeGp ?? 0);
+    const manualTributePaidGp = normalizeZero(fiscal.manualTributePaidGp);
+    const tributePaidGp = normalizeZero(autoTributePaidGp + manualTributePaidGp);
+    const tributePaidFormula =
+      realmNode?.tributePaidFormula ?? 'Independent sovereign (no liege tribute)';
     const totalExpensesGp = normalizeZero(
       garrisonExpenseGp +
         liturgyExpenseGp +
@@ -1516,7 +1586,10 @@ export function computeDomainEconomies(params: {
       taxRevenueGp,
       tradeRevenueGp,
       monopolyRevenueGp,
+      autoTributeReceivedGp,
+      manualTributeReceivedGp,
       tributeReceivedGp,
+      tributeEfficiencyRate,
       totalRevenueGp,
       garrisonExpenseGp,
       ruralLiturgyExpenseGp,
@@ -1533,7 +1606,10 @@ export function computeDomainEconomies(params: {
       strongholdBenchmarkDeltaGp,
       strongholdMaintenanceGp,
       upkeepExpenseGp,
+      autoTributePaidGp,
+      manualTributePaidGp,
       tributePaidGp,
+      tributePaidFormula,
       totalExpensesGp,
       totalExpensesExcludingGarrisonGp,
       netMonthlyIncomeGp,

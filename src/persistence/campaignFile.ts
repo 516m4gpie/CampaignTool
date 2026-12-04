@@ -36,6 +36,16 @@ import {
   type DomainTerritoryPiece,
   type TerritoryAssignmentEntry,
 } from '../politics/domains';
+import {
+  createDefaultPoliticsRules,
+  type PoliticsRulesConfig,
+  type RulerCharacterRecord,
+} from '../politics/politicsTypes';
+import {
+  sanitizeDomainVassalLinks,
+  sanitizePoliticsRules,
+  sanitizeRulerRecord,
+} from '../politics/rulers';
 import { normalizeRaceComposition } from '../simulation/demographics';
 import {
   DEFAULT_DEMOGRAPHIC_RULES,
@@ -74,8 +84,9 @@ import {
   type MiningRulesConfig,
 } from '../simulation/miningTypes';
 
-export const CAMPAIGN_SCHEMA_VERSION = 7;
-export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v7';
+export const CAMPAIGN_SCHEMA_VERSION = 8;
+export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v8';
+export const LEGACY_V7_STORAGE_KEY = 'c1028.campaign.v7';
 export const LEGACY_V6_STORAGE_KEY = 'c1028.campaign.v6';
 export const LEGACY_V5_STORAGE_KEY = 'c1028.campaign.v5';
 export const LEGACY_V4_STORAGE_KEY = 'c1028.campaign.v4';
@@ -90,7 +101,7 @@ export interface CampaignMapReference {
   height: number;
 }
 
-export interface CampaignDocumentV7 {
+export interface CampaignDocumentV8 {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   app: 'C1028';
   campaignName: string;
@@ -114,6 +125,10 @@ export interface CampaignDocumentV7 {
   domains: DomainRecord[];
   /** Direct territorial holdings (full hexes and half-hexes across 6-mi / 3-mi / 1-mi grids). */
   domainTerritories: DomainTerritoryPiece[];
+  /** Stage 7 character rulers (with levels, Charisma, proficiencies, and personal unions). */
+  rulers: RulerCharacterRecord[];
+  /** Stage 7 configurable feudal allegiance, loyalty & tribute rules. */
+  politicsRules: PoliticsRulesConfig;
   /** Campaign-level configurable demographic, serfdom, church, and racial urban rules. */
   demographicRules: DemographicRulesConfig;
   /** Stage 9 coordinate-anchored mines & quarries (multiscale-safe). */
@@ -122,10 +137,11 @@ export interface CampaignDocumentV7 {
   miningRules: MiningRulesConfig;
 }
 
-export type CampaignDocumentV6 = CampaignDocumentV7;
-export type CampaignDocumentV5 = CampaignDocumentV7;
-export type CampaignDocumentV4 = CampaignDocumentV7;
-export type CampaignDocument = CampaignDocumentV7;
+export type CampaignDocumentV7 = CampaignDocumentV8;
+export type CampaignDocumentV6 = CampaignDocumentV8;
+export type CampaignDocumentV5 = CampaignDocumentV8;
+export type CampaignDocumentV4 = CampaignDocumentV8;
+export type CampaignDocument = CampaignDocumentV8;
 
 function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
   if (raw === 3 || raw === 1) return raw;
@@ -135,7 +151,7 @@ function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
 export function createInitialCampaignDocument(
   overrides?: Partial<
     Pick<
-      CampaignDocumentV7,
+      CampaignDocumentV8,
       | 'campaignName'
       | 'mapReference'
       | 'calibration'
@@ -148,12 +164,14 @@ export function createInitialCampaignDocument(
       | 'customFeatureTemplates'
       | 'domains'
       | 'domainTerritories'
+      | 'rulers'
+      | 'politicsRules'
       | 'demographicRules'
       | 'mines'
       | 'miningRules'
     >
   >,
-): CampaignDocumentV7 {
+): CampaignDocumentV8 {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -176,6 +194,10 @@ export function createInitialCampaignDocument(
     customFeatureTemplates: overrides?.customFeatureTemplates ?? [],
     domains: overrides?.domains ?? [],
     domainTerritories: overrides?.domainTerritories ?? [],
+    rulers: overrides?.rulers ?? [],
+    politicsRules: overrides?.politicsRules
+      ? { ...overrides.politicsRules }
+      : createDefaultPoliticsRules(),
     demographicRules: overrides?.demographicRules
       ? {
           ...overrides.demographicRules,
@@ -827,9 +849,63 @@ function sortAndPruneHexMap(hexes: Readonly<Record<string, HexRecord>>): Record<
   return sorted;
 }
 
+function sanitizeRulers(raw: unknown): RulerCharacterRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const result: RulerCharacterRecord[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (typeof item !== 'object' || item === null) continue;
+    const obj = item as Record<string, unknown>;
+    const rawId =
+      typeof obj.id === 'string' && obj.id.trim().length > 0
+        ? obj.id.trim()
+        : `rlr-imported-${i + 1}`;
+    if (seenIds.has(rawId)) continue;
+    seenIds.add(rawId);
+
+    const fallbackColor = DOMAIN_COLOR_PALETTE[result.length % DOMAIN_COLOR_PALETTE.length];
+    result.push(
+      sanitizeRulerRecord(
+        {
+          id: rawId,
+          name: typeof obj.name === 'string' ? obj.name : undefined,
+          honorific: typeof obj.honorific === 'string' ? obj.honorific : undefined,
+          dynasty: typeof obj.dynasty === 'string' ? obj.dynasty : undefined,
+          race: obj.race as RulerCharacterRecord['race'],
+          customRaceLabel:
+            typeof obj.customRaceLabel === 'string' ? obj.customRaceLabel : undefined,
+          characterClass:
+            typeof obj.characterClass === 'string' ? obj.characterClass : undefined,
+          level: typeof obj.level === 'number' ? obj.level : undefined,
+          alignment: obj.alignment as RulerCharacterRecord['alignment'],
+          charisma: typeof obj.charisma === 'number' ? obj.charisma : undefined,
+          charismaModOverride:
+            typeof obj.charismaModOverride === 'number' ? obj.charismaModOverride : null,
+          proficiencies: obj.proficiencies as RulerCharacterRecord['proficiencies'],
+          customDomainMoraleMod:
+            typeof obj.customDomainMoraleMod === 'number' ? obj.customDomainMoraleMod : undefined,
+          customVassalLoyaltyMod:
+            typeof obj.customVassalLoyaltyMod === 'number' ? obj.customVassalLoyaltyMod : undefined,
+          customMaxVassalsMod:
+            typeof obj.customMaxVassalsMod === 'number' ? obj.customMaxVassalsMod : undefined,
+          color: typeof obj.color === 'string' ? obj.color : undefined,
+          tags: Array.isArray(obj.tags)
+            ? obj.tags.filter((t): t is string => typeof t === 'string')
+            : [],
+          notes: typeof obj.notes === 'string' ? obj.notes : '',
+        },
+        fallbackColor,
+      ),
+    );
+  }
+  return result;
+}
+
 function sanitizeDomains(
   raw: unknown,
   validSettlementIds?: ReadonlySet<string>,
+  validRulerIds?: ReadonlySet<string>,
 ): DomainRecord[] {
   if (!Array.isArray(raw)) return [];
   const seenIds = new Set<string>();
@@ -847,6 +923,10 @@ function sanitizeDomains(
     seenIds.add(rawId);
 
     const fallbackColor = DOMAIN_COLOR_PALETTE[result.length % DOMAIN_COLOR_PALETTE.length];
+    const rawRulerId =
+      typeof obj.rulerId === 'string' && obj.rulerId.trim().length > 0
+        ? obj.rulerId.trim()
+        : null;
     const sanitized = sanitizeDomainRecord(
       {
         id: rawId,
@@ -862,7 +942,24 @@ function sanitizeDomains(
           (!validSettlementIds || validSettlementIds.has(obj.seatSettlementId.trim()))
             ? obj.seatSettlementId.trim()
             : null,
+        domainType: obj.domainType as DomainRecord['domainType'],
         isDwarvenDomain: obj.isDwarvenDomain === true ? true : undefined,
+        rulerId:
+          rawRulerId && (!validRulerIds || validRulerIds.has(rawRulerId))
+            ? rawRulerId
+            : null,
+        liegeDomainId:
+          typeof obj.liegeDomainId === 'string' && obj.liegeDomainId.trim().length > 0
+            ? obj.liegeDomainId.trim()
+            : null,
+        vassalageRelationship:
+          obj.vassalageRelationship as DomainRecord['vassalageRelationship'],
+        tributeMode: obj.tributeMode as DomainRecord['tributeMode'],
+        customTributeGp:
+          typeof obj.customTributeGp === 'number' ? obj.customTributeGp : undefined,
+        holdsCeremonialOffice: obj.holdsCeremonialOffice === true ? true : undefined,
+        domainAlignment: obj.domainAlignment as DomainRecord['domainAlignment'],
+        titleTierOverride: obj.titleTierOverride as DomainRecord['titleTierOverride'],
         fiscal: obj.fiscal as DomainRecord['fiscal'],
         tags: Array.isArray(obj.tags)
           ? obj.tags.filter((t): t is string => typeof t === 'string')
@@ -873,7 +970,7 @@ function sanitizeDomains(
     );
     result.push(sanitized);
   }
-  return result;
+  return sanitizeDomainVassalLinks(result);
 }
 
 function sanitizeHexPartSelector(raw: unknown): HexPartSelector | null {
@@ -1138,10 +1235,14 @@ export interface SerializedCampaignPayload {
  * persisted JSON and a volatile-timestamp-free `contentKey` so autosave can
  * detect no-op writes without serializing the campaign twice.
  */
-export function prepareSerializedCampaign(doc: CampaignDocumentV7): SerializedCampaignPayload {
+export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCampaignPayload {
   const prelimSettlements = sanitizeSettlements(doc.settlements);
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
-  const sortedDomains = sanitizeDomains(doc.domains, validSettlementIds).sort(
+  const sortedRulers = sanitizeRulers(doc.rulers).sort(
+    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  );
+  const validRulerIds = new Set(sortedRulers.map((r) => r.id));
+  const sortedDomains = sanitizeDomains(doc.domains, validSettlementIds, validRulerIds).sort(
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
   const validDomainIds = new Set(sortedDomains.map((d) => d.id));
@@ -1162,7 +1263,7 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV7): SerializedCa
   );
   const savedAt = doc.updatedAt || new Date().toISOString();
 
-  const normalized: CampaignDocumentV7 = {
+  const normalized: CampaignDocumentV8 = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -1186,6 +1287,8 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV7): SerializedCa
     customFeatureTemplates: sortedTemplates,
     domains: sortedDomains,
     domainTerritories: sortedTerritories,
+    rulers: sortedRulers,
+    politicsRules: sanitizePoliticsRules(doc.politicsRules),
     demographicRules: sanitizeDemographicRules(doc.demographicRules),
     mines: sortedMines,
     miningRules: sanitizeMiningRules(doc.miningRules),
@@ -1200,20 +1303,21 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV7): SerializedCa
 }
 
 /**
- * Serializes a v7 campaign document (multiscale hexes + demographics + land value +
- * settlements w/ Customize overrides + geographical features + custom templates +
- * domains w/ fiscal settings & dwarven flag + full/half-hex territories + demographic
- * rules + Stage 9 mines/quarries & miningRules config) to deterministic JSON.
+ * Serializes a v8 campaign document (multiscale hexes + demographics + land value +
+ * settlements w/ strongholds & Customize overrides + geographical features + custom
+ * templates + domains w/ domainType, ruler/vassalage & fiscal settings + full/half-hex
+ * territories + Stage 7 character rulers & politicsRules + demographic rules +
+ * Stage 9 mines/quarries & miningRules config) to deterministic JSON.
  */
-export function serializeCampaignDocument(doc: CampaignDocumentV7): string {
+export function serializeCampaignDocument(doc: CampaignDocumentV8): string {
   return prepareSerializedCampaign(doc).json;
 }
 
 /**
- * Parses and validates/migrates a saved JSON campaign file (v1..v7 -> v7).
+ * Parses and validates/migrates a saved JSON campaign file (v1..v8 -> v8).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
  */
-export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV7 {
+export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV8 {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -1246,16 +1350,21 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
       : {};
 
   // Lossless migrations:
-  // v1..v5 -> v7: preserves all earlier data + initializes empty mines & default miningRules
-  // v6 -> v7: preserves all Stage 10 data (LV, fiscal, settlements, domains, territories) + initializes empty mines & default miningRules
+  // v1..v7 -> v8: preserves all earlier data, migrates isDwarvenDomain -> domainType: 'dwarven',
+  // initializes empty rulers & default politicsRules (Elven-under-Human penalty OFF by default).
   const prelimSettlements = version >= 3 ? sanitizeSettlements(obj.settlements) : [];
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
-  const domains = version >= 4 ? sanitizeDomains(obj.domains, validSettlementIds) : [];
+  const rulers = version >= 8 ? sanitizeRulers(obj.rulers) : [];
+  const validRulerIds = new Set(rulers.map((r) => r.id));
+  const domains =
+    version >= 4 ? sanitizeDomains(obj.domains, validSettlementIds, validRulerIds) : [];
   const validDomainIds = new Set(domains.map((d) => d.id));
   const settlements =
     version >= 3 ? sanitizeSettlements(obj.settlements, validDomainIds) : [];
   const domainTerritories =
     version >= 4 ? sanitizeDomainTerritories(obj.domainTerritories, validDomainIds) : [];
+  const politicsRules =
+    version >= 8 ? sanitizePoliticsRules(obj.politicsRules) : createDefaultPoliticsRules();
   const demographicRules =
     version >= 5 ? sanitizeDemographicRules(obj.demographicRules) : createDefaultDemographicRules();
   const mines =
@@ -1302,6 +1411,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
       version >= 3 ? sanitizeCustomFeatureTemplates(obj.customFeatureTemplates) : [],
     domains,
     domainTerritories,
+    rulers,
+    politicsRules,
     demographicRules,
     mines,
     miningRules,
@@ -1314,11 +1425,12 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
  * detect that another tab has written since it last loaded/saved without
  * parsing the (potentially large) campaign document.
  */
-export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v7.meta';
+export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v8.meta';
 
 /** Campaign storage keys in recovery priority order (newest schema first). */
 export const CAMPAIGN_STORAGE_KEYS_IN_PRIORITY: readonly string[] = [
   CAMPAIGN_STORAGE_KEY,
+  LEGACY_V7_STORAGE_KEY,
   LEGACY_V6_STORAGE_KEY,
   LEGACY_V5_STORAGE_KEY,
   LEGACY_V4_STORAGE_KEY,

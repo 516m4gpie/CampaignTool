@@ -863,7 +863,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
 
     const migrated = parseAndMigrateCampaignDocument(legacyV6Json);
-    expect(migrated.schemaVersion).toBe(7);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.mines).toEqual([]);
     expect(migrated.miningRules.humanGrossMultiplier).toBe(0.7);
     expect(migrated.miningRules.seasonalAgCapSlot).toBe(1.0);
@@ -942,7 +942,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     };
 
     const v7RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
-    expect(v7RoundTrip.schemaVersion).toBe(7);
+    expect(v7RoundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(v7RoundTrip.settlements[0].strongholdValueGp).toBe(35000);
     expect(v7RoundTrip.miningRules.seasonalAgCapSlot).toBe(0.5);
     expect(v7RoundTrip.miningRules.bergregalPreset).toBe('bohemian_1300');
@@ -961,6 +961,171 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(dwarf.regalianDomainId).toBeNull();
     expect(dwarf.linkedSettlementId).toBeNull();
     expect(dwarf.industrialImprovementBonus).toBe(4);
+  });
+
+  it('migrates schemaVersion 7 losslessly to schemaVersion 8 and round-trips Stage 7 rulers, domainTypes, vassalage, and politicsRules', () => {
+    const legacyV7Json = JSON.stringify({
+      schemaVersion: 7,
+      app: 'C1028',
+      campaignName: 'Arrat Realm v7',
+      updatedAt: '2026-11-29T12:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: {
+        visible: true,
+        hexMiles: 6,
+        orientation: 'flat-top',
+        originX: 54.3,
+        originY: 122.0,
+        opacity: 0.6,
+        color: '#c9a66b',
+        lineWidth: 1.5,
+        showCoordinates: false,
+      },
+      hexes6mi: {},
+      hexes3mi: {},
+      hexes1mi: {},
+      settlements: [],
+      features: [],
+      customFeatureTemplates: [],
+      domains: [
+        {
+          id: 'dom-dwarf',
+          name: 'Karak Ironhold',
+          kind: 'other',
+          customKindLabel: 'Dwarven Vault',
+          classification: 'borderlands',
+          color: '#b8823c',
+          seatSettlementId: null,
+          isDwarvenDomain: true,
+          tags: [],
+          notes: '',
+        },
+        {
+          id: 'dom-elf',
+          name: 'Silverwood',
+          kind: 'duchy',
+          customKindLabel: '',
+          classification: 'civilized',
+          color: '#4e9a63',
+          seatSettlementId: null,
+          tags: [],
+          notes: '',
+        },
+      ],
+      domainTerritories: [],
+      demographicRules: {
+        personsPerFamily: 5,
+        growthLimitsPer6Mi: { outlands: 340, borderlands: 700, civilized: 1400 },
+        enableLittoralWaterBonus: false,
+        majorRiverCapMultiplier: 1.0,
+        churchRoundingMode: 'round',
+        nonHumanDiversityCutoffPct: 5,
+        racialTradeBonusGp: 0.5,
+        enableCulturalDiversityMoralePenalty: false,
+      },
+      mines: [],
+      miningRules: {
+        humanGrossMultiplier: 0.7,
+        seasonalFarmShare: 0.5,
+        seasonalAgCapSlot: 1.0,
+        defaultCharterTierMode: 'split_t2_t3',
+        bergregalPreset: 'saxon_german',
+        zehntRate: 0.1,
+        mintPreemptionRate: 0.05,
+        erbkuxShare: 4 / 128,
+        quarryGaleRate: 0.25,
+        enableQuarryTransportFriction: true,
+        quarryLandlockedPenalty: 0.5,
+        quarryPrizedLandlockedPenaltyGp: 2,
+        woodlandSustainableCap: 100,
+        humanHydraulicTechUnlocked: true,
+        enableBergrechtCharters: true,
+        enableDespoiling: true,
+      },
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV7Json);
+    expect(migrated.schemaVersion).toBe(8);
+    expect(migrated.rulers).toEqual([]);
+    expect(migrated.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(false);
+    // v7 isDwarvenDomain migrates cleanly to domainType: 'dwarven'
+    expect(migrated.domains.find((d) => d.id === 'dom-dwarf')?.domainType).toBe('dwarven');
+    expect(migrated.domains.find((d) => d.id === 'dom-dwarf')?.isDwarvenDomain).toBe(true);
+
+    // Add rulers, vassalage, domainTypes, and opt-in rules, plus a dangling rulerId to verify sanitization
+    migrated.rulers = [
+      {
+        id: 'rlr-1',
+        name: 'King Valerian',
+        honorific: 'King',
+        dynasty: 'House Valerian',
+        race: 'human',
+        characterClass: 'Fighter',
+        level: 10,
+        alignment: 'lawful',
+        charisma: 16,
+        proficiencies: {
+          leadership: true,
+          command: true,
+          diplomacy: true,
+          intimidation: false,
+          seduction: false,
+          mysticAura: false,
+          manualOfArms: true,
+          bloodOfAncientKings: true,
+          militaryStrategyRanks: 2,
+          bargainingRanks: 1,
+        },
+        customDomainMoraleMod: 1,
+        customVassalLoyaltyMod: 0,
+        customMaxVassalsMod: 1,
+        color: '#c94c4c',
+        tags: ['monarch'],
+        notes: 'Overlord of Arrat',
+      },
+    ];
+    migrated.politicsRules = {
+      ...migrated.politicsRules,
+      enableElvenUnderHumanLoyaltyPenalty: true,
+      elvenUnderHumanLoyaltyPenalty: -2,
+      titleCultureSet: 'auran',
+    };
+    migrated.domains = migrated.domains.map((d) =>
+      d.id === 'dom-elf'
+        ? {
+            ...d,
+            domainType: 'elven',
+            rulerId: 'rlr-missing',
+            liegeDomainId: 'dom-dwarf',
+            vassalageRelationship: 'non_henchman',
+            tributeMode: 'custom_gp',
+            customTributeGp: 1500,
+            holdsCeremonialOffice: true,
+            domainAlignment: 'neutral',
+            titleTierOverride: 'duke',
+          }
+        : { ...d, rulerId: 'rlr-1' },
+    );
+
+    const v8RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
+    expect(v8RoundTrip.schemaVersion).toBe(8);
+    expect(v8RoundTrip.rulers).toHaveLength(1);
+    expect(v8RoundTrip.rulers[0].proficiencies.bloodOfAncientKings).toBe(true);
+    expect(v8RoundTrip.rulers[0].proficiencies.militaryStrategyRanks).toBe(2);
+    expect(v8RoundTrip.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(true);
+    expect(v8RoundTrip.politicsRules.titleCultureSet).toBe('auran');
+    const elfDom = v8RoundTrip.domains.find((d) => d.id === 'dom-elf')!;
+    expect(elfDom.domainType).toBe('elven');
+    expect(elfDom.rulerId).toBeUndefined(); // dangling rulerId cleaned up
+    expect(elfDom.liegeDomainId).toBe('dom-dwarf');
+    expect(elfDom.vassalageRelationship).toBe('non_henchman');
+    expect(elfDom.tributeMode).toBe('custom_gp');
+    expect(elfDom.customTributeGp).toBe(1500);
+    expect(elfDom.holdsCeremonialOffice).toBe(true);
+    expect(elfDom.domainAlignment).toBe('neutral');
+    expect(elfDom.titleTierOverride).toBe('duke');
+    expect(v8RoundTrip.domains.find((d) => d.id === 'dom-dwarf')?.rulerId).toBe('rlr-1');
   });
 
   it('rejects malformed JSON and unsupported future schema versions', () => {

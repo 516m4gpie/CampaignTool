@@ -35,6 +35,18 @@ import {
   createDefaultDomainFiscalSettings,
   type DomainFiscalSettings,
 } from '../simulation/economyTypes';
+import {
+  isCharacterAlignment,
+  isDomainType,
+  isNobleTitleTier,
+  isTributeMode,
+  isVassalageRelationship,
+  type CharacterAlignment,
+  type DomainType,
+  type NobleTitleTier,
+  type TributeMode,
+  type VassalageRelationship,
+} from './politicsTypes';
 
 // ---------------------------------------------------------------------------
 // Domain Types, Classifications & Cartographic Palette (PROJECT.md §4)
@@ -166,8 +178,29 @@ export interface DomainRecord {
   classification: DomainClassification;
   color: string;
   seatSettlementId: string | null;
-  /** Stage 9: When true, domain follows By This Axe dwarven vault mining rules by default. */
+  /**
+   * Stage 7: ACKS II domain type (RR pp. 353–355): 'regular' | 'barbarian' | 'dwarven' | 'elven'.
+   * Kept synced with Stage 9 `isDwarvenDomain` (`domainType === 'dwarven'`).
+   */
+  domainType?: DomainType;
+  /** Stage 9: When true, domain follows By This Axe dwarven vault mining rules by default (synced with domainType === 'dwarven'). */
   isDwarvenDomain?: boolean;
+  /** Stage 7: Character ruler ID (RulerCharacterRecord.id). Multiple domains may share one ruler (personal union). */
+  rulerId?: string | null;
+  /** Stage 7: Domain-level feudal liege (DomainRecord.id). Changing allegiance never transfers land or estates. */
+  liegeDomainId?: string | null;
+  /** Stage 7: Vassal relationship to liege ('henchman' | 'non_henchman' | 'distant_non_henchman', RR p. 347). */
+  vassalageRelationship?: VassalageRelationship;
+  /** Stage 7: How monthly feudal tribute to liege is determined ('rr_formula' | 'custom_gp' | 'exempt'). */
+  tributeMode?: TributeMode;
+  /** Stage 7: Explicit monthly tribute gp when tributeMode === 'custom_gp' (RR p. 343). */
+  customTributeGp?: number;
+  /** Stage 7: Ceremonial Office granted by liege (RR p. 346: +1 loyalty to own vassals). */
+  holdsCeremonialOffice?: boolean;
+  /** Stage 7: Predominant domain religion/alignment for RR pp. 347–348 ruler-vs-domain morale checks. */
+  domainAlignment?: CharacterAlignment;
+  /** Stage 7: Optional explicit Noble Title Tier override (null/undefined = auto from RR p. 343 table). */
+  titleTierOverride?: NobleTitleTier | null;
   /** Stage 10 domain fiscal rates, stronghold value, and manual tribute/mining placeholders. */
   fiscal?: DomainFiscalSettings;
   tags: string[];
@@ -633,7 +666,9 @@ export function removeDomainCascade(
   settlements: SettlementRecord[];
 } {
   return {
-    domains: domains.filter((d) => d.id !== domainId),
+    domains: domains
+      .filter((d) => d.id !== domainId)
+      .map((d) => (d.liegeDomainId === domainId ? { ...d, liegeDomainId: null } : d)),
     territories: territories.filter((p) => p.domainId !== domainId),
     settlements: settlements.map((s) =>
       s.domainIdOverride === domainId ? { ...s, domainIdOverride: null } : s,
@@ -1237,12 +1272,51 @@ export function sanitizeDomainFiscalSettings(raw: unknown): DomainFiscalSettings
   };
 }
 
+export function getEffectiveDomainType(
+  domain: Pick<DomainRecord, 'domainType' | 'isDwarvenDomain'>,
+): DomainType {
+  if (isDomainType(domain.domainType)) {
+    return domain.domainType;
+  }
+  if (domain.isDwarvenDomain === true) {
+    return 'dwarven';
+  }
+  return 'regular';
+}
+
 export function sanitizeDomainRecord(
   raw: Partial<DomainRecord> & { id: string },
   fallbackColor: string,
 ): DomainRecord {
+  const cleanId = raw.id.trim();
+  const domainType: DomainType = isDomainType(raw.domainType)
+    ? raw.domainType
+    : raw.isDwarvenDomain === true
+      ? 'dwarven'
+      : 'regular';
+  const isDwarvenDomain = domainType === 'dwarven';
+  const rulerId =
+    typeof raw.rulerId === 'string' && raw.rulerId.trim().length > 0 ? raw.rulerId.trim() : null;
+  const rawLiegeId =
+    typeof raw.liegeDomainId === 'string' && raw.liegeDomainId.trim().length > 0
+      ? raw.liegeDomainId.trim()
+      : null;
+  const liegeDomainId = rawLiegeId && rawLiegeId !== cleanId ? rawLiegeId : null;
+  const vassalageRelationship = isVassalageRelationship(raw.vassalageRelationship)
+    ? raw.vassalageRelationship
+    : 'henchman';
+  const tributeMode = isTributeMode(raw.tributeMode) ? raw.tributeMode : 'rr_formula';
+  const customTributeGp = sanitizeNonNegNumber(raw.customTributeGp, 0);
+  const holdsCeremonialOffice = raw.holdsCeremonialOffice === true;
+  const domainAlignment = isCharacterAlignment(raw.domainAlignment)
+    ? raw.domainAlignment
+    : 'lawful';
+  const titleTierOverride = isNobleTitleTier(raw.titleTierOverride)
+    ? raw.titleTierOverride
+    : null;
+
   return {
-    id: raw.id.trim(),
+    id: cleanId,
     name:
       typeof raw.name === 'string' && raw.name.trim().length > 0
         ? raw.name.trim()
@@ -1261,7 +1335,16 @@ export function sanitizeDomainRecord(
       typeof raw.seatSettlementId === 'string' && raw.seatSettlementId.trim().length > 0
         ? raw.seatSettlementId.trim()
         : null,
-    ...(raw.isDwarvenDomain === true ? { isDwarvenDomain: true } : {}),
+    ...(domainType !== 'regular' ? { domainType } : {}),
+    ...(isDwarvenDomain ? { isDwarvenDomain: true } : {}),
+    ...(rulerId ? { rulerId } : {}),
+    ...(liegeDomainId ? { liegeDomainId } : {}),
+    ...(vassalageRelationship !== 'henchman' ? { vassalageRelationship } : {}),
+    ...(tributeMode !== 'rr_formula' ? { tributeMode } : {}),
+    ...(customTributeGp > 0 ? { customTributeGp } : {}),
+    ...(holdsCeremonialOffice ? { holdsCeremonialOffice: true } : {}),
+    ...(domainAlignment !== 'lawful' ? { domainAlignment } : {}),
+    ...(titleTierOverride ? { titleTierOverride } : {}),
     fiscal: sanitizeDomainFiscalSettings(raw.fiscal),
     tags: Array.isArray(raw.tags)
       ? normalizeTags(raw.tags.filter((t): t is string => typeof t === 'string'))

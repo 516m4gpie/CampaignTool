@@ -37,6 +37,7 @@ import {
   formatHexPartShortLabel,
   type DomainRenderGeometry,
 } from '../politics/domains';
+import { isPoliticalOverlayMode } from '../politics/rulers';
 import type { HexOverlayDemographicSample } from '../simulation/demographicTypes';
 import type {
   HexOverlayEconomyResult,
@@ -58,6 +59,9 @@ export type HexOverlayMode =
   | 'terrain'
   | 'civilization'
   | 'political'
+  | 'political_realms'
+  | 'political_rulers'
+  | 'political_domain_types'
   | 'pop_density'
   | 'freedom'
   | 'church_share'
@@ -1253,7 +1257,7 @@ function drawDomainsLayer(
   hexGrid: HexGridRenderState | undefined,
 ): void {
   const { geometries, showBorders, activeDomainId, brushPreview } = domainsState;
-  const isPoliticalMode = hexGrid?.overlayMode === 'political';
+  const isPoliticalMode = isPoliticalOverlayMode(hexGrid?.overlayMode);
   const shouldDrawDomains =
     geometries.length > 0 && (isPoliticalMode || showBorders || Boolean(brushPreview));
 

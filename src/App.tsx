@@ -33,6 +33,7 @@ import { DomainsPanel } from './components/DomainsPanel';
 import { GridControlsPanel } from './components/GridControlsPanel';
 import { HexInspectorPanel } from './components/HexInspectorPanel';
 import { MapSetupPanel } from './components/MapSetupPanel';
+import { RulersPanel } from './components/RulersPanel';
 import { SettlementsPanel } from './components/SettlementsPanel';
 import {
   MapViewport,
@@ -85,7 +86,7 @@ import {
   loadCampaignStartup,
   parseAndMigrateCampaignDocument,
   serializeCampaignDocument,
-  type CampaignDocumentV7,
+  type CampaignDocumentV8,
   type CampaignMapReference,
 } from './persistence/campaignFile';
 import { useCampaignAutosave } from './persistence/useCampaignAutosave';
@@ -105,6 +106,20 @@ import {
   type DomainTerritoryPiece,
   type TerritoryTarget,
 } from './politics/domains';
+import {
+  DOMAIN_TYPE_CATALOG,
+  createDefaultPoliticsRules,
+  type PoliticsRulesConfig,
+  type RulerCharacterRecord,
+} from './politics/politicsTypes';
+import {
+  computeFeudalRealmNetwork,
+  computeRulerSummaries,
+  createDefaultRulerRecord,
+  isPoliticalOverlayMode,
+  projectPoliticalMapGeometries,
+  type DomainFeudalDirectMetrics,
+} from './politics/rulers';
 import {
   computeDomainDemographics,
   computeRegionalDemographicsSummary,
@@ -127,7 +142,14 @@ import {
   type MiningRulesConfig,
 } from './simulation/miningTypes';
 
-type ActiveDrawer = 'none' | 'inspector' | 'domains' | 'settlements' | 'grid' | 'setup';
+type ActiveDrawer =
+  | 'none'
+  | 'inspector'
+  | 'domains'
+  | 'rulers'
+  | 'settlements'
+  | 'grid'
+  | 'setup';
 
 function formatZoomPercent(scale: number): string {
   const pct = scale * 100;
@@ -154,7 +176,7 @@ export function App() {
   const dragDepthRef = useRef(0);
 
   const [startupLoad] = useState(() => loadCampaignStartup(window.localStorage));
-  const initialCampaign: CampaignDocumentV7 = startupLoad.doc;
+  const initialCampaign: CampaignDocumentV8 = startupLoad.doc;
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
   const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>({
     ...initialCampaign.grid,
@@ -180,6 +202,8 @@ export function App() {
       customFeatureTemplates: initialCampaign.customFeatureTemplates,
       domains: initialCampaign.domains,
       domainTerritories: initialCampaign.domainTerritories,
+      rulers: initialCampaign.rulers,
+      politicsRules: initialCampaign.politicsRules,
       demographicRules: initialCampaign.demographicRules,
       mines: initialCampaign.mines,
       miningRules: initialCampaign.miningRules,
@@ -190,6 +214,9 @@ export function App() {
   const [showDomainBorders, setShowDomainBorders] = useState<boolean>(true);
   const [activeDomainId, setActiveDomainId] = useState<string | null>(
     initialCampaign.domains[0]?.id ?? null,
+  );
+  const [activeRulerId, setActiveRulerId] = useState<string | null>(
+    initialCampaign.rulers[0]?.id ?? null,
   );
   const [domainBrushShape, setDomainBrushShape] = useState<DomainBrushShape>('full');
   const [autoEnableUncivilizedDomains, setAutoEnableUncivilizedDomains] =
@@ -243,6 +270,8 @@ export function App() {
   const customFeatureTemplates = world.customFeatureTemplates;
   const domains = world.domains;
   const domainTerritories = world.domainTerritories;
+  const rulers = world.rulers;
+  const politicsRules = world.politicsRules;
   const demographicRules = world.demographicRules;
   const mines = world.mines;
   const miningRules = world.miningRules;
@@ -320,6 +349,8 @@ export function App() {
         demographicRules,
         mines,
         miningRules,
+        rulers,
+        politicsRules,
       }),
     [
       domains,
@@ -332,8 +363,76 @@ export function App() {
       demographicRules,
       mines,
       miningRules,
+      rulers,
+      politicsRules,
     ],
   );
+
+  const feudalRealmNetwork = useMemo(() => {
+    const directMetricsByDomainId = new Map<string, DomainFeudalDirectMetrics>();
+    for (const dom of domains) {
+      const ledger = domainEconomies.get(dom.id);
+      let maxUrban = 0;
+      if (ledger) {
+        for (const s of ledger.includedSettlements) {
+          if (s.urbanFamilies > maxUrban) maxUrban = s.urbanFamilies;
+        }
+      }
+      directMetricsByDomainId.set(dom.id, {
+        directFamilies: ledger?.totalFamilies ?? 0,
+        directSixMileHexes:
+          ledger?.effectiveSixMileHexes ??
+          domainSummaries.get(dom.id)?.effectiveSixMileHexes ??
+          0,
+        directGrossRevenueGp: ledger ? ledger.totalRevenueGp - ledger.tributeReceivedGp : 0,
+        directNetIncomeBeforeTributeGp: ledger
+          ? ledger.netMonthlyIncomeGp - ledger.tributeReceivedGp + ledger.tributePaidGp
+          : 0,
+        directRuralFamilies: ledger?.ruralFamilies ?? 0,
+        directUrbanFamilies: ledger?.urbanFamilies ?? 0,
+        maxUrbanSettlementFamilies: maxUrban,
+      });
+    }
+    return computeFeudalRealmNetwork({
+      domains,
+      rulers,
+      directMetricsByDomainId,
+      politicsRules,
+    });
+  }, [domains, rulers, domainEconomies, domainSummaries, politicsRules]);
+
+  const rulerSummaries = useMemo(() => {
+    const domainNetIncomeById = new Map<
+      string,
+      { netMonthlyIncomeGp: number; incomeForXpPurposesGp: number }
+    >();
+    for (const [id, ledger] of domainEconomies.entries()) {
+      domainNetIncomeById.set(id, {
+        netMonthlyIncomeGp: ledger.netMonthlyIncomeGp,
+        incomeForXpPurposesGp: ledger.incomeForXpPurposesGp,
+      });
+    }
+    return computeRulerSummaries({
+      rulers,
+      domains,
+      realmNetwork: feudalRealmNetwork,
+      domainNetIncomeById,
+      politicsRules,
+    });
+  }, [rulers, domains, feudalRealmNetwork, domainEconomies, politicsRules]);
+
+  const displayDomainGeometries = useMemo(() => {
+    if (!isPoliticalOverlayMode(overlayMode) || overlayMode === 'political') {
+      return domainGeometries;
+    }
+    return projectPoliticalMapGeometries({
+      mode: overlayMode,
+      baseGeometries: domainGeometries,
+      domains,
+      rulers,
+      realmNetwork: feudalRealmNetwork,
+    });
+  }, [overlayMode, domainGeometries, domains, rulers, feudalRealmNetwork]);
 
   const regionalDemographics = useMemo(
     () =>
@@ -473,7 +572,7 @@ export function App() {
     return coords;
   }, [selectedHexKeys]);
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV7 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV8 => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -494,6 +593,8 @@ export function App() {
       customFeatureTemplates,
       domains,
       domainTerritories,
+      rulers,
+      politicsRules,
       demographicRules,
       mines,
       miningRules,
@@ -512,6 +613,8 @@ export function App() {
     customFeatureTemplates,
     domains,
     domainTerritories,
+    rulers,
+    politicsRules,
     demographicRules,
     mines,
     miningRules,
@@ -683,12 +786,15 @@ export function App() {
             customFeatureTemplates: loaded.customFeatureTemplates,
             domains: loaded.domains,
             domainTerritories: loaded.domainTerritories,
+            rulers: loaded.rulers,
+            politicsRules: loaded.politicsRules,
             demographicRules: loaded.demographicRules,
             mines: loaded.mines,
             miningRules: loaded.miningRules,
           }),
         );
         setActiveDomainId(loaded.domains[0]?.id ?? null);
+        setActiveRulerId(loaded.rulers[0]?.id ?? null);
         setSelectedHexKeys(new Set());
         setSelectedEntity(null);
         setInteractionMode('select');
@@ -719,7 +825,7 @@ export function App() {
           hexes1mi: loaded.hexes1mi,
         });
         setStatusToast(
-          `Loaded "${loaded.campaignName}" (${loaded.domains.length} domains, ${loaded.settlements.length} settlements, ${loaded.mines.length} mines, ${loaded.features.length} features, ${counts.total} hexes).`,
+          `Loaded "${loaded.campaignName}" (${loaded.domains.length} domains, ${loaded.rulers.length} rulers, ${loaded.settlements.length} settlements, ${loaded.mines.length} mines, ${loaded.features.length} features, ${counts.total} hexes).`,
         );
       } catch (err) {
         setErrorMessage(
@@ -744,11 +850,12 @@ export function App() {
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatusToast(
-      `Saved ${filename} (${domains.length} domains, ${settlements.length} settlements, ${mines.length} mines, ${features.length} features, ${layerCounts.total} hexes).`,
+      `Saved ${filename} (${domains.length} domains, ${rulers.length} rulers, ${settlements.length} settlements, ${mines.length} mines, ${features.length} features, ${layerCounts.total} hexes).`,
     );
   }, [
     buildCurrentCampaignDocument,
     domains.length,
+    rulers.length,
     settlements.length,
     mines.length,
     features.length,
@@ -772,16 +879,19 @@ export function App() {
         customFeatureTemplates: [],
         domains: [],
         domainTerritories: [],
+        rulers: [],
+        politicsRules: createDefaultPoliticsRules(),
         demographicRules: createDefaultDemographicRules(),
         mines: [],
         miningRules: createDefaultMiningRules(),
       }),
     );
     setActiveDomainId(null);
+    setActiveRulerId(null);
     setSelectedHexKeys(new Set());
     setSelectedEntity(null);
     setInteractionMode('select');
-    setStatusToast('Cleared campaign hexes, domains, settlements, mines, and features.');
+    setStatusToast('Cleared campaign hexes, domains, rulers, settlements, mines, and features.');
   }, [mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
 
   const handleUseCurrentMapAsReference = useCallback(() => {
@@ -812,6 +922,52 @@ export function App() {
         miningRules: { ...nextRules },
       }),
     );
+  }, []);
+
+  const handleChangePoliticsRules = useCallback((nextRules: PoliticsRulesConfig) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        politicsRules: { ...nextRules },
+      }),
+    );
+  }, []);
+
+  const handleCreateRuler = useCallback((name: string) => {
+    const newId = createStableId('rlr');
+    setWorldHistory((prev) => {
+      const nextRuler = createDefaultRulerRecord(newId, name, prev.present.rulers);
+      return pushHistoryState(prev, {
+        ...prev.present,
+        rulers: [...prev.present.rulers, nextRuler],
+      });
+    });
+    setActiveRulerId(newId);
+  }, []);
+
+  const handleUpdateRuler = useCallback(
+    (id: string, patch: Partial<RulerCharacterRecord>) => {
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          rulers: prev.present.rulers.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteRuler = useCallback((id: string) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        rulers: prev.present.rulers.filter((r) => r.id !== id),
+        domains: prev.present.domains.map((d) =>
+          d.rulerId === id ? { ...d, rulerId: null } : d,
+        ),
+      }),
+    );
+    setActiveRulerId((curr) => (curr === id ? null : curr));
   }, []);
 
   const handleMapFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -2140,7 +2296,10 @@ export function App() {
             onChange={(e) => setOverlayMode(e.target.value as HexOverlayMode)}
           >
             <option value="terrain">Overlay: Terrain</option>
-            <option value="political">Overlay: Political</option>
+            <option value="political">Overlay: Political (Domains)</option>
+            <option value="political_realms">Overlay: Political (Realms)</option>
+            <option value="political_rulers">Overlay: Political (Rulers)</option>
+            <option value="political_domain_types">Overlay: Domain Types</option>
             <option value="civilization">Overlay: Civilized</option>
             <option value="pop_density">Overlay: Pop Density</option>
             <option value="freedom">Overlay: Freedom / Serfdom</option>
@@ -2182,12 +2341,26 @@ export function App() {
             className={`btn${activeDrawer === 'domains' ? ' btn-toggled' : ''}`}
             aria-expanded={activeDrawer === 'domains'}
             aria-controls="domains-panel"
-            title="Open Domains & Direct Political Ownership (D)"
+            title="Open Domains, Vassalage & Direct Political Ownership (D)"
             onClick={() =>
               setActiveDrawer((curr) => (curr === 'domains' ? 'none' : 'domains'))
             }
           >
             Domains{domains.length > 0 ? ` (${domains.length})` : ''}
+          </button>
+
+          <button
+            id="open-rulers-panel-btn"
+            type="button"
+            className={`btn${activeDrawer === 'rulers' ? ' btn-toggled' : ''}`}
+            aria-expanded={activeDrawer === 'rulers'}
+            aria-controls="rulers-panel"
+            title="Open Ruler Characters, Levels, Proficiencies & Feudal Rules"
+            onClick={() =>
+              setActiveDrawer((curr) => (curr === 'rulers' ? 'none' : 'rulers'))
+            }
+          >
+            Rulers{rulers.length > 0 ? ` (${rulers.length})` : ''}
           </button>
 
           <button
@@ -2316,7 +2489,7 @@ export function App() {
           features={features}
           mines={mines}
           customFeatureTemplates={customFeatureTemplates}
-          domainGeometries={domainGeometries}
+          domainGeometries={displayDomainGeometries}
           showDomainBorders={showDomainBorders}
           activeDomainId={activeDomainId}
           activeDomainColor={activeDomain?.color ?? '#c9a66b'}
@@ -2361,8 +2534,20 @@ export function App() {
           overlayMode === 'church_share' ||
           overlayMode === 'land_value' ||
           overlayMode === 'rural_revenue' ||
-          overlayMode === 'mines') && (
+          overlayMode === 'mines' ||
+          overlayMode === 'political_domain_types') && (
           <div id="demographic-overlay-legend" className="overlay-legend-pill" aria-hidden="true">
+            {overlayMode === 'political_domain_types' && (
+              <>
+                <strong>Domain Types (RR):</strong>
+                {DOMAIN_TYPE_CATALOG.map((dt) => (
+                  <span key={dt.id} className="legend-item">
+                    <span className="legend-swatch" style={{ background: dt.mapColor }} />
+                    {dt.shortLabel}
+                  </span>
+                ))}
+              </>
+            )}
             {overlayMode === 'pop_density' && (
               <>
                 <strong>Pop Density:</strong>
@@ -2787,6 +2972,27 @@ export function App() {
           />
         )}
 
+        {activeDrawer === 'rulers' && (
+          <RulersPanel
+            rulers={rulers}
+            domains={domains}
+            realmNetwork={feudalRealmNetwork}
+            rulerSummaries={rulerSummaries}
+            politicsRules={politicsRules}
+            activeRulerId={activeRulerId}
+            onSelectRuler={setActiveRulerId}
+            onCreateRuler={handleCreateRuler}
+            onUpdateRuler={handleUpdateRuler}
+            onDeleteRuler={handleDeleteRuler}
+            onChangePoliticsRules={handleChangePoliticsRules}
+            onOpenDomain={(domId) => {
+              setActiveDomainId(domId);
+              setActiveDrawer('domains');
+            }}
+            onClose={() => setActiveDrawer('none')}
+          />
+        )}
+
         {activeDrawer === 'domains' && (
           <DomainsPanel
             activeResolution={activeResolution}
@@ -2794,6 +3000,9 @@ export function App() {
             showDomainBorders={showDomainBorders}
             domains={domains}
             territories={domainTerritories}
+            rulers={rulers}
+            realmNetwork={feudalRealmNetwork}
+            politicsRules={politicsRules}
             domainSummaries={domainSummaries}
             domainDemographics={domainDemographics}
             domainEconomies={domainEconomies}
@@ -2821,6 +3030,10 @@ export function App() {
             onChangeInteractionMode={setInteractionMode}
             onChangeDemographicRules={handleChangeDemographicRules}
             onChangeMiningRules={handleChangeMiningRules}
+            onOpenRulersDrawer={(rulerId) => {
+              if (rulerId) setActiveRulerId(rulerId);
+              setActiveDrawer('rulers');
+            }}
             onFocusEntity={handleFocusEntity}
             onUndo={handleUndo}
             onRedo={handleRedo}

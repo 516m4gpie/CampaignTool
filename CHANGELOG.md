@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0 — 2026-12-04 (Stage 7: Rulers, Titles, Vassalage, ACKS II Domain Types & Political Map Modes, `schemaVersion: 8`)
+
+Implements Stage 7 feudal politics, character rulers, ACKS II `RR` domain types, automatic bottom-up tribute, and political map modes with lossless `v1–v7 → v8` persistence migration.
+
+- **ACKS II Domain Types (`src/politics/politicsTypes.ts`, `src/politics/domains.ts`):**
+  - Added the four primary `RR` pp. 353–355 domain types (`regular`, `barbarian`, `dwarven`, `elven`), syncing `domainType === 'dwarven'` seamlessly with Stage 9 `isDwarvenDomain`, surfacing Barbarian Clanhold compliance warnings (`RR` p. 353 Outlands / `125` fam/hex / `< 250` Class VI / `12.5%` urban cap) and the `RR` p. 354 `-2` base morale modifier when a Barbarian Clanhold rules ordinary vassal domains.
+- **Ruler Characters, Modifiers & Personal Unions (`src/politics/rulers.ts`, `src/components/RulersPanel.tsx`):**
+  - Added persistent `RulerCharacterRecord` entities with level (`0–14`), race, class, alignment, Charisma (`3–18` → `-3..+3`, `RR` p. 18), ACKS II proficiencies (`Leadership`, `Blood of Ancient Kings`, `Command`, `Diplomacy`, `Intimidation`, `Seduction`, `Mystic Aura`, `Manual of Arms`, `Military Strategy`, `Bargaining`), and explicit GM custom modifier hooks.
+  - Implemented `RR` p. 348 exact Personal Authority table, `RR` p. 337 Monthly XP Thresholds, `RR` pp. 18/114 Max Henchman Vassals (`4 + CHA + Leadership + custom`), and multi-domain Personal Union summaries (aggregating held domains without double-counting nested subordinate families).
+- **Domain-Level Vassalage, Bottom-Up Tribute & Opt-In Elven Loyalty (`src/politics/rulers.ts`, `src/simulation/economy.ts`, `src/components/DomainsPanel.tsx`, `src/components/EconomyControls.tsx`):**
+  - Added acyclic domain-level `liegeDomainId` (switching allegiance never transfers estates or population), `vassalageRelationship` (`henchman` / `non_henchman` / `distant_non_henchman`), `holdsCeremonialOffice` (`RR` p. 346 `+1` vassal loyalty), `domainAlignment`, and `RR` p. 343 Noble Title Tiers across 5 cultural naming sets.
+  - Wired automatic bottom-up `RR` p. 344 Tribute (`18 × realmFamilies^0.6`, nearest `5 gp` or exact, plus custom/exempt overrides) and `RR` p. 347 Tribute Inefficiency (`≤ 8` direct vassals: `100%`, `9–16`: `66%`, etc.) directly into `computeDomainEconomies` while keeping subordinate gross revenue distinct from liege treasury and preserving manual extra tribute.
+  - Kept the negative loyalty modifier for Elven vassals under a Human overlord strictly **opt-in and OFF by default** (`PoliticsRulesConfig.enableElvenUnderHumanLoyaltyPenalty = false`).
+  - Added an inspectable **Base Domain Morale Preview** (`RR` pp. 347–348 + Personal Authority + Stronghold sufficiency + Stage 8 Freedom Morale) inside `DomainsPanel`.
+- **Political Map Modes (`src/politics/rulers.ts`, `src/map/canvasRenderer.ts`, `src/App.tsx`):**
+  - Added non-destructive **Political (Realms)** (merged sovereign/top-liege borders), **Political (Rulers)** (personal union colors), and **Domain Types** (`Regular / Barbarian / Dwarven / Elven` + legend pill) overlays alongside **Political (Domains)**.
+- **Persistence (`src/persistence/campaignFile.ts`):** Upgraded to `schemaVersion: 8` (`c1028.campaign.v8` + `c1028.campaign.v8.meta`, retaining `c1028.campaign.v7` in legacy fallback chain) with lossless `v1–v7 → v8` migration, deterministic sorting, dangling `rulerId` cleanup, and automatic cycle breaking.
+- **Verification (`tests/politics.test.ts`, `tests/campaignPersistence.test.ts`):** Added deterministic unit tests for character modifiers, `RR` p. 348 Personal Authority, `RR` pp. 344/347 tribute & inefficiency, opt-in Elven-under-Human loyalty, Barbarian Clanhold compliance & morale, multi-tier tribute flow, allegiance switching without land transfer, personal unions, cycle prevention, political map mode projections, and `v7 → v8` migration/round-trip.
+
 ## 0.11.1 — 2026-11-29 (Core GUI & Stronghold Polish: Settlements Tab, Per-Settlement Strongholds & Unified Map Setup)
 
 Backwards-compatible with `schemaVersion: 7` (additive optional `SettlementRecord.strongholdValueGp`, omitted when `0`).

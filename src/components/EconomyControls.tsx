@@ -718,7 +718,16 @@ export function DomainFiscalLedgerSection({
           </div>
           {ledger.tributeReceivedGp > 0 && (
             <div className="summary-dl-row">
-              <dt>Tribute Received (manual)</dt>
+              <dt>
+                Tribute Received
+                {ledger.autoTributeReceivedGp > 0 && ledger.manualTributeReceivedGp > 0
+                  ? ` (${formatGp(ledger.autoTributeReceivedGp)} vassals + ${formatGp(ledger.manualTributeReceivedGp)} manual)`
+                  : ledger.autoTributeReceivedGp > 0
+                    ? ledger.tributeEfficiencyRate < 1
+                      ? ` (vassals · ${Math.round(ledger.tributeEfficiencyRate * 100)}% eff)`
+                      : ' (vassals)'
+                    : ' (manual)'}
+              </dt>
               <dd id="ledger-tribute-in" className="mono-value">
                 {formatGp(ledger.tributeReceivedGp)} gp
               </dd>
@@ -780,8 +789,15 @@ export function DomainFiscalLedgerSection({
             </dd>
           </div>
           {ledger.tributePaidGp > 0 && (
-            <div className="summary-dl-row">
-              <dt>Tribute Paid (manual)</dt>
+            <div className="summary-dl-row" title={ledger.tributePaidFormula}>
+              <dt>
+                Tribute Paid
+                {ledger.autoTributePaidGp > 0 && ledger.manualTributePaidGp > 0
+                  ? ` (${formatGp(ledger.autoTributePaidGp)} liege + ${formatGp(ledger.manualTributePaidGp)} manual)`
+                  : ledger.autoTributePaidGp > 0
+                    ? ' (feudal liege)'
+                    : ' (manual)'}
+              </dt>
               <dd id="ledger-tribute-out" className="mono-value">
                 {formatGp(ledger.tributePaidGp)} gp
               </dd>

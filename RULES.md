@@ -166,17 +166,29 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
   - **Taxes (`RR` p. 341, 352; `JJ` p. 405):** $R_{\text{rural\_tax}} \times N_{\text{rural}}$ (all rural peasants including freeholders & church families) + $\sum (N_{\text{urban},i} \times R_{\text{urban\_tax},i})$.
   - **Trade Revenue (`RR` p. 352; §3.6):** $\sum (N_{\text{urban},i} \times R_{\text{trade},i})$ (Market Class base + non-stacking racial bonus; `0` for `< 75` urban families).
   - **Monopolies (GM spreadsheet):** $\sum (N_{\text{urban},i} \times R_{\text{monopoly},i})$.
-  - **Tribute Received (`RR` p. 343–344):** manual `manualTributeReceivedGp` placeholder until Stage 7.
+  - **Tribute Received (`RR` pp. 343–344, 347):** automatic `autoTributeReceivedGp` from direct vassal domains multiplied by the `RR` p. 347 Tribute Inefficiency rate (`≤ 8` direct vassals: `100%`, `9–16`: `66%`, `17–63`: `50%`, `64–216`: `33%`, `217–1,024`: `20%`, `1,025–4,095`: `10%`, `4,096–16,384`: `5%`, `≥ 16,385`: `1%`), plus optional manual `manualTributeReceivedGp`.
 - **Secular Domain Expenses (gp/mo):**
   - **Garrison (`RR` p. 341; `BtA` p. 216):** $R_{\text{garrison}} \times (N_{\text{rural}} + N_{\text{urban}} + N_{\text{miners}})$ (default `2 gp/fam` civilized baseline; borderlands `3 gp`, outlands `4 gp` configurable per domain).
   - **Liturgies (`RR` p. 342; `JJ` p. 405; `BtA` p. 216):** $R_{\text{liturgy}} \times (N_{\text{serf\_eq}} + N_{\text{urban,domain\_paid}} + N_{\text{miners}})$ (settlements with `selfPaidLiturgies === true` excluded).
   - **Tithe (`RR` p. 342; `BtA` p. 216):** $R_{\text{tithe}} \times (N_{\text{serf\_eq}} + N_{\text{urban}} + N_{\text{miners}})$ (default `1 gp/fam`).
   - **Upkeep & Maintenance (`RR` p. 342; `BtA` p. 216):** $R_{\text{upkeep}} \times (N_{\text{serf\_eq}} + N_{\text{urban}} + N_{\text{miners}})$ (default `1 gp/fam`) + optional stronghold maintenance (`0.5%` / month of `totalStrongholdValueGp = settlementStrongholdValueGp + domainExtraStrongholdValueGp` when `> 0`, with zero double-counting and Free Cities excluded). *Rule citation note:* verified in ACKS II 2nd Printing `RR` p. 342 that landed domain stronghold maintenance is modeled via `1 gp/family`, while `RR` p. 338 tracks Minimum Stronghold Value (`15,000` Outlands / `22,500` Borderlands / `30,000 gp` Civilized per effective 6-mi hex, surfaced as an inspectable benchmark in both the Settlements tab and Domain Fiscal Ledger); stronghold values default to `0` so baseline ACKS II and the GM spreadsheet are unaffected unless entered.
-  - **Tribute Paid (`RR` p. 343–344):** manual `manualTributePaidGp` placeholder until Stage 7.
+  - **Tribute Paid (`RR` pp. 343–344):** automatic `autoTributePaidGp` (`18 × realmFamilies^0.6` rounded to nearest `5 gp` by default, or custom `gp/mo` / `exempt`), where `realmFamilies` equals direct plus all subordinate vassal families (rural + urban + miners, `RR` pp. 343–344, 352), plus optional manual `manualTributePaidGp`.
 - **Net Income & Income for XP Purposes (`JJ` p. 405–406 *Campaign XP for Governors and Landowners*; GM spreadsheet row 29):**
   - $\text{Net Monthly Income} = \text{Total Revenue} - \text{Total Expenses}$
   - $\text{Income for XP Purposes} = \text{Net Income} + \sum \big(N_{\text{free\_eq}} \times (\text{LV}_{\text{eff}} + 4 - (R_{\text{liturgy}} + R_{\text{tithe}} + R_{\text{upkeep}}))\big)$
   - Reflects `JJ` p. 406: *"Regardless of his actual percentage of the domain's income, the governor earns full XP for it"* (adding back the landowners'/freeholders' net land+service minus liturgy/tithe/maintenance share).
+
+### 3.9 Rulers, ACKS II Domain Types, Titles & Vassalage (`RR` pp. 18, 106–117, 166–170, 337, 343–355 — Stage 7 Implemented, `schemaVersion: 8`)
+- **Primary ACKS II Domain Types (`RR` pp. 353–355):** `regular` (ordinary settled/feudal domain), `barbarian` (Barbarian Clanhold — always Outlands, `125` rural fam/6-mi hex cap, urban settlements `< 250` fam Class VI and `≤ 12.5%` rural pop, `-2` base morale on ordinary vassal domains), `dwarven` (Dwarven Vault — synced with Stage 9 `isDwarvenDomain`, `BtA` vault mining default, heavy infantry militia), and `elven` (Elven Fastness — natural majesty site, light infantry militia, wildlife harmony). *(Extensible for future `RR` p. 354 Transitional / Semi-Barbarian and `RR` pp. 355–358 Senate layers.)*
+- **Ruler Characters & Modifiers (`RR` pp. 18, 106–117, 166, 337, 347–348):**
+  - Rulers are persistent characters (`RulerCharacterRecord`) with class, level (`0–14`), alignment, race, Charisma (`3–18` → `-3..+3`, `RR` p. 18), proficiencies (`Leadership` `+1` max henchman vassals & `+1` base morale, `Blood of Ancient Kings` `+1` vassal loyalty, `Command` `+2` troop morale, `Diplomacy`/`Intimidation`/`Seduction`/`Mystic Aura`/`Manual of Arms`, `Military Strategy` `0–3`, `Bargaining` `0–3`), and explicit GM custom modifier hooks.
+  - **Max Henchman Vassals (`RR` pp. 18, 114):** `max(1, 4 + chaMod + (leadership ? 1 : 0) + customMaxVassalsMod)`.
+  - **Personal Authority (`RR` p. 348 exact 15×15 table):** cross-references ruler level (`0–14`) against monthly domain income (`25–` up to `425,001+ gp/mo`, matching `RR` p. 337 Monthly XP Thresholds) → `-4..+4` Base Domain Morale modifier.
+- **Domain-Level Vassalage & Personal Unions (`PROJECT.md` §4; `RR` pp. 343–347):**
+  - One ruler may hold multiple domains (`rulerId`, personal union); feudal allegiance is stored on the domain (`liegeDomainId`, acyclic DAG) so switching allegiance never transfers land, estates, or population.
+  - **Vassal Loyalty (`RR` pp. 166, 346–347):** base `0` (henchman) / `-2` (non-henchman) / `-4` (distant non-henchman) + liege `chaMod` + `Blood of Ancient Kings` (`+1`) + liege `holdsCeremonialOffice` (`+1`, `RR` p. 346) + custom modifier, clamped to `[-4, +4]`.
+  - **Optional Elven-under-Human Loyalty Modifier (GM Ruling 2026-11-29):** negative loyalty modifiers for Elven vassals under a Human overlord are **OFF by default** (`PoliticsRulesConfig.enableElvenUnderHumanLoyaltyPenalty = false`) and apply only when explicitly toggled on by the GM.
+  - **Titles of Nobility (`RR` pp. 343, 346):** auto-derived across 7 tiers (`Baron → Emperor`, with 5 cultural naming sets: Common, Auran, Argollëan Elven, Somirean, Jutlandic) and non-destructive per-domain override.
 
 ---
 

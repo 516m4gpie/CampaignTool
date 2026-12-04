@@ -295,7 +295,14 @@ export interface DomainFiscalLedger {
   taxRevenueGp: number;
   tradeRevenueGp: number;
   monopolyRevenueGp: number;
+  /** Stage 7 automatic feudal tribute received from direct vassal domains after RR p. 347 inefficiency. */
+  autoTributeReceivedGp: number;
+  /** Manual / external tribute received (DomainFiscalSettings.manualTributeReceivedGp). */
+  manualTributeReceivedGp: number;
+  /** Combined tribute received = autoTributeReceivedGp + manualTributeReceivedGp. */
   tributeReceivedGp: number;
+  /** ACKS II RR p. 347 tribute efficiency multiplier (1.00 for <=8 direct vassals). */
+  tributeEfficiencyRate: number;
   totalRevenueGp: number;
 
   // Secular Expenses (gp/mo)
@@ -320,7 +327,14 @@ export interface DomainFiscalLedger {
   strongholdBenchmarkDeltaGp: number;
   strongholdMaintenanceGp: number;
   upkeepExpenseGp: number;
+  /** Stage 7 automatic feudal tribute paid to liege domain (RR p. 344 18×F^0.6 or custom override). */
+  autoTributePaidGp: number;
+  /** Manual / external tribute paid (DomainFiscalSettings.manualTributePaidGp). */
+  manualTributePaidGp: number;
+  /** Combined tribute paid = autoTributePaidGp + manualTributePaidGp. */
   tributePaidGp: number;
+  /** Inspectable formula describing automatic feudal tribute paid to liege. */
+  tributePaidFormula: string;
   totalExpensesGp: number;
   totalExpensesExcludingGarrisonGp: number;
 

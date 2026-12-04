@@ -1,0 +1,711 @@
+import { useMemo, useState } from 'react';
+import { DOMAIN_COLOR_PALETTE, type DomainRecord } from '../politics/domains';
+import {
+  CHARACTER_ALIGNMENTS,
+  CHARACTER_RACES,
+  TITLE_CULTURE_SETS,
+  type CharacterAlignment,
+  type CharacterRace,
+  type PoliticsRulesConfig,
+  type RulerCharacterRecord,
+  type RulerProficiencies,
+  type TitleCultureSet,
+} from '../politics/politicsTypes';
+import {
+  getCharismaModifier,
+  type FeudalRealmNetwork,
+  type RulerSummary,
+} from '../politics/rulers';
+
+interface RulersPanelProps {
+  rulers: readonly RulerCharacterRecord[];
+  domains: readonly DomainRecord[];
+  realmNetwork: FeudalRealmNetwork;
+  rulerSummaries: ReadonlyMap<string, RulerSummary>;
+  politicsRules: PoliticsRulesConfig;
+  activeRulerId: string | null;
+  onSelectRuler: (id: string | null) => void;
+  onCreateRuler: (name: string) => void;
+  onUpdateRuler: (id: string, patch: Partial<RulerCharacterRecord>) => void;
+  onDeleteRuler: (id: string) => void;
+  onChangePoliticsRules: (next: PoliticsRulesConfig) => void;
+  onOpenDomain: (domainId: string) => void;
+  onClose: () => void;
+}
+
+function formatSigned(v: number): string {
+  return `${v >= 0 ? '+' : ''}${v}`;
+}
+
+export function RulersPanel({
+  rulers,
+  domains,
+  realmNetwork,
+  rulerSummaries,
+  politicsRules,
+  activeRulerId,
+  onSelectRuler,
+  onCreateRuler,
+  onUpdateRuler,
+  onDeleteRuler,
+  onChangePoliticsRules,
+  onOpenDomain,
+  onClose,
+}: RulersPanelProps) {
+  const [newRulerName, setNewRulerName] = useState('');
+  const [rulesExpanded, setRulesExpanded] = useState(true);
+
+  const effectiveActiveId =
+    activeRulerId && rulers.some((r) => r.id === activeRulerId)
+      ? activeRulerId
+      : (rulers[0]?.id ?? null);
+  const activeRuler = rulers.find((r) => r.id === effectiveActiveId) ?? null;
+  const activeSummary = activeRuler ? rulerSummaries.get(activeRuler.id) ?? null : null;
+
+  const domainById = useMemo(() => new Map(domains.map((d) => [d.id, d])), [domains]);
+
+  const handleCreate = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newRulerName.trim();
+    if (!trimmed) return;
+    onCreateRuler(trimmed);
+    setNewRulerName('');
+  };
+
+  const patchProf = (patch: Partial<RulerProficiencies>) => {
+    if (!activeRuler) return;
+    onUpdateRuler(activeRuler.id, {
+      proficiencies: { ...activeRuler.proficiencies, ...patch },
+    });
+  };
+
+  return (
+    <aside
+      id="rulers-panel"
+      className="controls-drawer controls-drawer--wide"
+      aria-label="Rulers, Characters, Personal Unions, and Feudal Rules"
+    >
+      <div className="drawer-header">
+        <div>
+          <h2 className="drawer-title">Rulers &amp; Feudal Politics</h2>
+          <p className="drawer-subtitle">
+            Character levels, Charisma, proficiencies &amp; personal unions (RR)
+          </p>
+        </div>
+        <button
+          id="close-rulers-panel-btn"
+          type="button"
+          className="btn-dismiss"
+          aria-label="Close Rulers panel"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+
+      <div className="drawer-body">
+        {/* Create Ruler */}
+        <section className="drawer-section">
+          <h3 className="section-heading">Ruler Characters ({rulers.length})</h3>
+          <form className="inline-input-row" onSubmit={handleCreate}>
+            <input
+              id="new-ruler-name-input"
+              type="text"
+              className="text-input"
+              placeholder="New ruler name (e.g. Duke Valerian)…"
+              value={newRulerName}
+              onChange={(e) => setNewRulerName(e.target.value)}
+            />
+            <button
+              id="create-ruler-btn"
+              type="submit"
+              className="btn btn-primary btn-xs"
+              disabled={!newRulerName.trim()}
+            >
+              + Add
+            </button>
+          </form>
+
+          {rulers.length > 0 && (
+            <div className="mini-entity-list" style={{ marginTop: 8 }}>
+              {rulers.map((r) => {
+                const sum = rulerSummaries.get(r.id);
+                const chaMod = getCharismaModifier(r.charisma, r.charismaModOverride);
+                const isSelected = r.id === activeRuler?.id;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={`mini-entity-pill${isSelected ? ' mini-entity-pill--active' : ''}`}
+                    onClick={() => onSelectRuler(r.id)}
+                  >
+                    <span className="inline-check">
+                      <span
+                        className="domain-swatch-dot"
+                        style={{ backgroundColor: r.color }}
+                      />
+                      <strong>
+                        {r.honorific ? `${r.honorific} ` : ''}
+                        {r.name}
+                      </strong>
+                    </span>
+                    <span className="muted-inline">
+                      L{r.level} · CHA {formatSigned(chaMod)} ·{' '}
+                      {sum?.heldDomainIds.length ?? 0} dom
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Active Ruler Character Sheet & Personal Union Summary */}
+        {activeRuler && activeSummary && (
+          <>
+            <section className="drawer-section">
+              <div className="field-label-row">
+                <h3 className="section-heading">Character Attributes</h3>
+                <button
+                  id="delete-ruler-btn"
+                  type="button"
+                  className="btn btn-xs btn-subtle-danger"
+                  onClick={() => onDeleteRuler(activeRuler.id)}
+                >
+                  Delete Ruler
+                </button>
+              </div>
+
+              <div className="two-col-inputs">
+                <div className="field-block">
+                  <label htmlFor="ruler-name-input">Name</label>
+                  <input
+                    id="ruler-name-input"
+                    type="text"
+                    className="text-input"
+                    value={activeRuler.name}
+                    onChange={(e) => onUpdateRuler(activeRuler.id, { name: e.target.value })}
+                  />
+                </div>
+                <div className="field-block">
+                  <label htmlFor="ruler-honorific-input">Style / Honorific</label>
+                  <input
+                    id="ruler-honorific-input"
+                    type="text"
+                    className="text-input"
+                    placeholder="e.g. Duke, Baron, Ard-rí"
+                    value={activeRuler.honorific}
+                    onChange={(e) => onUpdateRuler(activeRuler.id, { honorific: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div className="two-col-inputs">
+                <div className="field-block">
+                  <label htmlFor="ruler-dynasty-input">House / Dynasty</label>
+                  <input
+                    id="ruler-dynasty-input"
+                    type="text"
+                    className="text-input"
+                    placeholder="e.g. House Valerian"
+                    value={activeRuler.dynasty}
+                    onChange={(e) => onUpdateRuler(activeRuler.id, { dynasty: e.target.value })}
+                  />
+                </div>
+                <div className="field-block">
+                  <label htmlFor="ruler-class-input">Class</label>
+                  <input
+                    id="ruler-class-input"
+                    type="text"
+                    className="text-input"
+                    placeholder="Fighter, Paladin, Vaultguard…"
+                    value={activeRuler.characterClass}
+                    onChange={(e) =>
+                      onUpdateRuler(activeRuler.id, { characterClass: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="two-col-inputs">
+                <div className="field-block">
+                  <label htmlFor="ruler-race-select">Race</label>
+                  <select
+                    id="ruler-race-select"
+                    className="select-input"
+                    value={activeRuler.race}
+                    onChange={(e) =>
+                      onUpdateRuler(activeRuler.id, { race: e.target.value as CharacterRace })
+                    }
+                  >
+                    {CHARACTER_RACES.map((rc) => (
+                      <option key={rc.id} value={rc.id}>
+                        {rc.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field-block">
+                  <label htmlFor="ruler-alignment-select">Alignment</label>
+                  <select
+                    id="ruler-alignment-select"
+                    className="select-input"
+                    value={activeRuler.alignment}
+                    onChange={(e) =>
+                      onUpdateRuler(activeRuler.id, {
+                        alignment: e.target.value as CharacterAlignment,
+                      })
+                    }
+                  >
+                    {CHARACTER_ALIGNMENTS.map((al) => (
+                      <option key={al.id} value={al.id}>
+                        {al.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="two-col-inputs">
+                <div className="field-block">
+                  <label htmlFor="ruler-level-input">Level (0–14)</label>
+                  <input
+                    id="ruler-level-input"
+                    type="number"
+                    min={0}
+                    max={14}
+                    step={1}
+                    className="num-input"
+                    value={activeRuler.level}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      onUpdateRuler(activeRuler.id, {
+                        level: Number.isFinite(n) ? Math.max(0, Math.min(14, n)) : 0,
+                      });
+                    }}
+                  />
+                </div>
+                <div className="field-block">
+                  <label htmlFor="ruler-cha-input">
+                    Charisma (3–18 · Mod {formatSigned(activeSummary.charismaMod)})
+                  </label>
+                  <input
+                    id="ruler-cha-input"
+                    type="number"
+                    min={3}
+                    max={18}
+                    step={1}
+                    className="num-input"
+                    value={activeRuler.charisma}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      onUpdateRuler(activeRuler.id, {
+                        charisma: Number.isFinite(n) ? Math.max(3, Math.min(18, n)) : 10,
+                      });
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="field-block">
+                <label>Map Color (Political: Rulers mode)</label>
+                <div className="swatch-row">
+                  {DOMAIN_COLOR_PALETTE.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`color-swatch${activeRuler.color.toLowerCase() === c.toLowerCase() ? ' color-swatch--active' : ''}`}
+                      style={{ backgroundColor: c }}
+                      title={c}
+                      onClick={() => onUpdateRuler(activeRuler.id, { color: c })}
+                    />
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Proficiencies & Character Modifiers */}
+            <section className="drawer-section">
+              <h3 className="section-heading">Proficiencies &amp; Modifiers (RR)</h3>
+              <label className="toggle-row" htmlFor="prof-leadership">
+                <span>Leadership (+1 max henchman vassals, +1 base morale)</span>
+                <input
+                  id="prof-leadership"
+                  type="checkbox"
+                  checked={activeRuler.proficiencies.leadership}
+                  onChange={(e) => patchProf({ leadership: e.target.checked })}
+                />
+              </label>
+              <label className="toggle-row" htmlFor="prof-blood-kings">
+                <span>Blood of Ancient Kings (+1 loyalty of all vassals, RR p. 166)</span>
+                <input
+                  id="prof-blood-kings"
+                  type="checkbox"
+                  checked={activeRuler.proficiencies.bloodOfAncientKings}
+                  onChange={(e) => patchProf({ bloodOfAncientKings: e.target.checked })}
+                />
+              </label>
+              <label className="toggle-row" htmlFor="prof-command">
+                <span>Command (+2 morale to henchmen &amp; troops, RR p. 108)</span>
+                <input
+                  id="prof-command"
+                  type="checkbox"
+                  checked={activeRuler.proficiencies.command}
+                  onChange={(e) => patchProf({ command: e.target.checked })}
+                />
+              </label>
+              <label className="toggle-row" htmlFor="prof-diplomacy">
+                <span>Diplomacy (+1 parley reaction rolls, RR p. 109)</span>
+                <input
+                  id="prof-diplomacy"
+                  type="checkbox"
+                  checked={activeRuler.proficiencies.diplomacy}
+                  onChange={(e) => patchProf({ diplomacy: e.target.checked })}
+                />
+              </label>
+              <label className="toggle-row" htmlFor="prof-intimidation">
+                <span>Intimidation (+1 threat reaction rolls, RR p. 112)</span>
+                <input
+                  id="prof-intimidation"
+                  type="checkbox"
+                  checked={activeRuler.proficiencies.intimidation}
+                  onChange={(e) => patchProf({ intimidation: e.target.checked })}
+                />
+              </label>
+              <label className="toggle-row" htmlFor="prof-seduction">
+                <span>Seduction (+1 reaction rolls, RR p. 117)</span>
+                <input
+                  id="prof-seduction"
+                  type="checkbox"
+                  checked={activeRuler.proficiencies.seduction}
+                  onChange={(e) => patchProf({ seduction: e.target.checked })}
+                />
+              </label>
+              <label className="toggle-row" htmlFor="prof-mystic-aura">
+                <span>Mystic Aura (+1 awe reaction rolls, stacks, RR p. 115)</span>
+                <input
+                  id="prof-mystic-aura"
+                  type="checkbox"
+                  checked={activeRuler.proficiencies.mysticAura}
+                  onChange={(e) => patchProf({ mysticAura: e.target.checked })}
+                />
+              </label>
+              <label className="toggle-row" htmlFor="prof-manual-arms">
+                <span>Manual of Arms (Inspect &amp; Train troops, RR p. 352)</span>
+                <input
+                  id="prof-manual-arms"
+                  type="checkbox"
+                  checked={activeRuler.proficiencies.manualOfArms}
+                  onChange={(e) => patchProf({ manualOfArms: e.target.checked })}
+                />
+              </label>
+
+              <div className="two-col-inputs">
+                <div className="field-block">
+                  <label htmlFor="prof-mil-strat">Military Strategy (0–3)</label>
+                  <input
+                    id="prof-mil-strat"
+                    type="number"
+                    min={0}
+                    max={3}
+                    step={1}
+                    className="num-input"
+                    value={activeRuler.proficiencies.militaryStrategyRanks}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      patchProf({
+                        militaryStrategyRanks: Number.isFinite(n) ? Math.max(0, Math.min(3, n)) : 0,
+                      });
+                    }}
+                  />
+                </div>
+                <div className="field-block">
+                  <label htmlFor="prof-bargaining">Bargaining (0–3)</label>
+                  <input
+                    id="prof-bargaining"
+                    type="number"
+                    min={0}
+                    max={3}
+                    step={1}
+                    className="num-input"
+                    value={activeRuler.proficiencies.bargainingRanks}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      patchProf({
+                        bargainingRanks: Number.isFinite(n) ? Math.max(0, Math.min(3, n)) : 0,
+                      });
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="three-col-inputs" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                <div className="field-block">
+                  <label htmlFor="ruler-custom-morale">Morale +/-</label>
+                  <input
+                    id="ruler-custom-morale"
+                    type="number"
+                    min={-10}
+                    max={10}
+                    step={1}
+                    className="num-input"
+                    value={activeRuler.customDomainMoraleMod}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      onUpdateRuler(activeRuler.id, {
+                        customDomainMoraleMod: Number.isFinite(n) ? n : 0,
+                      });
+                    }}
+                  />
+                </div>
+                <div className="field-block">
+                  <label htmlFor="ruler-custom-loyalty">Loyalty +/-</label>
+                  <input
+                    id="ruler-custom-loyalty"
+                    type="number"
+                    min={-10}
+                    max={10}
+                    step={1}
+                    className="num-input"
+                    value={activeRuler.customVassalLoyaltyMod}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      onUpdateRuler(activeRuler.id, {
+                        customVassalLoyaltyMod: Number.isFinite(n) ? n : 0,
+                      });
+                    }}
+                  />
+                </div>
+                <div className="field-block">
+                  <label htmlFor="ruler-custom-vassals">Max Vassals +/-</label>
+                  <input
+                    id="ruler-custom-vassals"
+                    type="number"
+                    min={-10}
+                    max={20}
+                    step={1}
+                    className="num-input"
+                    value={activeRuler.customMaxVassalsMod}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      onUpdateRuler(activeRuler.id, {
+                        customMaxVassalsMod: Number.isFinite(n) ? n : 0,
+                      });
+                    }}
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* Personal Union & Campaign XP Summary */}
+            <section className="drawer-section">
+              <h3 className="section-heading">Personal Union &amp; Authority</h3>
+              <dl className="summary-dl">
+                <div className="summary-dl-row">
+                  <dt>Held Domains</dt>
+                  <dd className="mono-value">
+                    {activeSummary.heldDomainIds.length}
+                    {activeSummary.highestTitleLabel ? ` (${activeSummary.highestTitleLabel})` : ''}
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Henchman Vassals</dt>
+                  <dd className="mono-value">
+                    <span className={activeSummary.overHenchmanLimit ? 'ledger-negative' : ''}>
+                      {activeSummary.directHenchmanVassalCount} / {activeSummary.maxHenchmanVassals} max
+                    </span>
+                    {activeSummary.directNonHenchmanVassalCount > 0
+                      ? ` (+${activeSummary.directNonHenchmanVassalCount} non-hench)`
+                      : ''}
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Direct / Realm Families</dt>
+                  <dd className="mono-value">
+                    {Math.round(activeSummary.directFamiliesTotal).toLocaleString()} /{' '}
+                    {Math.round(activeSummary.realmFamiliesTotal).toLocaleString()} fam
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Combined Net / XP Income</dt>
+                  <dd className="mono-value">
+                    {Math.round(activeSummary.combinedNetMonthlyIncomeGp).toLocaleString()} /{' '}
+                    {Math.round(activeSummary.combinedIncomeForXpGp).toLocaleString()} gp
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Personal Authority (RR p. 348)</dt>
+                  <dd className="mono-value">
+                    <strong>{formatSigned(activeSummary.personalAuthorityMod)}</strong>
+                  </dd>
+                </div>
+                <div className="summary-dl-row">
+                  <dt>Monthly XP (Thresh {activeSummary.monthlyXpThresholdGp.toLocaleString()})</dt>
+                  <dd className="mono-value">
+                    +{Math.round(activeSummary.estimatedMonthlyXpEarned).toLocaleString()} XP/mo
+                  </dd>
+                </div>
+              </dl>
+
+              {activeSummary.heldDomainIds.length > 0 && (
+                <div className="mini-entity-list" style={{ marginTop: 6 }}>
+                  {activeSummary.heldDomainIds.map((domId) => {
+                    const dom = domainById.get(domId);
+                    const node = realmNetwork.byDomainId.get(domId);
+                    if (!dom) return null;
+                    return (
+                      <button
+                        key={dom.id}
+                        type="button"
+                        className="mini-entity-pill"
+                        onClick={() => onOpenDomain(dom.id)}
+                      >
+                        <span>
+                          <strong>{dom.name}</strong> ({node?.effectiveTitleLabel ?? 'Baron'})
+                        </span>
+                        <span className="muted-inline">
+                          {Math.round(node?.directFamilies ?? 0).toLocaleString()} dir fam
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {/* Campaign Politics Rules (including opt-in Elven-under-Human loyalty penalty) */}
+        <section className="drawer-section">
+          <div className="field-label-row">
+            <h3 className="section-heading">Feudal &amp; Allegiance Rules</h3>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => setRulesExpanded((prev) => !prev)}
+            >
+              {rulesExpanded ? 'Hide' : 'Show'}
+            </button>
+          </div>
+          {rulesExpanded && (
+            <div className="fiscal-settings-box">
+              <label className="toggle-row" htmlFor="politics-elven-human-penalty-toggle">
+                <span>
+                  Optional: Elven vassal loyalty penalty under Human overlord (off by default)
+                </span>
+                <input
+                  id="politics-elven-human-penalty-toggle"
+                  type="checkbox"
+                  checked={politicsRules.enableElvenUnderHumanLoyaltyPenalty}
+                  onChange={(e) =>
+                    onChangePoliticsRules({
+                      ...politicsRules,
+                      enableElvenUnderHumanLoyaltyPenalty: e.target.checked,
+                    })
+                  }
+                />
+              </label>
+
+              {politicsRules.enableElvenUnderHumanLoyaltyPenalty && (
+                <div className="field-block">
+                  <label htmlFor="politics-elven-penalty-val">
+                    Elven-under-Human loyalty modifier (−6 to 0)
+                  </label>
+                  <input
+                    id="politics-elven-penalty-val"
+                    type="number"
+                    min={-6}
+                    max={0}
+                    step={1}
+                    className="num-input"
+                    value={politicsRules.elvenUnderHumanLoyaltyPenalty}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      onChangePoliticsRules({
+                        ...politicsRules,
+                        elvenUnderHumanLoyaltyPenalty: Number.isFinite(n)
+                          ? Math.max(-6, Math.min(0, n))
+                          : -2,
+                      });
+                    }}
+                  />
+                </div>
+              )}
+
+              <label className="toggle-row" htmlFor="politics-clanhold-morale-toggle">
+                <span>Barbarian Clanhold overlord −2 morale on ordinary vassals (RR p. 354)</span>
+                <input
+                  id="politics-clanhold-morale-toggle"
+                  type="checkbox"
+                  checked={politicsRules.enableClanholdOverOrdinaryMoralePenalty}
+                  onChange={(e) =>
+                    onChangePoliticsRules({
+                      ...politicsRules,
+                      enableClanholdOverOrdinaryMoralePenalty: e.target.checked,
+                    })
+                  }
+                />
+              </label>
+
+              <label className="toggle-row" htmlFor="politics-tribute-ineff-toggle">
+                <span>Tribute Inefficiency when &gt; 8 direct vassals (RR p. 347)</span>
+                <input
+                  id="politics-tribute-ineff-toggle"
+                  type="checkbox"
+                  checked={politicsRules.enableTributeInefficiency}
+                  onChange={(e) =>
+                    onChangePoliticsRules({
+                      ...politicsRules,
+                      enableTributeInefficiency: e.target.checked,
+                    })
+                  }
+                />
+              </label>
+
+              <div className="two-col-inputs">
+                <div className="field-block">
+                  <label htmlFor="politics-tribute-rounding">Tribute Formula (RR p. 344)</label>
+                  <select
+                    id="politics-tribute-rounding"
+                    className="select-input"
+                    value={politicsRules.tributeRoundingMode}
+                    onChange={(e) =>
+                      onChangePoliticsRules({
+                        ...politicsRules,
+                        tributeRoundingMode: e.target.value === 'exact' ? 'exact' : 'nearest_5',
+                      })
+                    }
+                  >
+                    <option value="nearest_5">Nearest 5 gp (RR table)</option>
+                    <option value="exact">Exact 18 × F^0.6</option>
+                  </select>
+                </div>
+
+                <div className="field-block">
+                  <label htmlFor="politics-title-culture">Title Naming Culture</label>
+                  <select
+                    id="politics-title-culture"
+                    className="select-input"
+                    value={politicsRules.titleCultureSet}
+                    onChange={(e) =>
+                      onChangePoliticsRules({
+                        ...politicsRules,
+                        titleCultureSet: e.target.value as TitleCultureSet,
+                      })
+                    }
+                  >
+                    {TITLE_CULTURE_SETS.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </aside>
+  );
+}

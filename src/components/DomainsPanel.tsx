@@ -14,6 +14,7 @@ import {
   DOMAIN_KIND_CATALOG,
   HEX_SPLIT_AXES,
   getDomainKindDisplayLabel,
+  getEffectiveDomainType,
   pickNextDomainColor,
   type DomainBrushShape,
   type DomainClassification,
@@ -22,6 +23,27 @@ import {
   type DomainSummary,
   type DomainTerritoryPiece,
 } from '../politics/domains';
+import {
+  CHARACTER_ALIGNMENTS,
+  DEFAULT_POLITICS_RULES,
+  DOMAIN_TYPE_BY_ID,
+  DOMAIN_TYPE_CATALOG,
+  NOBLE_TITLE_TIER_CATALOG,
+  VASSALAGE_RELATIONSHIPS,
+  type CharacterAlignment,
+  type DomainType,
+  type NobleTitleTier,
+  type PoliticsRulesConfig,
+  type RulerCharacterRecord,
+  type TributeMode,
+  type VassalageRelationship,
+} from '../politics/politicsTypes';
+import {
+  evaluateDomainBaseMorale,
+  getNobleTitleLabel,
+  wouldCreateVassalCycle,
+  type FeudalRealmNetwork,
+} from '../politics/rulers';
 import {
   SERFDOM_CATALOG,
   type DemographicRulesConfig,
@@ -41,6 +63,9 @@ interface DomainsPanelProps {
   showDomainBorders: boolean;
   domains: readonly DomainRecord[];
   territories: readonly DomainTerritoryPiece[];
+  rulers?: readonly RulerCharacterRecord[];
+  realmNetwork?: FeudalRealmNetwork;
+  politicsRules?: PoliticsRulesConfig;
   domainSummaries: ReadonlyMap<string, DomainSummary>;
   domainDemographics: ReadonlyMap<string, DomainDemographicSummary>;
   domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
@@ -73,6 +98,7 @@ interface DomainsPanelProps {
   onChangeInteractionMode: (mode: MapInteractionMode) => void;
   onChangeDemographicRules: (next: DemographicRulesConfig) => void;
   onChangeMiningRules?: (next: MiningRulesConfig) => void;
+  onOpenRulersDrawer?: (rulerId?: string | null) => void;
   onFocusEntity: (entity: WorldEntityRef) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -85,6 +111,9 @@ export function DomainsPanel({
   showDomainBorders,
   domains,
   territories,
+  rulers = [],
+  realmNetwork,
+  politicsRules = DEFAULT_POLITICS_RULES,
   domainSummaries,
   domainDemographics,
   domainEconomies,
@@ -112,6 +141,7 @@ export function DomainsPanel({
   onChangeInteractionMode,
   onChangeDemographicRules,
   onChangeMiningRules,
+  onOpenRulersDrawer,
   onFocusEntity,
   onUndo,
   onRedo,
@@ -233,17 +263,39 @@ export function DomainsPanel({
         {/* Map Display Controls */}
         <section className="control-section">
           <div className="section-title-row">
-            <h3 className="section-heading">Political Display</h3>
-            <button
-              id="switch-political-overlay-btn"
-              type="button"
-              className={`btn btn-xs${overlayMode === 'political' ? ' btn-toggled' : ''}`}
-              onClick={() =>
-                onChangeOverlayMode(overlayMode === 'political' ? 'terrain' : 'political')
-              }
-            >
-              {overlayMode === 'political' ? 'Political Fill: On' : 'Use Political Fill'}
-            </button>
+            <h3 className="section-heading">Political Map Modes</h3>
+            {onOpenRulersDrawer && (
+              <button
+                id="domains-open-rulers-btn"
+                type="button"
+                className="btn btn-xs"
+                onClick={() => onOpenRulersDrawer(activeDomain?.rulerId ?? null)}
+              >
+                Rulers ({rulers.length})
+              </button>
+            )}
+          </div>
+          <div className="action-row" style={{ marginBottom: 6 }}>
+            {(
+              [
+                ['political', 'Direct'],
+                ['political_realms', 'Realms'],
+                ['political_rulers', 'Rulers'],
+                ['political_domain_types', 'Types'],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                id={mode === 'political' ? 'switch-political-overlay-btn' : `switch-${mode}-btn`}
+                type="button"
+                className={`btn btn-xs${overlayMode === mode ? ' btn-toggled' : ''}`}
+                onClick={() =>
+                  onChangeOverlayMode(overlayMode === mode ? 'terrain' : mode)
+                }
+              >
+                {label}
+              </button>
+            ))}
           </div>
           <label className="checkbox-row">
             <input
@@ -854,22 +906,388 @@ export function DomainsPanel({
                 </select>
               </label>
 
-              {/* Independent Domain-Level Dwarven Flag (distinct from per-mine Dwarven checkbox!) */}
-              <label className="toggle-row" htmlFor="edit-domain-dwarven-checkbox">
-                <span>
-                  Dwarven Domain (BtA vault mining default · dedicated dwarven domain rules planned)
-                </span>
-                <input
-                  id="edit-domain-dwarven-checkbox"
-                  type="checkbox"
-                  checked={Boolean(activeDomain.isDwarvenDomain)}
-                  onChange={(e) =>
-                    onUpdateDomain(activeDomain.id, {
-                      isDwarvenDomain: e.target.checked,
-                    })
-                  }
-                />
-              </label>
+              {/* Stage 7: ACKS II Domain Type (RR pp. 353–355) & Synced Dwarven Flag */}
+              {(() => {
+                const effDomainType = getEffectiveDomainType(activeDomain);
+                const dtMeta = DOMAIN_TYPE_BY_ID[effDomainType];
+                const activeRealmNode = realmNetwork?.byDomainId.get(activeDomain.id) ?? null;
+                const activeRulerObj = activeDomain.rulerId
+                  ? rulers.find((r) => r.id === activeDomain.rulerId) ?? null
+                  : null;
+                const activeLiegeObj = activeDomain.liegeDomainId
+                  ? domains.find((d) => d.id === activeDomain.liegeDomainId) ?? null
+                  : null;
+                const validLiegeCandidates = domains.filter(
+                  (d) =>
+                    d.id !== activeDomain.id &&
+                    !wouldCreateVassalCycle(domains, activeDomain.id, d.id),
+                );
+                const activeLedger = domainEconomies.get(activeDomain.id) ?? null;
+                const activeDemoLocal = domainDemographics.get(activeDomain.id) ?? null;
+                const baseMoralePreview = evaluateDomainBaseMorale({
+                  domain: activeDomain,
+                  ruler: activeRulerObj,
+                  liegeDomain: activeLiegeObj,
+                  monthlyDomainIncomeGp: activeLedger?.incomeForXpPurposesGp ?? 0,
+                  totalStrongholdValueGp: activeLedger?.totalStrongholdValueGp ?? 0,
+                  minimumStrongholdValueGp: activeLedger?.minimumStrongholdValueGp ?? 0,
+                  garrisonRateGp: activeLedger?.fiscal.garrisonRateGp ?? 2,
+                  freedomMoraleMod: activeDemoLocal?.freedomMorale.moraleModifier ?? null,
+                  politicsRules,
+                });
+
+                return (
+                  <>
+                    <label className="field-stack">
+                      <span className="field-label">ACKS II Domain Type (RR pp. 353–355)</span>
+                      <select
+                        id="edit-domain-type-select"
+                        className="select-input"
+                        value={effDomainType}
+                        onChange={(e) => {
+                          const nextType = e.target.value as DomainType;
+                          onUpdateDomain(activeDomain.id, {
+                            domainType: nextType,
+                            isDwarvenDomain: nextType === 'dwarven' ? true : undefined,
+                            ...(nextType === 'barbarian' ? { classification: 'outlands' } : {}),
+                          });
+                        }}
+                      >
+                        {DOMAIN_TYPE_CATALOG.map((dt) => (
+                          <option key={dt.id} value={dt.id}>
+                            {dt.label} ({dt.sourceRef})
+                          </option>
+                        ))}
+                      </select>
+                      <span className="field-hint">{dtMeta.summary}</span>
+                    </label>
+
+                    <label className="toggle-row" htmlFor="edit-domain-dwarven-checkbox">
+                      <span>
+                        Dwarven Domain (synced w/ Dwarven Vault · BtA vault mining default)
+                      </span>
+                      <input
+                        id="edit-domain-dwarven-checkbox"
+                        type="checkbox"
+                        checked={effDomainType === 'dwarven'}
+                        onChange={(e) =>
+                          onUpdateDomain(activeDomain.id, {
+                            domainType: e.target.checked ? 'dwarven' : 'regular',
+                            isDwarvenDomain: e.target.checked ? true : undefined,
+                          })
+                        }
+                      />
+                    </label>
+
+                    {/* Stage 7: Ruler Character & Personal Union */}
+                    <div className="field-stack">
+                      <div className="field-label-row">
+                        <span className="field-label">Ruler Character</span>
+                        {onOpenRulersDrawer && (
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            onClick={() => onOpenRulersDrawer(activeDomain.rulerId ?? null)}
+                          >
+                            {activeRulerObj ? 'Edit Character…' : '+ Manage Rulers'}
+                          </button>
+                        )}
+                      </div>
+                      <select
+                        id="edit-domain-ruler-select"
+                        className="select-input"
+                        value={activeDomain.rulerId ?? ''}
+                        onChange={(e) =>
+                          onUpdateDomain(activeDomain.id, {
+                            rulerId: e.target.value || null,
+                          })
+                        }
+                      >
+                        <option value="">Unassigned (No Ruler Character)</option>
+                        {rulers.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.honorific ? `${r.honorific} ` : ''}
+                            {r.name} (L{r.level} {r.race} {r.characterClass})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Stage 7: Feudal Allegiance, Vassalage & Title */}
+                    <div className="demo-subbox">
+                      <div className="field-label-row">
+                        <span className="field-label">Feudal Allegiance &amp; Realm (RR pp. 343–348)</span>
+                        {activeRealmNode && (
+                          <span className="domain-pill">
+                            {activeRealmNode.effectiveTitleLabel} · {activeRealmNode.musterTimePeriod}
+                          </span>
+                        )}
+                      </div>
+
+                      <label className="field-stack">
+                        <span className="field-label">Liege Domain (allegiance only — does not transfer estates)</span>
+                        <select
+                          id="edit-domain-liege-select"
+                          className="select-input"
+                          value={activeDomain.liegeDomainId ?? ''}
+                          onChange={(e) =>
+                            onUpdateDomain(activeDomain.id, {
+                              liegeDomainId: e.target.value || null,
+                            })
+                          }
+                        >
+                          <option value="">Independent Sovereign (No Liege)</option>
+                          {validLiegeCandidates.map((cand) => (
+                            <option key={cand.id} value={cand.id}>
+                              Vassal of {cand.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      {activeLiegeObj && (
+                        <>
+                          <div className="two-col-inputs">
+                            <label className="field-stack">
+                              <span className="field-label">Vassal Relationship</span>
+                              <select
+                                id="edit-domain-vassal-rel"
+                                className="select-input"
+                                value={activeDomain.vassalageRelationship ?? 'henchman'}
+                                onChange={(e) =>
+                                  onUpdateDomain(activeDomain.id, {
+                                    vassalageRelationship: e.target.value as VassalageRelationship,
+                                  })
+                                }
+                              >
+                                {VASSALAGE_RELATIONSHIPS.map((rel) => (
+                                  <option key={rel.id} value={rel.id}>
+                                    {rel.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+
+                            <label className="field-stack">
+                              <span className="field-label">Feudal Tribute Mode</span>
+                              <select
+                                id="edit-domain-tribute-mode"
+                                className="select-input"
+                                value={activeDomain.tributeMode ?? 'rr_formula'}
+                                onChange={(e) =>
+                                  onUpdateDomain(activeDomain.id, {
+                                    tributeMode: e.target.value as TributeMode,
+                                  })
+                                }
+                              >
+                                <option value="rr_formula">RR p. 344 (18 × F^0.6)</option>
+                                <option value="custom_gp">Custom gp/mo</option>
+                                <option value="exempt">Exempt (0 gp)</option>
+                              </select>
+                            </label>
+                          </div>
+
+                          {(activeDomain.tributeMode ?? 'rr_formula') === 'custom_gp' && (
+                            <label className="field-stack">
+                              <span className="field-label">Custom Monthly Tribute (gp/mo)</span>
+                              <input
+                                id="edit-domain-custom-tribute"
+                                type="number"
+                                min={0}
+                                step={50}
+                                className="num-input"
+                                value={activeDomain.customTributeGp ?? 0}
+                                onChange={(e) => {
+                                  const v = Number.parseFloat(e.target.value);
+                                  onUpdateDomain(activeDomain.id, {
+                                    customTributeGp: Number.isFinite(v) && v > 0 ? v : 0,
+                                  });
+                                }}
+                              />
+                            </label>
+                          )}
+
+                          {activeRealmNode?.vassalLoyalty && (
+                            <div className="lv-summary-box">
+                              <div className="revenue-summary-row">
+                                <strong>Vassal Loyalty to {activeLiegeObj.name}</strong>
+                                <span
+                                  className={`domain-pill ${
+                                    activeRealmNode.vassalLoyalty.effectiveLoyalty >= 0
+                                      ? 'domain-pill--enabled'
+                                      : 'domain-pill--disabled'
+                                  }`}
+                                >
+                                  {activeRealmNode.vassalLoyalty.effectiveLoyalty >= 0 ? '+' : ''}
+                                  {activeRealmNode.vassalLoyalty.effectiveLoyalty}
+                                </span>
+                              </div>
+                              <div className="field-hint">
+                                {activeRealmNode.vassalLoyalty.formulaSummary}
+                              </div>
+                              <div className="field-hint">
+                                {activeRealmNode.tributePaidFormula}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      <div className="two-col-inputs">
+                        <label className="field-stack">
+                          <span className="field-label">Domain Alignment (RR p. 348)</span>
+                          <select
+                            id="edit-domain-alignment-select"
+                            className="select-input"
+                            value={activeDomain.domainAlignment ?? 'lawful'}
+                            onChange={(e) =>
+                              onUpdateDomain(activeDomain.id, {
+                                domainAlignment: e.target.value as CharacterAlignment,
+                              })
+                            }
+                          >
+                            {CHARACTER_ALIGNMENTS.map((al) => (
+                              <option key={al.id} value={al.id}>
+                                {al.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="field-stack">
+                          <span className="field-label">Title Tier (RR p. 343)</span>
+                          <select
+                            id="edit-domain-title-tier"
+                            className="select-input"
+                            value={activeDomain.titleTierOverride ?? 'auto'}
+                            onChange={(e) =>
+                              onUpdateDomain(activeDomain.id, {
+                                titleTierOverride:
+                                  e.target.value === 'auto'
+                                    ? null
+                                    : (e.target.value as NobleTitleTier),
+                              })
+                            }
+                          >
+                            <option value="auto">
+                              Auto (
+                              {activeRealmNode
+                                ? getNobleTitleLabel(
+                                    activeRealmNode.derivedTitleTier,
+                                    politicsRules.titleCultureSet,
+                                  )
+                                : 'Baron'}
+                              )
+                            </option>
+                            {NOBLE_TITLE_TIER_CATALOG.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {getNobleTitleLabel(t.id, politicsRules.titleCultureSet)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <label className="toggle-row" htmlFor="edit-domain-office-checkbox">
+                        <span>Holds Ceremonial Office (+1 loyalty of own vassals, RR p. 346)</span>
+                        <input
+                          id="edit-domain-office-checkbox"
+                          type="checkbox"
+                          checked={Boolean(activeDomain.holdsCeremonialOffice)}
+                          onChange={(e) =>
+                            onUpdateDomain(activeDomain.id, {
+                              holdsCeremonialOffice: e.target.checked ? true : undefined,
+                            })
+                          }
+                        />
+                      </label>
+
+                      {/* Direct vs. Subordinate Realm Totals */}
+                      {activeRealmNode && activeRealmNode.allSubordinateDomainIds.length > 0 && (
+                        <div className="lv-summary-box">
+                          <strong>
+                            Realm Totals ({activeRealmNode.totalDomainsInRealm} domains ·{' '}
+                            {activeRealmNode.directVassalDomainIds.length} direct vassals)
+                          </strong>
+                          <div className="field-hint">
+                            Direct: {Math.round(activeRealmNode.directFamilies).toLocaleString()} fam (
+                            {activeRealmNode.directSixMileHexes.toFixed(2)} hex) · Subordinate:{' '}
+                            {Math.round(activeRealmNode.subordinateFamilies).toLocaleString()} fam ·{' '}
+                            <strong>
+                              Realm: {Math.round(activeRealmNode.realmTotalFamilies).toLocaleString()}{' '}
+                              fam
+                            </strong>
+                          </div>
+                          <div className="field-hint">
+                            Subordinate gross rev:{' '}
+                            {Math.round(activeRealmNode.subordinateGrossRevenueGp).toLocaleString()}{' '}
+                            gp/mo (not liege cash) · Actual tribute received:{' '}
+                            <strong>
+                              {activeRealmNode.autoTributeReceivedGp.toLocaleString()} gp/mo
+                            </strong>{' '}
+                            ({Math.round(activeRealmNode.tributeEfficiencyRate * 100)}% eff)
+                          </div>
+                          <div className="mini-entity-list" style={{ marginTop: 4 }}>
+                            {activeRealmNode.directVassalDomainIds.map((vId) => {
+                              const vDom = domains.find((d) => d.id === vId);
+                              const vNode = realmNetwork?.byDomainId.get(vId);
+                              if (!vDom || !vNode) return null;
+                              return (
+                                <button
+                                  key={vId}
+                                  type="button"
+                                  className="mini-entity-pill"
+                                  onClick={() => onSelectDomain(vId)}
+                                >
+                                  <span>
+                                    <strong>{vDom.name}</strong> ({vNode.effectiveTitleLabel})
+                                  </span>
+                                  <span className="muted-inline">
+                                    Loy{' '}
+                                    {vNode.vassalLoyalty
+                                      ? `${vNode.vassalLoyalty.effectiveLoyalty >= 0 ? '+' : ''}${vNode.vassalLoyalty.effectiveLoyalty}`
+                                      : '0'}{' '}
+                                    · {vNode.tributePaidToLiegeGp.toLocaleString()} gp
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Base Domain Morale Preview (RR pp. 347–348 + Stage 8 Freedom) */}
+                      <div className="lv-summary-box">
+                        <div className="revenue-summary-row">
+                          <strong>Base Domain Morale Preview</strong>
+                          <span
+                            id="domain-base-morale-preview"
+                            className={`domain-pill ${
+                              baseMoralePreview.totalBaseMorale >= 1
+                                ? 'domain-pill--enabled'
+                                : baseMoralePreview.totalBaseMorale === 0
+                                  ? 'domain-pill--mixed'
+                                  : 'domain-pill--disabled'
+                            }`}
+                          >
+                            {baseMoralePreview.totalBaseMorale >= 0 ? '+' : ''}
+                            {baseMoralePreview.totalBaseMorale}
+                          </span>
+                        </div>
+                        <div className="field-hint">{baseMoralePreview.formulaSummary}</div>
+                      </div>
+
+                      {activeRealmNode && activeRealmNode.warnings.length > 0 && (
+                        <div className="inline-error">
+                          {activeRealmNode.warnings.map((w, idx) => (
+                            <div key={idx}>{w}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
 
               <div className="field-stack">
                 <span className="field-label">Tags</span>

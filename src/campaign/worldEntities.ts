@@ -16,6 +16,7 @@ import type {
   VisualSettlementHint,
 } from '../geometry/settlementDetector';
 import type { DomainRecord, DomainTerritoryPiece } from '../politics/domains';
+import type { PoliticsRulesConfig, RulerCharacterRecord } from '../politics/politicsTypes';
 import {
   DEFAULT_DEMOGRAPHIC_RULES,
   createDefaultRaceComposition,
@@ -867,12 +868,14 @@ export interface CampaignWorldState {
   customFeatureTemplates: CustomFeatureTemplate[];
   domains: DomainRecord[];
   domainTerritories: DomainTerritoryPiece[];
+  rulers: RulerCharacterRecord[];
+  politicsRules: PoliticsRulesConfig;
   demographicRules: DemographicRulesConfig;
   mines: MineRecord[];
   miningRules: MiningRulesConfig;
 }
 
-export function createStableId(prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min'): string {
+export function createStableId(prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr'): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
