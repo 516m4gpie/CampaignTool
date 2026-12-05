@@ -199,38 +199,53 @@ export interface RulerCharacterRecord {
 // ---------------------------------------------------------------------------
 
 /**
- * ACKS II RR p. 347 vassal relationship to liege:
+ * ACKS II RR p. 347 vassal relationship to liege (with C1028 configurable penalties):
  * - 'henchman': Base loyalty 0 (counts against liege's max henchmen = 4 + Cha + Leadership)
- * - 'non_henchman': Base loyalty -2 (RR p. 347; no free extra duty)
- * - 'distant_non_henchman': Base loyalty -4 (outside range of trade of liege's largest urban settlement)
+ * - 'non_henchman': Base loyalty configured by `PoliticsRulesConfig.nonHenchmanBaseLoyalty` (C1028 default -1; ACKS II RAW -2; 0 for no penalty)
+ * - 'distant_non_henchman': `nonHenchmanBaseLoyalty + distantVassalLoyaltyPenalty` (outside range of trade of liege's largest urban settlement, RR p. 347; default -1 + -2 = -3)
  */
 export type VassalageRelationship = 'henchman' | 'non_henchman' | 'distant_non_henchman';
 
 export const VASSALAGE_RELATIONSHIPS: readonly {
   id: VassalageRelationship;
+  shortLabel: string;
   label: string;
   baseLoyalty: number;
   description: string;
 }[] = [
   {
     id: 'henchman',
+    shortLabel: 'Henchman Vassal',
     label: 'Henchman Vassal (Base Loyalty 0)',
     baseLoyalty: 0,
     description: 'Sworn henchman; counts against liege max henchmen (4 + CHA + Leadership); 1 free duty/mo.',
   },
   {
     id: 'non_henchman',
-    label: 'Non-Henchman Vassal (Base Loyalty −2)',
-    baseLoyalty: -2,
-    description: 'Independent noble/appointee within liege trade range; no free duty without a favor (RR p. 347).',
+    shortLabel: 'Non-Henchman Vassal',
+    label: 'Non-Henchman Vassal (Base Loyalty −1)',
+    baseLoyalty: -1,
+    description: 'Independent noble/appointee within liege trade range; configurable base loyalty (C1028 default −1; ACKS II RAW −2; RR p. 347).',
   },
   {
     id: 'distant_non_henchman',
-    label: 'Distant Non-Henchman (Base Loyalty −4)',
-    baseLoyalty: -4,
-    description: 'Non-henchman vassal outside the range of trade of liege’s largest urban settlement (RR p. 347).',
+    shortLabel: 'Distant Non-Henchman',
+    label: 'Distant Non-Henchman (Base Loyalty −3)',
+    baseLoyalty: -3,
+    description: 'Non-henchman vassal outside the range of trade of liege’s largest urban settlement (RR p. 347; base + distance penalty).',
   },
 ] as const;
+
+export function getVassalageRelationshipBaseLoyalty(
+  rel: VassalageRelationship,
+  politicsRules?: Pick<PoliticsRulesConfig, 'nonHenchmanBaseLoyalty' | 'distantVassalLoyaltyPenalty'>,
+): number {
+  if (rel === 'henchman') return 0;
+  const nonHenchman = politicsRules?.nonHenchmanBaseLoyalty ?? -1;
+  if (rel === 'non_henchman') return nonHenchman;
+  const distPenalty = politicsRules?.distantVassalLoyaltyPenalty ?? -2;
+  return nonHenchman + distPenalty;
+}
 
 export function isVassalageRelationship(value: unknown): value is VassalageRelationship {
   return (
@@ -422,6 +437,16 @@ export const NOBLE_TITLE_TIER_BY_ID: Record<NobleTitleTier, NobleTitleTierMeta> 
 
 export interface PoliticsRulesConfig {
   /**
+   * C1028 Homebrew (GM Ruling 2026-12-05): Configurable base loyalty for non-henchman vassals.
+   * Defaults to -1 (reduced from ACKS II RR p. 347 RAW -2; configurable -4..0, e.g. 0 / -1 / -2).
+   */
+  nonHenchmanBaseLoyalty: number;
+  /**
+   * ACKS II RR p. 347: Extra loyalty penalty for non-henchman vassals outside the range of trade
+   * of their liege's largest urban settlement (default -2; configurable -4..0).
+   */
+  distantVassalLoyaltyPenalty: number;
+  /**
    * GM Ruling (2026-11-29): Optional negative loyalty modifier when an Elven domain or
    * Elven-ruled vassal serves a Human overlord. OFF by default (explicit opt-in only).
    */
@@ -443,6 +468,8 @@ export interface PoliticsRulesConfig {
 
 export function createDefaultPoliticsRules(): PoliticsRulesConfig {
   return {
+    nonHenchmanBaseLoyalty: -1,
+    distantVassalLoyaltyPenalty: -2,
     enableElvenUnderHumanLoyaltyPenalty: false,
     elvenUnderHumanLoyaltyPenalty: -2,
     enableClanholdOverOrdinaryMoralePenalty: true,

@@ -178,9 +178,11 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     );
 
     const defaultRules = createDefaultPoliticsRules();
+    expect(defaultRules.nonHenchmanBaseLoyalty).toBe(-1);
+    expect(defaultRules.distantVassalLoyaltyPenalty).toBe(-2);
     expect(defaultRules.enableElvenUnderHumanLoyaltyPenalty).toBe(false);
 
-    // Default OFF: Base -2 + CHA +1 + Blood +1 + Office +1 = +1 (NO racial penalty!)
+    // Default C1028 (-1 non-henchman, Elven penalty OFF): Base -1 + CHA +1 + Blood +1 + Office +1 = +2
     const defaultLoyalty = evaluateVassalLoyalty({
       vassalDomain: elvenFastness,
       liegeDomain: humanKingdom,
@@ -188,11 +190,12 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       liegeRuler: humanKing,
       politicsRules: defaultRules,
     });
+    expect(defaultLoyalty.baseRelationshipMod).toBe(-1);
     expect(defaultLoyalty.elvenUnderHumanApplicable).toBe(true);
     expect(defaultLoyalty.elvenUnderHumanMod).toBe(0);
-    expect(defaultLoyalty.effectiveLoyalty).toBe(1);
+    expect(defaultLoyalty.effectiveLoyalty).toBe(2);
 
-    // Opt-in ON (-2): Base -2 + CHA +1 + Blood +1 + Office +1 - 2 = -1
+    // Opt-in ON (-2) + default -1 non-henchman: Base -1 + CHA +1 + Blood +1 + Office +1 - 2 = 0
     const optInLoyalty = evaluateVassalLoyalty({
       vassalDomain: elvenFastness,
       liegeDomain: humanKingdom,
@@ -205,7 +208,28 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       },
     });
     expect(optInLoyalty.elvenUnderHumanMod).toBe(-2);
-    expect(optInLoyalty.effectiveLoyalty).toBe(-1);
+    expect(optInLoyalty.effectiveLoyalty).toBe(0);
+
+    // Configurable non-henchman base loyalty: 0 (no penalty) and -2 (ACKS II RAW)
+    const noPenaltyLoyalty = evaluateVassalLoyalty({
+      vassalDomain: elvenFastness,
+      liegeDomain: humanKingdom,
+      vassalRuler: elfLord,
+      liegeRuler: humanKing,
+      politicsRules: { ...defaultRules, nonHenchmanBaseLoyalty: 0 },
+    });
+    expect(noPenaltyLoyalty.baseRelationshipMod).toBe(0);
+    expect(noPenaltyLoyalty.effectiveLoyalty).toBe(3);
+
+    const rawLoyalty = evaluateVassalLoyalty({
+      vassalDomain: elvenFastness,
+      liegeDomain: humanKingdom,
+      vassalRuler: elfLord,
+      liegeRuler: humanKing,
+      politicsRules: { ...defaultRules, nonHenchmanBaseLoyalty: -2 },
+    });
+    expect(rawLoyalty.baseRelationshipMod).toBe(-2);
+    expect(rawLoyalty.effectiveLoyalty).toBe(1);
   });
 
   it('evaluates Barbarian Clanhold warnings, Clanhold-over-ordinary -2 morale, Dwarven sync, and Base Morale breakdown', () => {
@@ -765,11 +789,42 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(repNode.senatorialBenefitsActive).toBe(true);
     expect(localNode.senatorialHostDomainId).toBe(republic.id);
     expect(localNode.senatorialBenefitsActive).toBe(true);
-    // RR p. 355: Non-henchman base loyalty 0 instead of -2; distant -2 instead of -4
+    // C1028 default (-1 non-henchman, -2 distance) + flat +2 active Senate bonus:
+    // local = -1 + 2 = +1; distant = (-1 + -2) + 2 = -1
+    expect(localNode.vassalLoyalty!.baseRelationshipMod).toBe(-1);
     expect(localNode.vassalLoyalty!.senateLoyaltyMod).toBe(2);
-    expect(localNode.vassalLoyalty!.effectiveLoyalty).toBe(0);
+    expect(localNode.vassalLoyalty!.effectiveLoyalty).toBe(1);
+    expect(distNode.vassalLoyalty!.baseRelationshipMod).toBe(-3);
     expect(distNode.vassalLoyalty!.senateLoyaltyMod).toBe(2);
-    expect(distNode.vassalLoyalty!.effectiveLoyalty).toBe(-2);
+    expect(distNode.vassalLoyalty!.effectiveLoyalty).toBe(-1);
+
+    // Explicit ACKS II RAW (-2 non-henchman, -2 distance) + flat +2 Senate -> 0 / -2
+    const rawNet = computeFeudalRealmNetwork({
+      domains: [republic, localVassal, distantVassal],
+      rulers: [consul],
+      directMetricsByDomainId: new Map(),
+      politicsRules: {
+        ...createDefaultPoliticsRules(),
+        nonHenchmanBaseLoyalty: -2,
+        distantVassalLoyaltyPenalty: -2,
+      },
+    });
+    expect(rawNet.byDomainId.get(localVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(0);
+    expect(rawNet.byDomainId.get(distantVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(-2);
+
+    // Explicit 0 non-henchman + -1 distance penalty + flat +2 Senate -> +2 / +1
+    const lenientNet = computeFeudalRealmNetwork({
+      domains: [republic, localVassal, distantVassal],
+      rulers: [consul],
+      directMetricsByDomainId: new Map(),
+      politicsRules: {
+        ...createDefaultPoliticsRules(),
+        nonHenchmanBaseLoyalty: 0,
+        distantVassalLoyaltyPenalty: -1,
+      },
+    });
+    expect(lenientNet.byDomainId.get(localVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(2);
+    expect(lenientNet.byDomainId.get(distantVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(1);
 
     // RR p. 355: Permanent +1 Base Domain Morale on every domain in the realm
     const vassalMoraleActive = evaluateDomainBaseMorale({
@@ -786,7 +841,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(vassalMoraleActive.senateMoraleMod).toBe(1);
     expect(vassalMoraleActive.totalBaseMorale).toBe(1);
 
-    // RR p. 358: In Dispute suspends ALL benefits (+0 morale, -2 / -4 base loyalty)
+    // RR p. 358: In Dispute suspends ALL benefits (+0 morale, +0 Senate loyalty -> reverts to -1 / -3)
     const disputedRepublic = {
       ...republic,
       senate: { ...senateCfg, inDispute: true },
@@ -799,8 +854,8 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(disputedNet.byDomainId.get(republic.id)!.senatorialBenefitsActive).toBe(false);
     expect(disputedNet.byDomainId.get(localVassal.id)!.senatorialBenefitsActive).toBe(false);
     expect(disputedNet.byDomainId.get(localVassal.id)!.vassalLoyalty!.senateLoyaltyMod).toBe(0);
-    expect(disputedNet.byDomainId.get(localVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(-2);
-    expect(disputedNet.byDomainId.get(distantVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(-4);
+    expect(disputedNet.byDomainId.get(localVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(-1);
+    expect(disputedNet.byDomainId.get(distantVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(-3);
 
     const vassalMoraleDisputed = evaluateDomainBaseMorale({
       domain: localVassal,

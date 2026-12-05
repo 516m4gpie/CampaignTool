@@ -405,6 +405,16 @@ export function sanitizePoliticsRules(raw: unknown): PoliticsRulesConfig {
   }
   const obj = raw as Record<string, unknown>;
   return {
+    nonHenchmanBaseLoyalty:
+      typeof obj.nonHenchmanBaseLoyalty === 'number' &&
+      Number.isFinite(obj.nonHenchmanBaseLoyalty)
+        ? clampInt(obj.nonHenchmanBaseLoyalty, -4, 0)
+        : def.nonHenchmanBaseLoyalty,
+    distantVassalLoyaltyPenalty:
+      typeof obj.distantVassalLoyaltyPenalty === 'number' &&
+      Number.isFinite(obj.distantVassalLoyaltyPenalty)
+        ? clampInt(obj.distantVassalLoyaltyPenalty, -4, 0)
+        : def.distantVassalLoyaltyPenalty,
     enableElvenUnderHumanLoyaltyPenalty: obj.enableElvenUnderHumanLoyaltyPenalty === true,
     elvenUnderHumanLoyaltyPenalty:
       typeof obj.elvenUnderHumanLoyaltyPenalty === 'number' &&
@@ -432,7 +442,7 @@ export function sanitizePoliticsRules(raw: unknown): PoliticsRulesConfig {
 
 export interface VassalLoyaltyBreakdown {
   baseRelationshipMod: number;
-  /** ACKS II RR p. 355: +2 for non-henchman vassals in an active Senatorial Republic (base 0 vs -2; distant -2 vs -4). */
+  /** ACKS II RR p. 355: +2 loyalty for non-henchman vassals in an active Senatorial Republic. */
   senateLoyaltyMod: number;
   liegeCharismaMod: number;
   bloodOfAncientKingsMod: number;
@@ -466,7 +476,18 @@ export function evaluateVassalLoyalty(params: {
   } = params;
 
   const rel = vassalDomain.vassalageRelationship ?? 'henchman';
-  const baseRelationshipMod = rel === 'henchman' ? 0 : rel === 'non_henchman' ? -2 : -4;
+  const nonHenchmanBase = Number.isFinite(politicsRules.nonHenchmanBaseLoyalty)
+    ? clampInt(politicsRules.nonHenchmanBaseLoyalty, -4, 0)
+    : -1;
+  const distancePenalty = Number.isFinite(politicsRules.distantVassalLoyaltyPenalty)
+    ? clampInt(politicsRules.distantVassalLoyaltyPenalty, -4, 0)
+    : -2;
+  const baseRelationshipMod =
+    rel === 'henchman'
+      ? 0
+      : rel === 'non_henchman'
+        ? nonHenchmanBase
+        : nonHenchmanBase + distancePenalty;
   const senateLoyaltyMod = inActiveSenatorialRealm && rel !== 'henchman' ? 2 : 0;
   const liegeCharismaMod = liegeRuler
     ? getCharismaModifier(liegeRuler.charisma, liegeRuler.charismaModOverride)
@@ -865,7 +886,7 @@ export function evaluateSenateSummary(
   if (senate.enabled) {
     if (senate.inDispute) {
       warnings.push(
-        'Realm is in dispute with the Senate (RR p. 358): +1 morale and 0 non-henchman base loyalty benefits are temporarily suspended.',
+        'Realm is in dispute with the Senate (RR p. 358): +1 morale and +2 non-henchman vassal loyalty benefits are temporarily suspended.',
       );
     }
     if (totalSeats < recommendedSizeBracket.minSeats || totalSeats > recommendedSizeBracket.maxSeats) {

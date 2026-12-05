@@ -31,6 +31,7 @@ import {
   DOMAIN_TYPE_CATALOG,
   NOBLE_TITLE_TIER_CATALOG,
   VASSALAGE_RELATIONSHIPS,
+  getVassalageRelationshipBaseLoyalty,
   type CharacterAlignment,
   type DomainType,
   type NobleTitleTier,
@@ -1192,11 +1193,18 @@ export function DomainsPanel({
                                   })
                                 }
                               >
-                                {VASSALAGE_RELATIONSHIPS.map((rel) => (
-                                  <option key={rel.id} value={rel.id}>
-                                    {rel.label}
-                                  </option>
-                                ))}
+                                {VASSALAGE_RELATIONSHIPS.map((rel) => {
+                                  const base = getVassalageRelationshipBaseLoyalty(
+                                    rel.id,
+                                    politicsRules,
+                                  );
+                                  const baseText = base === 0 ? '0' : `−${Math.abs(base)}`;
+                                  return (
+                                    <option key={rel.id} value={rel.id}>
+                                      {rel.shortLabel} (Base Loyalty {baseText})
+                                    </option>
+                                  );
+                                })}
                               </select>
                             </label>
 

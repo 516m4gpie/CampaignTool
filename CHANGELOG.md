@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.2 — 2026-12-05 (C1028 Configurable Non-Henchman & Distant Vassal Loyalty)
+
+- **Configurable Vassal Loyalty Rules (`src/politics/politicsTypes.ts`, `src/politics/rulers.ts`, `src/components/RulersPanel.tsx`, `src/components/DomainsPanel.tsx`, `src/components/SenateControls.tsx`, `RULES.md`):**
+  - Added `nonHenchmanBaseLoyalty` (`-4..0`, **C1028 default `-1`**, selectable `0` No Penalty / `-1` C1028 Default / `-2` ACKS II RAW) and `distantVassalLoyaltyPenalty` (`-4..0`, **default `-2`** per `RR` p. 347) to `PoliticsRulesConfig` (100% backwards-compatible with `schemaVersion: 11`).
+  - Kept the active Senatorial Republic loyalty bonus at a flat **`+2`** for non-henchman & distant non-henchman vassals (stacking with the configured base loyalty) and updated `DomainsPanel` Vassal Relationship option labels and `SenateControls` copy to match live configured values.
+- **Verification (`tests/politics.test.ts`, `tests/campaignPersistence.test.ts`):** Verified default `-1` / `-2` distance / `+2` Senate stacking, explicit `0` and `-2` RAW configurations, and JSON persistence round-trips.
+
 ## 0.15.1 — 2026-12-04 (Code Review Fixes: Multiscale Turn Allocation, Atomic Undo, Calendar Preservation, Transitional & Senate Polish)
 
 Fixes 14 verified defects across Monthly Turn rural allocation, campaign clock/undo coupling, calendar switching, Transitional domains, Senates, and simulation input bounds (no schema version bump; 100% `v11` backwards-compatible):

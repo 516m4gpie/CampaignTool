@@ -186,8 +186,8 @@ export function DomainSenateSection({
           </div>
           <div className="field-hint">
             {realmNode?.senatorialInDispute
-              ? 'Realm Senate is currently in dispute (RR p. 358): +1 base morale and 0 non-henchman base loyalty are suspended.'
-              : 'Active RR p. 355 benefits: +1 base domain morale, non-henchman vassal base loyalty 0 (vs −2), 1st approved extra duty/mo free, approved militia levy causes no morale loss.'}
+              ? 'Realm Senate is currently in dispute (RR p. 358): +1 base morale and +2 non-henchman vassal loyalty are suspended.'
+              : 'Active (automated): +1 base domain morale · +2 loyalty for non-henchman vassals. Tabletop GM reference: 1st approved extra duty/mo free · approved militia levies cause no morale loss.'}
           </div>
         </div>
       )}
@@ -351,7 +351,7 @@ export function DomainSenateSection({
                 )}
               <div className="field-hint">
                 {senateSummary.benefitsActive
-                  ? 'Active (automated): +1 base domain morale across realm · 0 base loyalty for non-henchman vassals. Tabletop GM reference (not simulated): 1st senate-approved extra duty/mo free · approved militia levies cause no morale loss.'
+                  ? 'Active (automated): +1 base domain morale across realm · +2 loyalty for non-henchman vassals. Tabletop GM reference (not simulated): 1st senate-approved extra duty/mo free · approved militia levies cause no morale loss.'
                   : 'Benefits suspended while In Dispute with Senate (RR p. 358).'}
               </div>
 

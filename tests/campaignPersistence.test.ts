@@ -1087,6 +1087,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     ];
     migrated.politicsRules = {
       ...migrated.politicsRules,
+      nonHenchmanBaseLoyalty: 0,
+      distantVassalLoyaltyPenalty: -1,
       enableElvenUnderHumanLoyaltyPenalty: true,
       elvenUnderHumanLoyaltyPenalty: -2,
       titleCultureSet: 'auran',
@@ -1113,6 +1115,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(v8RoundTrip.rulers).toHaveLength(1);
     expect(v8RoundTrip.rulers[0].proficiencies.bloodOfAncientKings).toBe(true);
     expect(v8RoundTrip.rulers[0].proficiencies.militaryStrategyRanks).toBe(2);
+    expect(v8RoundTrip.politicsRules.nonHenchmanBaseLoyalty).toBe(0);
+    expect(v8RoundTrip.politicsRules.distantVassalLoyaltyPenalty).toBe(-1);
     expect(v8RoundTrip.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(true);
     expect(v8RoundTrip.politicsRules.titleCultureSet).toBe('auran');
     const elfDom = v8RoundTrip.domains.find((d) => d.id === 'dom-elf')!;

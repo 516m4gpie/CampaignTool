@@ -652,6 +652,63 @@ export function RulersPanel({
           </div>
           {rulesExpanded && (
             <div className="fiscal-settings-box">
+              <div className="two-col-inputs">
+                <div className="field-block">
+                  <label htmlFor="politics-non-henchman-loyalty">
+                    Non-Henchman Vassal Base Loyalty
+                  </label>
+                  <select
+                    id="politics-non-henchman-loyalty"
+                    className="select-input"
+                    value={politicsRules.nonHenchmanBaseLoyalty}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      onChangePoliticsRules({
+                        ...politicsRules,
+                        nonHenchmanBaseLoyalty: Number.isFinite(n)
+                          ? Math.max(-4, Math.min(0, n))
+                          : -1,
+                      });
+                    }}
+                  >
+                    <option value={0}>0 (No penalty)</option>
+                    <option value={-1}>−1 (C1028 default)</option>
+                    <option value={-2}>−2 (ACKS II RAW · RR p. 347)</option>
+                    <option value={-3}>−3</option>
+                    <option value={-4}>−4</option>
+                  </select>
+                </div>
+
+                <div className="field-block">
+                  <label
+                    htmlFor="politics-distant-vassal-penalty"
+                    title="Extra loyalty penalty when a non-henchman vassal is outside trade range of the liege's largest urban settlement (RR p. 347)"
+                  >
+                    Distant Vassal Penalty (extra)
+                  </label>
+                  <select
+                    id="politics-distant-vassal-penalty"
+                    className="select-input"
+                    value={politicsRules.distantVassalLoyaltyPenalty}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      onChangePoliticsRules({
+                        ...politicsRules,
+                        distantVassalLoyaltyPenalty: Number.isFinite(n)
+                          ? Math.max(-4, Math.min(0, n))
+                          : -2,
+                      });
+                    }}
+                  >
+                    <option value={0}>0 (No distance penalty)</option>
+                    <option value={-1}>−1</option>
+                    <option value={-2}>−2 (ACKS II RAW default)</option>
+                    <option value={-3}>−3</option>
+                    <option value={-4}>−4</option>
+                  </select>
+                </div>
+              </div>
+
               <label className="toggle-row" htmlFor="politics-elven-human-penalty-toggle">
                 <span>
                   Optional: Elven vassal loyalty penalty under Human overlord (off by default)
