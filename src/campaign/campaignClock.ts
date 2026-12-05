@@ -117,6 +117,43 @@ export function sanitizeCampaignDate(
   return { day, month, year };
 }
 
+/**
+ * Sanitizes a historical date belonging to a recorded chronicle event or world snapshot.
+ * If `recordCalendarMode` is known, validates against that original calendar; otherwise
+ * accepts days valid in either supported calendar so switching the live calendar mode
+ * never silently rewrites or clamps historical dates on save/reload.
+ */
+export function sanitizeHistoricalCampaignDate(
+  raw: unknown,
+  recordCalendarMode?: CampaignCalendarMode | null,
+  fallback: CampaignDate = DEFAULT_CAMPAIGN_DATE,
+): CampaignDate {
+  if (recordCalendarMode === 'standard' || recordCalendarMode === 'fantasy_30') {
+    return sanitizeCampaignDate(raw, recordCalendarMode, fallback);
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ...fallback };
+  }
+  const obj = raw as Record<string, unknown>;
+  const year =
+    typeof obj.year === 'number' && Number.isFinite(obj.year)
+      ? Math.max(-9999, Math.min(99999, Math.trunc(obj.year)))
+      : fallback.year;
+  const month =
+    typeof obj.month === 'number' && Number.isFinite(obj.month)
+      ? Math.max(1, Math.min(12, Math.trunc(obj.month)))
+      : fallback.month;
+  const maxDay = Math.max(
+    getDaysInMonth(year, month, 'standard'),
+    getDaysInMonth(year, month, 'fantasy_30'),
+  );
+  const day =
+    typeof obj.day === 'number' && Number.isFinite(obj.day)
+      ? Math.max(1, Math.min(maxDay, Math.trunc(obj.day)))
+      : Math.min(maxDay, fallback.day);
+  return { day, month, year };
+}
+
 /** Formats a campaign date strictly as `dd-mm-yyyy` (e.g. `05-03-1028`). */
 export function formatCampaignDate(date: CampaignDate): string {
   const dd = String(Math.max(1, Math.trunc(date.day))).padStart(2, '0');
@@ -308,6 +345,8 @@ export interface CampaignEventRecord {
   id: string;
   /** In-game date when the event occurred (`dd-mm-yyyy`). */
   date: CampaignDate;
+  /** Original calendar under which this event's date was recorded (preserved across calendar switches). */
+  calendarMode?: CampaignCalendarMode;
   category: CampaignEventCategory;
   /** 'auto' when recorded from a Campaign Mode world edit; 'manual' for GM chronicle notes. */
   source: 'auto' | 'manual';
@@ -350,6 +389,8 @@ export interface CampaignWorldSnapshot {
   /** Stable identifier ('snp-...'). */
   id: string;
   date: CampaignDate;
+  /** Original calendar under which this snapshot's date was recorded (preserved across calendar switches). */
+  calendarMode?: CampaignCalendarMode;
   label: string;
   totalRuralFamilies: number;
   totalUrbanFamilies: number;
@@ -408,6 +449,7 @@ function round2(n: number): number {
 export function captureWorldSnapshot(params: {
   id: string;
   date: CampaignDate;
+  calendarMode?: CampaignCalendarMode;
   label: string;
   domains: readonly DomainRecord[];
   rulers: readonly RulerCharacterRecord[];
@@ -426,6 +468,7 @@ export function captureWorldSnapshot(params: {
   const {
     id,
     date,
+    calendarMode,
     label,
     domains,
     rulers,
@@ -472,6 +515,7 @@ export function captureWorldSnapshot(params: {
   return {
     id,
     date: { ...date },
+    ...(calendarMode ? { calendarMode } : {}),
     label,
     totalRuralFamilies: round2(regionalTotals.ruralFamilies),
     totalUrbanFamilies: round2(regionalTotals.urbanFamilies),
@@ -724,6 +768,7 @@ function sanitizeDomainSnapshotEntry(raw: unknown): DomainSnapshotEntry | null {
   if (!domainId) return null;
   const domainType: DomainType =
     obj.domainType === 'barbarian' ||
+    obj.domainType === 'transitional' ||
     obj.domainType === 'dwarven' ||
     obj.domainType === 'elven'
       ? obj.domainType
@@ -767,7 +812,7 @@ function sanitizeSettlementSnapshotEntry(raw: unknown): SettlementSnapshotEntry 
 
 export function sanitizeCampaignWorldSnapshot(
   raw: unknown,
-  calendarMode: CampaignCalendarMode,
+  _calendarMode?: CampaignCalendarMode,
   fallbackId = 'snp-imported',
 ): CampaignWorldSnapshot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
@@ -788,10 +833,14 @@ export function sanitizeCampaignWorldSnapshot(
         .map(sanitizeSettlementSnapshotEntry)
         .filter((s): s is SettlementSnapshotEntry => s !== null)
     : [];
+  const recordCalendarMode = isCampaignCalendarMode(obj.calendarMode)
+    ? obj.calendarMode
+    : undefined;
 
   return {
     id,
-    date: sanitizeCampaignDate(obj.date, calendarMode),
+    date: sanitizeHistoricalCampaignDate(obj.date, recordCalendarMode),
+    ...(recordCalendarMode ? { calendarMode: recordCalendarMode } : {}),
     label:
       typeof obj.label === 'string' && obj.label.trim().length > 0
         ? obj.label.trim()
@@ -813,7 +862,7 @@ export function sanitizeCampaignWorldSnapshot(
 
 export function sanitizeCampaignEvents(
   raw: unknown,
-  calendarMode: CampaignCalendarMode,
+  _calendarMode?: CampaignCalendarMode,
 ): CampaignEventRecord[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -842,10 +891,14 @@ export function sanitizeCampaignEvents(
     const mineId = optStr(obj.mineId);
     const hexKeyStr = optStr(obj.hexKey);
     const coalesceKey = optStr(obj.coalesceKey);
+    const recordCalendarMode = isCampaignCalendarMode(obj.calendarMode)
+      ? obj.calendarMode
+      : undefined;
 
     out.push({
       id,
-      date: sanitizeCampaignDate(obj.date, calendarMode),
+      date: sanitizeHistoricalCampaignDate(obj.date, recordCalendarMode),
+      ...(recordCalendarMode ? { calendarMode: recordCalendarMode } : {}),
       category: isCampaignEventCategory(obj.category) ? obj.category : 'custom',
       source: obj.source === 'auto' ? 'auto' : 'manual',
       title,

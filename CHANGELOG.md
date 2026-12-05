@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.15.1 — 2026-12-04 (Code Review Fixes: Multiscale Turn Allocation, Atomic Undo, Calendar Preservation, Transitional & Senate Polish)
+
+Fixes 14 verified defects across Monthly Turn rural allocation, campaign clock/undo coupling, calendar switching, Transitional domains, Senates, and simulation input bounds (no schema version bump; 100% `v11` backwards-compatible):
+
+- **Multiscale & Split-Hex Monthly Turn Allocation (`src/simulation/moraleSimulation.ts`, `src/App.tsx`):**
+  - Materialized per-half overrides via `splitWholeDemographicsToHalves` when a domain owns half of a split hex without `halfOverrides`, eliminating cross-domain growth/loss leakage across split hexes.
+  - Materialized inherited baselines (`sampleInheritedDemographicsForHex`, `explicitOverride: true`) on `3-mi` / `1-mi` owned hexes without direct demographics, froze overlapping foreign fine enclaves before coarse growth (scaling coarse storage deltas by uncarved area), enabled positive growth on empty owned hexes, and returned `unallocatedDelta` alongside an unlanded-domain warning in `MonthlyTurnPanel`.
+- **Atomic Undo/Redo, Post-Turn Checkpoint Recomputation & Generative Mode Guard (`src/campaign/worldEntities.ts`, `src/App.tsx`, `src/components/MonthlyTurnPanel.tsx`):**
+  - Moved `campaignClock` into `CampaignWorldState` so `Undo`/`Redo` atomically reverts or re-applies monthly turns (hexes, morale, date, chronicle entry, automatic checkpoint) and Campaign Mode edits together with their auto-logged chronicle events.
+  - Recomputed automatic monthly turn checkpoints from the committed post-turn world (fixing stale pre-turn fiscal revenues and eliminating the duplicate preview pass) and preserved `'transitional'` domain types in `sanitizeDomainSnapshotEntry`.
+  - Gated Monthly Turn commits on Campaign Mode (with a 1-click **Switch to Campaign Mode** prompt in Generative Mode).
+- **Historical Calendar Date Preservation & Chronicle Coalescing (`src/campaign/campaignClock.ts`, `src/App.tsx`):**
+  - Added optional per-record `calendarMode` and `sanitizeHistoricalCampaignDate` so switching between Standard and 30-day calendars never silently clamps prior chronicle/snapshot dates on save or reload.
+  - Scoped auto-event coalescing keys to the sorted changed field set (preventing same-day distinct edits like Allegiance then Ruler from overwriting one another) and added auto-logging for territory unassignment.
+- **Simulation, Transitional & Senate Consistency (`src/campaign/worldEntities.ts`, `src/simulation/economy.ts`, `src/simulation/moraleSimulation.ts`, `src/politics/rulers.ts`, `src/components/DomainsPanel.tsx`, `src/components/MonthlyTurnPanel.tsx`, `src/components/SenateControls.tsx`, `RULES.md`):**
+  - Distinguished `carryingCapacity: number | null` so an explicit `0` carrying capacity caps positive population growth.
+  - Moved the Transitional `≤ 1 gp/family` urban trade cap into shared `computeSettlementUrbanRevenue` / `getSettlementFiscalRatesForDomain` so Settlements drawer, Inspector cards, and Domain Ledger show identical net revenue.
+  - Added 20-year Transitional-to-Regular conversion button & Campaign Mode irrevocable-decree governance (with explicit GM override toggle) in `DomainsPanel`, cleared stale `transitionalStartedYear` on type exit, and corrected Transitional Ag Investment label (`+1d10/2k`) in `MonthlyTurnPanel`.
+  - Wired GM `moraleOverride` into `proposeDomainMonthlyTurn` with a dedicated growth RNG stream so overriding morale immediately recalculates dependent growth; bounded large dice counts (`> 500` dice) to an `O(1)` deterministic normal approximation and capped Ag Investment input at `10,000,000 gp`.
+  - Exposed explicit Senate plurality ties (`tiedLeadingFactionIds`), withheld leadership when votes exceed `totalSeats` (`seatAllocationInvalid`), added unaffiliated leading senator votes to the seat bar chart, and clarified automated vs. tabletop-reference Senate benefits in `SenateControls.tsx` and `RULES.md`.
+- **Verification (`tests/codeReviewFixes.test.ts`):** Added 8 targeted regression tests covering all pure-engine fixes (`20/20` test files, `150/150` tests passing, clean `tsc --noEmit && vite build`).
+
 ## 0.15.0 — 2026-12-04 (Stage 7b: Transitional / Semi-Barbarian Domains & Senatorial Republics, `schemaVersion: 11`)
 
 Implements ACKS II `RR` p. 354 Transitional / Semi-Barbarian domains and the `RR` pp. 355–358 Senatorial Republic governance layer across politics, economy, monthly simulation, UI, and persistence (`v1–v10 → v11`).

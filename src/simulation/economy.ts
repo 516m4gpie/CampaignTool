@@ -671,21 +671,29 @@ export function computeChurchSerfEquivalent(churchSerfdom: SerfdomCounts): {
  * fiscal ledger always evaluate urban income with identical rates.
  */
 export function getSettlementFiscalRatesForDomain(
-  domain?: Pick<DomainRecord, 'fiscal'> | null,
+  domain?: Partial<Pick<DomainRecord, 'fiscal' | 'domainType' | 'isDwarvenDomain'>> | null,
 ): {
   taxRateGp: number;
   liturgiesRateGp: number;
   garrisonRateGp: number;
   titheRateGp: number;
   upkeepRateGp: number;
+  maxTradeRatePerFamilyGp?: number;
 } {
   const fiscal = sanitizeDomainFiscalSettings(domain?.fiscal);
+  const isTransitional =
+    domain != null &&
+    getEffectiveDomainType({
+      domainType: domain.domainType,
+      isDwarvenDomain: domain.isDwarvenDomain,
+    }) === 'transitional';
   return {
     taxRateGp: fiscal.defaultUrbanTaxRateGp,
     liturgiesRateGp: fiscal.liturgyRateGp,
     garrisonRateGp: fiscal.garrisonRateGp,
     titheRateGp: fiscal.titheRateGp,
     upkeepRateGp: fiscal.upkeepRateGp,
+    ...(isTransitional ? { maxTradeRatePerFamilyGp: 1 } : {}),
   };
 }
 
@@ -1131,25 +1139,26 @@ export function computeDomainEconomies(params: {
     const selfPaidLiturgies = Boolean(settlement.selfPaidLiturgies);
     const isFreeCity = Boolean(settlement.isFreeCity);
 
-    // Share one authoritative urban settlement calculation with SettlementEditorCard:
+    const ownerDomain = domainById.get(domainId);
+    // Share one authoritative urban settlement calculation with SettlementEditorCard & SettlementsPanel:
     // - Non-fortified < 75 hamlet: dissolves into rural peasantry (0 gp urban rev & expenses, RR p. 352)
     // - Fortified < 75 stronghold hamlet: 0 gp trade rev, retains service/tax/monopoly/expenses (GM spreadsheet)
+    // - Transitional domain (RR p. 354): urban trade revenue capped at <= 1 gp/family
     const urbanBreakdown = computeSettlementUrbanRevenue(
       settlement,
-      getSettlementFiscalRatesForDomain({ fiscal }),
+      getSettlementFiscalRatesForDomain({
+        fiscal,
+        domainType: ownerDomain?.domainType,
+        isDwarvenDomain: ownerDomain?.isDwarvenDomain,
+      }),
       demographicRules,
     );
 
-    const ownerDomain = domainById.get(domainId);
-    const isTransitionalDomain =
-      ownerDomain !== undefined && getEffectiveDomainType(ownerDomain) === 'transitional';
     const qualifiesUrbanFiscal = n >= 75 || Boolean(settlement.isFortified);
     const effectiveUrbanTaxRateGp = urbanBreakdown.taxRatePerFamilyGp;
     const isCustomUrbanTaxRate = urbanBreakdown.isCustomTaxRate;
-    const uncappedTradeRateGp = urbanBreakdown.tradeRatePerFamilyGp;
-    const transitionalTradeCapped =
-      isTransitionalDomain && qualifiesUrbanFiscal && uncappedTradeRateGp > 1 + EPS;
-    const effectiveTradeRateGp = transitionalTradeCapped ? 1 : uncappedTradeRateGp;
+    const transitionalTradeCapped = qualifiesUrbanFiscal && urbanBreakdown.tradeRateCapped;
+    const effectiveTradeRateGp = urbanBreakdown.tradeRatePerFamilyGp;
     const baseTradeRateGp = urbanBreakdown.baseTradeRatePerFamilyGp;
     const racialTradeBonusGp = urbanBreakdown.racialTradeBonusPerFamilyGp;
     const monopolyRatePerFamilyGp = qualifiesUrbanFiscal
@@ -1160,16 +1169,14 @@ export function computeDomainEconomies(params: {
     const taxRevenueGp = qualifiesUrbanFiscal ? effectiveUrbanTaxRateGp * n : 0;
     const tradeRevenueGp = qualifiesUrbanFiscal ? effectiveTradeRateGp * n : 0;
     const monopolyRevenueGp = urbanBreakdown.monopolyMonthlyGp;
-    const grossRevenueGp = normalizeZero(
-      serviceRevenueGp + taxRevenueGp + tradeRevenueGp + monopolyRevenueGp,
-    );
+    const grossRevenueGp = normalizeZero(urbanBreakdown.grossMonthlyGp);
 
     const garrisonExpenseGp = qualifiesUrbanFiscal ? fiscal.garrisonRateGp * n : 0;
     const liturgyExpenseGp = qualifiesUrbanFiscal ? urbanBreakdown.liturgiesRatePerFamilyGp * n : 0;
     const titheExpenseGp = qualifiesUrbanFiscal ? fiscal.titheRateGp * n : 0;
     const upkeepExpenseGp = qualifiesUrbanFiscal ? fiscal.upkeepRateGp * n : 0;
     const totalExpensesGp = urbanBreakdown.expensesMonthlyGp;
-    const netContributionGp = normalizeZero(grossRevenueGp - totalExpensesGp);
+    const netContributionGp = normalizeZero(urbanBreakdown.netMonthlyGp);
 
     const settlementStrongholdGp =
       typeof settlement.strongholdValueGp === 'number' &&

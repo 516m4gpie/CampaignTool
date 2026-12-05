@@ -188,9 +188,9 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
 - **Senatorial Republics / Senates (`RR` pp. 355–358, `schemaVersion: 11`):**
   - Any sovereign or autonomous realm domain may host a configurable `DomainSenateConfig` (`enabled`, `name`, `totalSeats`, `inDispute`, `establishedYear`, `requirementsOfOffice`, `factions`, `leadingSenators` with influence votes, optional linked ruler/domain, officeholder flag per `RR` p. 346, and `RR` p. 357 policy objectives).
   - **Active Benefits (`RR` p. 355 — propagated across the host domain and all subordinate vassals when `enabled && !inDispute`):**
-    - Permanent **`+1` Base Domain Morale** on every domain in the realm.
-    - **Non-henchman vassals** within the realm receive **`+2` base loyalty** (`0` instead of `-2`; distant non-henchmen `-2` instead of `-4`).
-    - First senate-approved extra duty demanded each month does not trigger a Henchman Loyalty check (2 free duties for henchmen, 1 for non-henchmen); senate-approved militia levies do not reduce realm morale.
+    - **Automated:** Permanent **`+1` Base Domain Morale** on every domain in the realm.
+    - **Automated:** **Non-henchman vassals** within the realm receive **`+2` base loyalty** (`0` instead of `-2`; distant non-henchmen `-2` instead of `-4`).
+    - **Tabletop GM reference (not simulated by tool):** First senate-approved extra duty demanded each month does not trigger a Henchman Loyalty check (2 free duties for henchmen, 1 for non-henchmen); senate-approved militia levies do not reduce realm morale.
   - **Disputes with the Senate (`RR` pp. 356, 358):** Toggling `inDispute: true` temporarily suspends **all** senatorial republic benefits across the realm (`+0` morale bonus, non-henchman base loyalty reverts to `-2` / `-4`) until approval is regained.
   - **Size, Characteristics & Factions (`RR` p. 356):** Validates seats against the 5-tier **Size of the Senate** table (`<4,600`: `4–15`, `4,600–52k`: `4–50`, `53k–363k`: `16–225`, `364k–1.499M`: `51–1,500`, `1.5M+`: `225–6,000`), derives minimum senator level (`max(1, rulerLevel - 1/3/5/7/9)`) and leading-senator dice from **Senate Characteristics**, tracks independent minor seats (`totalSeats - sum(leadingVotes)`), and identifies the **Ruling Faction** (`> 50%` of total seats) or **Leading Faction** (plurality).
 - **Ruler Characters & Modifiers (`RR` pp. 18, 106–117, 166, 347–348, 423):**

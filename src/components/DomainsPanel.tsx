@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { WorkspaceMode } from '../campaign/campaignClock';
 import {
   parseTagInput,
   type HexResolutionMiles,
@@ -73,6 +74,7 @@ interface DomainsPanelProps {
   realmNetwork?: FeudalRealmNetwork;
   politicsRules?: PoliticsRulesConfig;
   currentCampaignYear?: number;
+  workspaceMode?: WorkspaceMode;
   domainSummaries: ReadonlyMap<string, DomainSummary>;
   domainDemographics: ReadonlyMap<string, DomainDemographicSummary>;
   domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
@@ -122,6 +124,7 @@ export function DomainsPanel({
   realmNetwork,
   politicsRules = DEFAULT_POLITICS_RULES,
   currentCampaignYear,
+  workspaceMode = 'generative',
   domainSummaries,
   domainDemographics,
   domainEconomies,
@@ -163,6 +166,7 @@ export function DomainsPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [tagDraft, setTagDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [allowTypeOverride, setAllowTypeOverride] = useState(false);
 
   useEffect(() => {
     setNewColor(pickNextDomainColor(domains));
@@ -171,6 +175,7 @@ export function DomainsPanel({
   useEffect(() => {
     setConfirmDeleteId(null);
     setTagDraft('');
+    setAllowTypeOverride(false);
   }, [activeDomainId]);
 
   const activeDomain = useMemo(
@@ -946,6 +951,18 @@ export function DomainsPanel({
                   politicsRules,
                 });
 
+                const isCampaignMode = workspaceMode === 'campaign';
+                const transitionalYearsElapsed =
+                  effDomainType === 'transitional' &&
+                  typeof activeDomain.transitionalStartedYear === 'number' &&
+                  typeof currentCampaignYear === 'number'
+                    ? currentCampaignYear - activeDomain.transitionalStartedYear
+                    : null;
+                const canConvertTransitionalToRegular =
+                  transitionalYearsElapsed !== null && transitionalYearsElapsed >= 20;
+                const enforceTransitionalRules =
+                  isCampaignMode && effDomainType === 'transitional' && !allowTypeOverride;
+
                 return (
                   <>
                     <label className="field-stack">
@@ -956,23 +973,39 @@ export function DomainsPanel({
                         value={effDomainType}
                         onChange={(e) => {
                           const nextType = e.target.value as DomainType;
+                          if (enforceTransitionalRules) {
+                            if (nextType === 'barbarian') return;
+                            if (nextType === 'regular' && !canConvertTransitionalToRegular) return;
+                          }
                           onUpdateDomain(activeDomain.id, {
                             domainType: nextType,
                             isDwarvenDomain: nextType === 'dwarven' ? true : undefined,
                             ...(nextType === 'barbarian' ? { classification: 'outlands' } : {}),
-                            ...(nextType === 'transitional' &&
-                            activeDomain.transitionalStartedYear == null &&
-                            typeof currentCampaignYear === 'number'
-                              ? { transitionalStartedYear: currentCampaignYear }
-                              : {}),
+                            ...(nextType === 'transitional'
+                              ? activeDomain.transitionalStartedYear == null &&
+                                typeof currentCampaignYear === 'number'
+                                ? { transitionalStartedYear: currentCampaignYear }
+                                : {}
+                              : { transitionalStartedYear: null }),
                           });
                         }}
                       >
-                        {DOMAIN_TYPE_CATALOG.map((dt) => (
-                          <option key={dt.id} value={dt.id}>
-                            {dt.label} ({dt.sourceRef})
-                          </option>
-                        ))}
+                        {DOMAIN_TYPE_CATALOG.map((dt) => {
+                          const optionDisabled =
+                            enforceTransitionalRules &&
+                            (dt.id === 'barbarian' ||
+                              (dt.id === 'regular' && !canConvertTransitionalToRegular));
+                          return (
+                            <option key={dt.id} value={dt.id} disabled={optionDisabled}>
+                              {dt.label} ({dt.sourceRef})
+                              {optionDisabled
+                                ? dt.id === 'barbarian'
+                                  ? ' — irrevocable decree'
+                                  : ' — requires 20 yrs'
+                                : ''}
+                            </option>
+                          );
+                        })}
                       </select>
                       <span className="field-hint">{dtMeta.summary}</span>
                     </label>
@@ -981,22 +1014,17 @@ export function DomainsPanel({
                       <div className="lv-summary-box" id="domain-transitional-box">
                         <div className="revenue-summary-row">
                           <strong>Transitional Period Tracker (RR p. 354)</strong>
-                          {typeof activeDomain.transitionalStartedYear === 'number' &&
-                            typeof currentCampaignYear === 'number' && (
-                              <span
-                                className={`domain-pill ${
-                                  currentCampaignYear - activeDomain.transitionalStartedYear >= 20
-                                    ? 'domain-pill--enabled'
-                                    : 'domain-pill--mixed'
-                                }`}
-                              >
-                                {Math.max(
-                                  0,
-                                  currentCampaignYear - activeDomain.transitionalStartedYear,
-                                )}{' '}
-                                / 20 yrs
-                              </span>
-                            )}
+                          {transitionalYearsElapsed !== null && (
+                            <span
+                              className={`domain-pill ${
+                                canConvertTransitionalToRegular
+                                  ? 'domain-pill--enabled'
+                                  : 'domain-pill--mixed'
+                              }`}
+                            >
+                              {Math.max(0, transitionalYearsElapsed)} / 20 yrs
+                            </span>
+                          )}
                         </div>
                         <label className="field-stack" style={{ marginTop: 4 }}>
                           <span className="field-label">
@@ -1025,6 +1053,44 @@ export function DomainsPanel({
                             }}
                           />
                         </label>
+                        <div className="revenue-summary-row" style={{ marginTop: 6 }}>
+                          <button
+                            id="convert-transitional-to-regular-btn"
+                            type="button"
+                            className="btn btn-xs btn-primary"
+                            disabled={!canConvertTransitionalToRegular}
+                            onClick={() =>
+                              onUpdateDomain(activeDomain.id, {
+                                domainType: 'regular',
+                                transitionalStartedYear: null,
+                              })
+                            }
+                          >
+                            Convert to Regular Domain
+                          </button>
+                          <span className="field-hint" style={{ margin: 0 }}>
+                            {canConvertTransitionalToRegular
+                              ? '20-year period complete — eligible to convert.'
+                              : transitionalYearsElapsed !== null
+                                ? `${Math.max(1, 20 - transitionalYearsElapsed)} yr(s) remaining.`
+                                : 'Set Decree Year to track 20-year eligibility.'}
+                          </span>
+                        </div>
+                        {isCampaignMode && (
+                          <label
+                            className="toggle-row"
+                            htmlFor="edit-domain-type-gm-override"
+                            style={{ marginTop: 6 }}
+                          >
+                            <span>GM override type restrictions (worldbuilding correction)</span>
+                            <input
+                              id="edit-domain-type-gm-override"
+                              type="checkbox"
+                              checked={allowTypeOverride}
+                              onChange={(e) => setAllowTypeOverride(e.target.checked)}
+                            />
+                          </label>
+                        )}
                       </div>
                     )}
 

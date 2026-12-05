@@ -24,6 +24,7 @@ import {
   type RaceComposition,
 } from '../simulation/demographicTypes';
 import type { MineRecord, MiningRulesConfig } from '../simulation/miningTypes';
+import type { CampaignClockState } from './campaignClock';
 
 // ---------------------------------------------------------------------------
 // ACKS II Market Classes & Settlement Types (RR p. 352; JJ p. 200, 213)
@@ -471,6 +472,8 @@ export interface SettlementUrbanRevenueBreakdown {
   /** Optional JJ p. 404 cultural-diversity morale penalty (-1 when toggle enabled and multiracial). */
   culturalDiversityMoralePenalty: number;
   tradeRatePerFamilyGp: number;
+  uncappedTradeRatePerFamilyGp: number;
+  tradeRateCapped: boolean;
   grossMonthlyGp: number;
   expensesMonthlyGp: number;
   netMonthlyGp: number;
@@ -481,7 +484,8 @@ export interface SettlementUrbanRevenueBreakdown {
 /**
  * Computes inspectable baseline ACKS II monthly urban revenue & expenses
  * (ACKS II Revised Rulebook p. 352) plus C1028 non-stacking racial urban trade bonus
- * (RULES.md §3.6; JJ p. 404) and Stage 10 per-settlement Customize fiscal overrides.
+ * (RULES.md §3.6; JJ p. 404), Stage 7b Transitional urban trade cap (RR p. 354),
+ * and Stage 10 per-settlement Customize fiscal overrides.
  */
 export function computeSettlementUrbanRevenue(
   settlement: Pick<
@@ -503,6 +507,8 @@ export function computeSettlementUrbanRevenue(
     garrisonRateGp?: number;
     titheRateGp?: number;
     upkeepRateGp?: number;
+    /** Optional per-family urban trade cap (e.g. 1 gp/fam for Transitional domains, RR p. 354). */
+    maxTradeRatePerFamilyGp?: number;
   },
   demographicRules: DemographicRulesConfig = DEFAULT_DEMOGRAPHIC_RULES,
 ): SettlementUrbanRevenueBreakdown {
@@ -609,6 +615,8 @@ export function computeSettlementUrbanRevenue(
       racialTradeBonusReason,
       culturalDiversityMoralePenalty,
       tradeRatePerFamilyGp: 0,
+      uncappedTradeRatePerFamilyGp: 0,
+      tradeRateCapped: false,
       grossMonthlyGp: 0,
       expensesMonthlyGp: 0,
       netMonthlyGp: 0,
@@ -625,7 +633,15 @@ export function computeSettlementUrbanRevenue(
     : 0.5;
   const racialTradeBonusPerFamilyGp =
     !belowMinimum && isRacialTradeBonusActive ? configuredBonus : 0;
-  const tradeRatePerFamilyGp = baseTradeRatePerFamilyGp + racialTradeBonusPerFamilyGp;
+  const uncappedTradeRatePerFamilyGp = baseTradeRatePerFamilyGp + racialTradeBonusPerFamilyGp;
+  const maxTradeRate =
+    typeof rates?.maxTradeRatePerFamilyGp === 'number' &&
+    Number.isFinite(rates.maxTradeRatePerFamilyGp)
+      ? Math.max(0, rates.maxTradeRatePerFamilyGp)
+      : null;
+  const tradeRateCapped =
+    maxTradeRate !== null && uncappedTradeRatePerFamilyGp > maxTradeRate + 1e-9;
+  const tradeRatePerFamilyGp = tradeRateCapped ? maxTradeRate! : uncappedTradeRatePerFamilyGp;
 
   const monopolyMonthlyGp = urbanFamilies * monopolyRatePerFamilyGp;
   const grossPerFamily =
@@ -635,16 +651,18 @@ export function computeSettlementUrbanRevenue(
   const expensesMonthlyGp = urbanFamilies * expensePerFamily;
   const netMonthlyGp = grossMonthlyGp - expensesMonthlyGp;
 
-  const tradeFormulaPart =
-    racialTradeBonusPerFamilyGp > 0
+  const tradeFormulaPart = tradeRateCapped
+    ? `${tradeRatePerFamilyGp.toFixed(1)} trade (capped from ${uncappedTradeRatePerFamilyGp.toFixed(1)}, Transitional)`
+    : racialTradeBonusPerFamilyGp > 0
       ? `${baseTradeRatePerFamilyGp.toFixed(1)} trade (+${racialTradeBonusPerFamilyGp.toFixed(1)} racial)`
       : `${tradeRatePerFamilyGp.toFixed(1)} trade`;
   const monopolyPart =
     monopolyRatePerFamilyGp > 0 ? ` + ${monopolyRatePerFamilyGp.toFixed(2)} monop` : '';
   const liturgyNote = selfPaidLiturgies ? ' [self-paid lit]' : '';
 
-  const sourceRef =
-    racialTradeBonusPerFamilyGp > 0
+  const sourceRef = tradeRateCapped
+    ? 'ACKS II RR pp. 352, 354'
+    : racialTradeBonusPerFamilyGp > 0
       ? 'ACKS II RR p. 352; JJ p. 404; RULES.md §3.6'
       : 'ACKS II RR p. 352';
 
@@ -675,6 +693,8 @@ export function computeSettlementUrbanRevenue(
     racialTradeBonusReason,
     culturalDiversityMoralePenalty,
     tradeRatePerFamilyGp,
+    uncappedTradeRatePerFamilyGp,
+    tradeRateCapped,
     grossMonthlyGp,
     expensesMonthlyGp,
     netMonthlyGp,
@@ -875,6 +895,7 @@ export interface CampaignWorldState {
   demographicRules: DemographicRulesConfig;
   mines: MineRecord[];
   miningRules: MiningRulesConfig;
+  campaignClock: CampaignClockState;
 }
 
 export function createStableId(

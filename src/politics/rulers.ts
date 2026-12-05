@@ -778,16 +778,20 @@ export interface SenateSummary {
   totalSeats: number;
   leadingSenatorCount: number;
   leadingSenatorVotes: number;
+  /** True when leading senator influence votes exceed totalSeats (leadership withheld). */
+  seatAllocationInvalid: boolean;
   independentMinorSeats: number;
   unaffiliatedLeadingVotes: number;
   officeholderCount: number;
   recommendedSizeBracket: SenateSizeBracket;
   characteristics: SenateCharacteristicsEval;
   factionTallies: SenateFactionTally[];
-  /** Faction controlling strictly > 50% of total senate seats (RR p. 356). */
+  /** Faction controlling strictly > 50% of total senate seats when seat allocation is valid (RR p. 356). */
   rulingFactionId: string | null;
-  /** Largest faction when no faction holds a strict majority (> 50%). */
+  /** Sole largest faction when no faction holds a strict majority (> 50%) and allocation is valid. */
   leadingFactionId: string | null;
+  /** Faction IDs tied for the plurality lead when no sole leading/ruling faction exists. */
+  tiedLeadingFactionIds: string[];
   warnings: string[];
 }
 
@@ -822,6 +826,7 @@ export function evaluateSenateSummary(
     }
   }
 
+  const seatAllocationInvalid = leadingSenatorVotes > totalSeats;
   const independentMinorSeats = Math.max(0, totalSeats - leadingSenatorVotes);
   const factionTallies: SenateFactionTally[] = senate.factions
     .map((f) => {
@@ -836,16 +841,25 @@ export function evaluateSenateSummary(
         senatorCount: bucket.count,
         votes: bucket.votes,
         voteSharePct,
-        isRulingFaction: bucket.votes > totalSeats / 2,
+        isRulingFaction: !seatAllocationInvalid && bucket.votes > totalSeats / 2,
       };
     })
     .sort((a, b) => b.votes - a.votes || a.name.localeCompare(b.name));
 
-  const rulingFaction = factionTallies.find((f) => f.isRulingFaction) ?? null;
-  const leadingFaction =
-    !rulingFaction && factionTallies.length > 0 && factionTallies[0].votes > 0
-      ? factionTallies[0]
-      : null;
+  const rulingFaction = !seatAllocationInvalid
+    ? factionTallies.find((f) => f.isRulingFaction) ?? null
+    : null;
+  let leadingFaction: SenateFactionTally | null = null;
+  let tiedLeadingFactionIds: string[] = [];
+  if (!seatAllocationInvalid && !rulingFaction && factionTallies.length > 0 && factionTallies[0].votes > 0) {
+    const topVotes = factionTallies[0].votes;
+    const topFactions = factionTallies.filter((f) => f.votes === topVotes);
+    if (topFactions.length === 1) {
+      leadingFaction = topFactions[0];
+    } else {
+      tiedLeadingFactionIds = topFactions.map((f) => f.factionId);
+    }
+  }
 
   const warnings: string[] = [];
   if (senate.enabled) {
@@ -859,9 +873,9 @@ export function evaluateSenateSummary(
         `Senate size (${totalSeats} seats) is outside the RR p. 356 guideline (${recommendedSizeBracket.minSeats}–${recommendedSizeBracket.maxSeats} seats for ${recommendedSizeBracket.label}).`,
       );
     }
-    if (leadingSenatorVotes > totalSeats) {
+    if (seatAllocationInvalid) {
       warnings.push(
-        `Leading senator influence votes (${leadingSenatorVotes}) exceed total senate seats (${totalSeats}).`,
+        `Leading senator influence votes (${leadingSenatorVotes}) exceed total senate seats (${totalSeats}); majority/plurality leadership withheld until reconciled.`,
       );
     }
   }
@@ -873,6 +887,7 @@ export function evaluateSenateSummary(
     totalSeats,
     leadingSenatorCount: senate.leadingSenators.length,
     leadingSenatorVotes,
+    seatAllocationInvalid,
     independentMinorSeats,
     unaffiliatedLeadingVotes,
     officeholderCount,
@@ -881,6 +896,7 @@ export function evaluateSenateSummary(
     factionTallies,
     rulingFactionId: rulingFaction ? rulingFaction.factionId : null,
     leadingFactionId: leadingFaction ? leadingFaction.factionId : null,
+    tiedLeadingFactionIds,
     warnings,
   };
 }

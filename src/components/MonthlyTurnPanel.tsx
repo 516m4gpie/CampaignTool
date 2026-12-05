@@ -2,16 +2,22 @@ import { useMemo, useState } from 'react';
 import {
   formatCampaignDate,
   type CampaignClockState,
+  type WorkspaceMode,
 } from '../campaign/campaignClock';
 import type { SettlementRecord } from '../campaign/worldEntities';
-import type { DomainRecord, DomainTerritoryPiece } from '../politics/domains';
-import { findDirectDomainAtPoint } from '../politics/domains';
+import {
+  findDirectDomainAtPoint,
+  getEffectiveDomainType,
+  type DomainRecord,
+  type DomainTerritoryPiece,
+} from '../politics/domains';
 import type { PoliticsRulesConfig, RulerCharacterRecord } from '../politics/politicsTypes';
 import type { FeudalRealmNetwork } from '../politics/rulers';
 import type { HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
 import type { DomainDemographicSummary } from '../simulation/demographicTypes';
 import type { DomainFiscalLedger } from '../simulation/economyTypes';
 import {
+  MAX_AGRICULTURAL_INVESTMENT_GP,
   MORALE_LEVEL_CATALOG,
   clampMoraleScore,
   createDefaultDomainMonthlyTurnInputs,
@@ -64,6 +70,7 @@ interface MonthlyTurnPanelProps {
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
   onChangeSimulationRules: (next: SimulationRulesConfig) => void;
+  onSwitchWorkspaceMode?: (mode: WorkspaceMode) => void;
   onApplyMonthlyTurn: (payload: ApprovedMonthlyTurnPayload) => void;
   onOpenDomain: (domainId: string) => void;
   onClose: () => void;
@@ -88,17 +95,17 @@ export function MonthlyTurnPanel({
   hexGridConfig,
   calibration,
   onChangeSimulationRules,
+  onSwitchWorkspaceMode,
   onApplyMonthlyTurn,
   onOpenDomain,
   onClose,
 }: MonthlyTurnPanelProps) {
+  const isCampaignMode = clock.workspaceMode === 'campaign';
   const dateStr = formatCampaignDate(clock.currentDate);
   const [rollNonce, setRollNonce] = useState(1);
   const [customSeed, setCustomSeed] = useState('');
   const [rulesExpanded, setRulesExpanded] = useState(false);
-  const [advanceMonthOnApply, setAdvanceMonthOnApply] = useState(
-    clock.workspaceMode === 'campaign',
-  );
+  const [advanceMonthOnApply, setAdvanceMonthOnApply] = useState(isCampaignMode);
   const [expandedInputDomainIds, setExpandedInputDomainIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -132,6 +139,14 @@ export function MonthlyTurnPanel({
     }));
   };
 
+  const ownedTerritoryCountByDomainId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of territories) {
+      counts.set(p.domainId, (counts.get(p.domainId) ?? 0) + 1);
+    }
+    return counts;
+  }, [territories]);
+
   // Compute deterministic seeded proposals for every domain
   const domainProposals = useMemo<DomainMonthlyTurnProposal[]>(() => {
     return domains.map((domain) => {
@@ -144,6 +159,10 @@ export function MonthlyTurnPanel({
       const ledger = domainEconomies.get(domain.id) ?? null;
       const inputs =
         inputsByDomainId[domain.id] ?? createDefaultDomainMonthlyTurnInputs(simulationRules);
+      const moraleOverride =
+        typeof moraleOverrides[domain.id] === 'number' && Number.isFinite(moraleOverrides[domain.id])
+          ? moraleOverrides[domain.id]
+          : null;
       return proposeDomainMonthlyTurn({
         domain,
         ruler,
@@ -155,6 +174,7 @@ export function MonthlyTurnPanel({
         simulationRules,
         inputs,
         seed: effectiveSeed,
+        moraleOverride,
       });
     });
   }, [
@@ -167,6 +187,7 @@ export function MonthlyTurnPanel({
     politicsRules,
     simulationRules,
     inputsByDomainId,
+    moraleOverrides,
     effectiveSeed,
   ]);
 
@@ -559,22 +580,35 @@ export function MonthlyTurnPanel({
                             />
                           </div>
                           <div className="field-block">
-                            <label>Ag Investment (gp · +1d10/1k)</label>
-                            <input
-                              type="number"
-                              min={0}
-                              step={1000}
-                              className="num-input"
-                              value={inputs.agriculturalInvestmentGp}
-                              onChange={(e) =>
-                                patchDomainInputs(prop.domainId, {
-                                  agriculturalInvestmentGp: Math.max(
-                                    0,
-                                    Number.parseInt(e.target.value, 10) || 0,
-                                  ),
-                                })
-                              }
-                            />
+                            {(() => {
+                              const domRec = domainById.get(prop.domainId);
+                              const isTransitional =
+                                domRec != null && getEffectiveDomainType(domRec) === 'transitional';
+                              return (
+                                <>
+                                  <label>
+                                    Ag Investment (gp · {isTransitional ? '+1d10/2k' : '+1d10/1k'})
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={MAX_AGRICULTURAL_INVESTMENT_GP}
+                                    step={isTransitional ? 2000 : 1000}
+                                    className="num-input"
+                                    value={inputs.agriculturalInvestmentGp}
+                                    onChange={(e) => {
+                                      const parsed = Number.parseInt(e.target.value, 10) || 0;
+                                      patchDomainInputs(prop.domainId, {
+                                        agriculturalInvestmentGp: Math.max(
+                                          0,
+                                          Math.min(MAX_AGRICULTURAL_INVESTMENT_GP, parsed),
+                                        ),
+                                      });
+                                    }}
+                                  />
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
 
@@ -669,7 +703,17 @@ export function MonthlyTurnPanel({
                       </div>
                       <div>
                         <strong>Growth:</strong> {pg.formulaSummary}
+                        {finalMorale !== mr.proposedMorale && (
+                          <span className="muted-inline"> (using GM morale override)</span>
+                        )}
                       </div>
+                      {(ownedTerritoryCountByDomainId.get(prop.domainId) ?? 0) === 0 &&
+                        finalRuralDelta !== 0 && (
+                          <div className="warning-inline">
+                            No owned territory hexes — rural delta ({formatSigned(finalRuralDelta)}{' '}
+                            fam) cannot be allocated until territory is assigned.
+                          </div>
+                        )}
                       <div className="muted-inline">{finalMeta.summary}</div>
                     </div>
 
@@ -805,11 +849,33 @@ export function MonthlyTurnPanel({
 
         {/* 4. Apply Button */}
         <section className="drawer-section">
+          {!isCampaignMode && (
+            <div className="lv-summary-box" id="monthly-turn-generative-guard" style={{ marginBottom: 8 }}>
+              <p className="field-hint" style={{ margin: 0 }}>
+                <strong>Generative Mode is active.</strong> Monthly Turns are a Campaign Mode action
+                and cannot log in-game chronicle entries or checkpoints while worldbuilding.
+              </p>
+              {onSwitchWorkspaceMode && (
+                <button
+                  id="switch-to-campaign-from-turn-btn"
+                  type="button"
+                  className="btn btn-xs btn-primary"
+                  style={{ marginTop: 6 }}
+                  onClick={() => {
+                    onSwitchWorkspaceMode('campaign');
+                    setAdvanceMonthOnApply(true);
+                  }}
+                >
+                  Switch to Campaign Mode
+                </button>
+              )}
+            </div>
+          )}
           <button
             id="apply-monthly-turn-btn"
             type="button"
             className="btn btn-sm btn-primary"
-            disabled={domainProposals.length === 0 && cityProposals.length === 0}
+            disabled={!isCampaignMode || (domainProposals.length === 0 && cityProposals.length === 0)}
             onClick={handleApply}
           >
             Apply Approved Monthly Turn
@@ -817,8 +883,9 @@ export function MonthlyTurnPanel({
           </button>
           <p className="field-hint">
             Applies approved morale scores to domains &amp; qualifying large cities, distributes
-            approved rural family deltas proportionally across each domain’s populated hexes
-            (preserving serfdom &amp; church ratios), and records a dated chronicle summary.
+            approved rural family deltas proportionally across each domain’s owned hexes (preserving
+            serfdom &amp; church ratios across split and multiscale hexes), and records a dated
+            chronicle summary.
           </p>
         </section>
       </div>

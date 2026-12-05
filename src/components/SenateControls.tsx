@@ -314,6 +314,12 @@ export function DomainSenateSection({
                 {senateSummary.characteristics.leadingSenatorsDice} leading ·{' '}
                 {senateSummary.characteristics.influenceVotesDice} votes ea.
               </div>
+              {senateSummary.seatAllocationInvalid && (
+                <div className="field-hint" id="domain-senate-invalid-allocation">
+                  <strong>Leadership withheld:</strong> assigned leading votes (
+                  {senateSummary.leadingSenatorVotes}) exceed total seats ({senateSummary.totalSeats}).
+                </div>
+              )}
               {senateSummary.rulingFactionId && (
                 <div className="field-hint" id="domain-senate-ruling-faction">
                   <strong>Ruling Faction (&gt;50%):</strong>{' '}
@@ -330,38 +336,74 @@ export function DomainSenateSection({
                   )?.name ?? ''}
                 </div>
               )}
+              {!senateSummary.rulingFactionId &&
+                !senateSummary.leadingFactionId &&
+                senateSummary.tiedLeadingFactionIds.length > 1 && (
+                  <div className="field-hint" id="domain-senate-tied-factions">
+                    <strong>Tied for Plurality:</strong>{' '}
+                    {senateSummary.tiedLeadingFactionIds
+                      .map(
+                        (fid) =>
+                          senateSummary.factionTallies.find((f) => f.factionId === fid)?.name ?? fid,
+                      )
+                      .join(' / ')}
+                  </div>
+                )}
               <div className="field-hint">
                 {senateSummary.benefitsActive
-                  ? 'Active benefits: +1 base domain morale across realm · 0 base loyalty for non-henchman vassals · 1st senate-approved extra duty/mo free · approved militia levies cause no morale loss.'
+                  ? 'Active (automated): +1 base domain morale across realm · 0 base loyalty for non-henchman vassals. Tabletop GM reference (not simulated): 1st senate-approved extra duty/mo free · approved militia levies cause no morale loss.'
                   : 'Benefits suspended while In Dispute with Senate (RR p. 358).'}
               </div>
 
-              {senateSummary.factionTallies.length > 0 && senateSummary.totalSeats > 0 && (
-                <div className="stacked-bar" aria-label="Senate faction seat share" style={{ marginTop: 6 }}>
-                  {senateSummary.factionTallies.map((ft) => {
-                    const pct = Math.min(100, (ft.votes / senateSummary.totalSeats) * 100);
-                    if (pct <= 0) return null;
-                    return (
-                      <span
-                        key={ft.factionId}
-                        className="stacked-bar-seg"
-                        style={{ width: `${pct}%`, backgroundColor: ft.color }}
-                        title={`${ft.name}: ${ft.votes} votes (${ft.voteSharePct.toFixed(1)}%)`}
-                      />
-                    );
-                  })}
-                  {senateSummary.independentMinorSeats > 0 && (
-                    <span
-                      className="stacked-bar-seg"
-                      style={{
-                        width: `${(senateSummary.independentMinorSeats / senateSummary.totalSeats) * 100}%`,
-                        backgroundColor: '#5c6670',
-                      }}
-                      title={`Independent Minor Senators: ${senateSummary.independentMinorSeats} seats`}
-                    />
-                  )}
-                </div>
-              )}
+              {senateSummary.totalSeats > 0 &&
+                (senateSummary.factionTallies.length > 0 ||
+                  senateSummary.unaffiliatedLeadingVotes > 0 ||
+                  senateSummary.independentMinorSeats > 0) && (() => {
+                  const barTotal = Math.max(
+                    senateSummary.totalSeats,
+                    senateSummary.leadingSenatorVotes + senateSummary.independentMinorSeats,
+                  );
+                  return (
+                    <div
+                      className="stacked-bar"
+                      aria-label="Senate faction seat share"
+                      style={{ marginTop: 6 }}
+                    >
+                      {senateSummary.factionTallies.map((ft) => {
+                        const pct = Math.min(100, (ft.votes / barTotal) * 100);
+                        if (pct <= 0) return null;
+                        return (
+                          <span
+                            key={ft.factionId}
+                            className="stacked-bar-seg"
+                            style={{ width: `${pct}%`, backgroundColor: ft.color }}
+                            title={`${ft.name}: ${ft.votes} votes (${ft.voteSharePct.toFixed(1)}%)`}
+                          />
+                        );
+                      })}
+                      {senateSummary.unaffiliatedLeadingVotes > 0 && (
+                        <span
+                          className="stacked-bar-seg"
+                          style={{
+                            width: `${(senateSummary.unaffiliatedLeadingVotes / barTotal) * 100}%`,
+                            backgroundColor: '#9aa5b1',
+                          }}
+                          title={`Unaffiliated Leading Senators: ${senateSummary.unaffiliatedLeadingVotes} votes`}
+                        />
+                      )}
+                      {senateSummary.independentMinorSeats > 0 && (
+                        <span
+                          className="stacked-bar-seg"
+                          style={{
+                            width: `${(senateSummary.independentMinorSeats / barTotal) * 100}%`,
+                            backgroundColor: '#5c6670',
+                          }}
+                          title={`Independent Minor Senators: ${senateSummary.independentMinorSeats} seats`}
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
             </div>
           )}
 

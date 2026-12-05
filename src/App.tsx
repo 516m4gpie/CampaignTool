@@ -207,9 +207,6 @@ export function App() {
   const [startupLoad] = useState(() => loadCampaignStartup(window.localStorage));
   const initialCampaign: CampaignDocumentV10 = startupLoad.doc;
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
-  const [campaignClock, setCampaignClock] = useState<CampaignClockState>(
-    initialCampaign.campaignClock,
-  );
   const [simulationRules, setSimulationRules] = useState<SimulationRulesConfig>(
     initialCampaign.simulationRules,
   );
@@ -242,6 +239,7 @@ export function App() {
       demographicRules: initialCampaign.demographicRules,
       mines: initialCampaign.mines,
       miningRules: initialCampaign.miningRules,
+      campaignClock: initialCampaign.campaignClock,
     }),
   );
 
@@ -310,6 +308,7 @@ export function App() {
   const demographicRules = world.demographicRules;
   const mines = world.mines;
   const miningRules = world.miningRules;
+  const campaignClock = world.campaignClock;
 
   const mapRefMatch = useMemo(
     () => evaluateMapReferenceMatch(savedMapReference, mapImage),
@@ -627,6 +626,7 @@ export function App() {
       captureWorldSnapshot({
         id: 'snp-live',
         date: campaignClock.currentDate,
+        calendarMode: campaignClock.calendarMode,
         label: 'Current State',
         domains,
         rulers,
@@ -644,6 +644,7 @@ export function App() {
       }),
     [
       campaignClock.currentDate,
+      campaignClock.calendarMode,
       domains,
       rulers,
       settlements,
@@ -852,7 +853,6 @@ export function App() {
         const loaded = parseAndMigrateCampaignDocument(text);
         domainBrushBaselineRef.current = null;
         setCampaignName(loaded.campaignName);
-        setCampaignClock(loaded.campaignClock);
         setSimulationRules(loaded.simulationRules);
         setSavedMapReference(loaded.mapReference);
         setMapMismatchDismissed(false);
@@ -880,6 +880,7 @@ export function App() {
             demographicRules: loaded.demographicRules,
             mines: loaded.mines,
             miningRules: loaded.miningRules,
+            campaignClock: loaded.campaignClock,
           }),
         );
         setActiveDomainId(loaded.domains[0]?.id ?? null);
@@ -954,7 +955,6 @@ export function App() {
   const handleResetCampaign = useCallback(() => {
     domainBrushBaselineRef.current = null;
     setCampaignName('Arrat Campaign');
-    setCampaignClock(createDefaultCampaignClockState());
     setSimulationRules(createDefaultSimulationRules());
     setSavedMapReference(
       mapImage.source === 'sample'
@@ -975,6 +975,7 @@ export function App() {
         demographicRules: createDefaultDemographicRules(),
         mines: [],
         miningRules: createDefaultMiningRules(),
+        campaignClock: createDefaultCampaignClockState(),
       }),
     );
     setActiveDomainId(null);
@@ -989,137 +990,171 @@ export function App() {
   // Stage 12: Generative vs. Campaign Mode, dd-mm-yyyy Clock & Event Chronicle
   // -------------------------------------------------------------------------
 
-  const recordCampaignAutoEvent = useCallback(
-    (input: {
-      category: CampaignEventCategory;
-      title: string;
-      details?: string;
-      domainId?: string | null;
-      rulerId?: string | null;
-      settlementId?: string | null;
-      mineId?: string | null;
-      hexKey?: string | null;
-      coalesceKey?: string;
-    }) => {
-      setCampaignClock((prev) => {
-        if (prev.workspaceMode !== 'campaign' || !prev.autoLogEditsInCampaignMode) {
-          return prev;
-        }
-        return {
-          ...prev,
-          events: appendCampaignEvent(prev.events, {
-            id: createStableId('evt'),
-            date: { ...prev.currentDate },
-            category: input.category,
-            source: 'auto',
-            title: input.title,
-            details: input.details ?? '',
-            ...(input.domainId ? { domainId: input.domainId } : {}),
-            ...(input.rulerId ? { rulerId: input.rulerId } : {}),
-            ...(input.settlementId ? { settlementId: input.settlementId } : {}),
-            ...(input.mineId ? { mineId: input.mineId } : {}),
-            ...(input.hexKey ? { hexKey: input.hexKey } : {}),
-            ...(input.coalesceKey ? { coalesceKey: input.coalesceKey } : {}),
-          }),
-        };
-      });
+  const withCampaignAutoEvent = useCallback(
+    (
+      clock: CampaignClockState,
+      input: {
+        category: CampaignEventCategory;
+        title: string;
+        details?: string;
+        domainId?: string | null;
+        rulerId?: string | null;
+        settlementId?: string | null;
+        mineId?: string | null;
+        hexKey?: string | null;
+        coalesceKey?: string;
+      },
+    ): CampaignClockState => {
+      if (clock.workspaceMode !== 'campaign' || !clock.autoLogEditsInCampaignMode) {
+        return clock;
+      }
+      return {
+        ...clock,
+        events: appendCampaignEvent(clock.events, {
+          id: createStableId('evt'),
+          date: { ...clock.currentDate },
+          calendarMode: clock.calendarMode,
+          category: input.category,
+          source: 'auto',
+          title: input.title,
+          details: input.details ?? '',
+          ...(input.domainId ? { domainId: input.domainId } : {}),
+          ...(input.rulerId ? { rulerId: input.rulerId } : {}),
+          ...(input.settlementId ? { settlementId: input.settlementId } : {}),
+          ...(input.mineId ? { mineId: input.mineId } : {}),
+          ...(input.hexKey ? { hexKey: input.hexKey } : {}),
+          ...(input.coalesceKey ? { coalesceKey: input.coalesceKey } : {}),
+        }),
+      };
     },
     [],
   );
 
   const handleSwitchWorkspaceMode = useCallback(
     (nextMode: WorkspaceMode) => {
-      let capturedBaseline = false;
-      setCampaignClock((prev) => {
-        if (prev.workspaceMode === nextMode) return prev;
-        if (nextMode === 'campaign' && !prev.baselineSnapshot) {
-          capturedBaseline = true;
+      const curClock = worldPresentRef.current.campaignClock;
+      if (curClock.workspaceMode === nextMode) return;
+      const willCaptureBaseline = nextMode === 'campaign' && !curClock.baselineSnapshot;
+      setWorldHistory((prev) => {
+        const prevClock = prev.present.campaignClock;
+        if (prevClock.workspaceMode === nextMode) return prev;
+        let nextClock: CampaignClockState;
+        if (nextMode === 'campaign' && !prevClock.baselineSnapshot) {
           const baseline = {
             ...liveWorldSnapshot,
             id: 'snp-baseline',
-            date: { ...prev.currentDate },
+            date: { ...prevClock.currentDate },
+            calendarMode: prevClock.calendarMode,
             label: 'Campaign Baseline',
           };
-          return {
-            ...prev,
+          nextClock = {
+            ...prevClock,
             workspaceMode: 'campaign',
-            startDate: prev.events.length === 0 ? { ...prev.currentDate } : prev.startDate,
+            startDate: prevClock.events.length === 0 ? { ...prevClock.currentDate } : prevClock.startDate,
             baselineSnapshot: baseline,
           };
+        } else {
+          nextClock = { ...prevClock, workspaceMode: nextMode };
         }
-        return { ...prev, workspaceMode: nextMode };
+        return pushHistoryState(prev, { ...prev.present, campaignClock: nextClock });
       });
       setStatusToast(
         nextMode === 'campaign'
-          ? capturedBaseline
-            ? `Campaign Mode active (${formatCampaignDate(campaignClock.currentDate)}) — baseline snapshot captured.`
-            : `Campaign Mode active (${formatCampaignDate(campaignClock.currentDate)}) — tracking in-game changes.`
+          ? willCaptureBaseline
+            ? `Campaign Mode active (${formatCampaignDate(curClock.currentDate)}) — baseline snapshot captured.`
+            : `Campaign Mode active (${formatCampaignDate(curClock.currentDate)}) — tracking in-game changes.`
           : 'Generative Mode active — GM worldbuilding edits will not append to the in-game chronicle.',
       );
     },
-    [liveWorldSnapshot, campaignClock.currentDate],
+    [liveWorldSnapshot],
   );
 
   const handleSetCampaignDate = useCallback((nextDate: CampaignDate) => {
-    setCampaignClock((prev) => {
-      const clean = sanitizeCampaignDate(nextDate, prev.calendarMode);
-      if (prev.workspaceMode === 'generative') {
-        return {
-          ...prev,
-          currentDate: clean,
-          startDate: clean,
-        };
-      }
-      return {
-        ...prev,
-        currentDate: clean,
-      };
+    setWorldHistory((prev) => {
+      const prevClock = prev.present.campaignClock;
+      const clean = sanitizeCampaignDate(nextDate, prevClock.calendarMode);
+      const nextClock: CampaignClockState =
+        prevClock.workspaceMode === 'generative'
+          ? { ...prevClock, currentDate: clean, startDate: clean }
+          : { ...prevClock, currentDate: clean };
+      return pushHistoryState(prev, { ...prev.present, campaignClock: nextClock });
     });
   }, []);
 
   const handleAdvanceDays = useCallback((days: number) => {
-    setCampaignClock((prev) => {
-      const nextDate = advanceCampaignDateByDays(prev.currentDate, days, prev.calendarMode);
-      if (prev.workspaceMode === 'generative') {
-        return { ...prev, currentDate: nextDate, startDate: nextDate };
-      }
-      return { ...prev, currentDate: nextDate };
+    setWorldHistory((prev) => {
+      const prevClock = prev.present.campaignClock;
+      const nextDate = advanceCampaignDateByDays(prevClock.currentDate, days, prevClock.calendarMode);
+      const nextClock: CampaignClockState =
+        prevClock.workspaceMode === 'generative'
+          ? { ...prevClock, currentDate: nextDate, startDate: nextDate }
+          : { ...prevClock, currentDate: nextDate };
+      return pushHistoryState(prev, { ...prev.present, campaignClock: nextClock });
     });
   }, []);
 
   const handleAdvanceMonths = useCallback(
     (months: number) => {
-      setCampaignClock((prev) => {
-        const nextDate = advanceCampaignDateByMonths(prev.currentDate, months, prev.calendarMode);
-        if (prev.workspaceMode === 'generative') {
-          return { ...prev, currentDate: nextDate, startDate: nextDate };
+      setWorldHistory((prev) => {
+        const prevClock = prev.present.campaignClock;
+        const nextDate = advanceCampaignDateByMonths(
+          prevClock.currentDate,
+          months,
+          prevClock.calendarMode,
+        );
+        if (prevClock.workspaceMode === 'generative') {
+          return pushHistoryState(prev, {
+            ...prev.present,
+            campaignClock: { ...prevClock, currentDate: nextDate, startDate: nextDate },
+          });
         }
         const nextSnapshots =
-          months > 0 && prev.autoSnapshotOnMonthAdvance
-            ? appendCampaignSnapshot(prev.snapshots, {
+          months > 0 && prevClock.autoSnapshotOnMonthAdvance
+            ? appendCampaignSnapshot(prevClock.snapshots, {
                 ...liveWorldSnapshot,
                 id: createStableId('snp'),
                 date: nextDate,
+                calendarMode: prevClock.calendarMode,
                 label: `Monthly Checkpoint`,
               })
-            : prev.snapshots;
-        return {
-          ...prev,
-          currentDate: nextDate,
-          snapshots: nextSnapshots,
-        };
+            : prevClock.snapshots;
+        return pushHistoryState(prev, {
+          ...prev.present,
+          campaignClock: {
+            ...prevClock,
+            currentDate: nextDate,
+            snapshots: nextSnapshots,
+          },
+        });
       });
     },
     [liveWorldSnapshot],
   );
 
   const handleChangeCalendarMode = useCallback((mode: CampaignCalendarMode) => {
-    setCampaignClock((prev) => ({
-      ...prev,
-      calendarMode: mode,
-      currentDate: sanitizeCampaignDate(prev.currentDate, mode),
-      startDate: sanitizeCampaignDate(prev.startDate, mode),
-    }));
+    const curClock = worldPresentRef.current.campaignClock;
+    const nextCurrent = sanitizeCampaignDate(curClock.currentDate, mode);
+    const nextStart = sanitizeCampaignDate(curClock.startDate, mode);
+    const adjusted =
+      nextCurrent.day !== curClock.currentDate.day ||
+      nextStart.day !== curClock.startDate.day;
+    setWorldHistory((prev) => {
+      const prevClock = prev.present.campaignClock;
+      return pushHistoryState(prev, {
+        ...prev.present,
+        campaignClock: {
+          ...prevClock,
+          calendarMode: mode,
+          currentDate: sanitizeCampaignDate(prevClock.currentDate, mode),
+          startDate: sanitizeCampaignDate(prevClock.startDate, mode),
+        },
+      });
+    });
+    if (adjusted) {
+      setStatusToast(
+        `Switched calendar to ${mode === 'fantasy_30' ? '30-day months' : 'Standard'} (active date adjusted to ${formatCampaignDate(nextCurrent)}; historical chronicle & snapshot dates preserved).`,
+      );
+    }
   }, []);
 
   const handleChangeClockOption = useCallback(
@@ -1128,50 +1163,76 @@ export function App() {
         Pick<CampaignClockState, 'autoLogEditsInCampaignMode' | 'autoSnapshotOnMonthAdvance'>
       >,
     ) => {
-      setCampaignClock((prev) => ({ ...prev, ...patch }));
+      setWorldHistory((prev) => ({
+        ...prev,
+        present: {
+          ...prev.present,
+          campaignClock: { ...prev.present.campaignClock, ...patch },
+        },
+      }));
     },
     [],
   );
 
   const handleCaptureBaseline = useCallback(() => {
-    setCampaignClock((prev) => ({
-      ...prev,
-      startDate: { ...prev.currentDate },
-      baselineSnapshot: {
-        ...liveWorldSnapshot,
-        id: 'snp-baseline',
-        date: { ...prev.currentDate },
-        label: 'Campaign Baseline',
-      },
-    }));
+    const curDate = worldPresentRef.current.campaignClock.currentDate;
+    setWorldHistory((prev) => {
+      const prevClock = prev.present.campaignClock;
+      return pushHistoryState(prev, {
+        ...prev.present,
+        campaignClock: {
+          ...prevClock,
+          startDate: { ...prevClock.currentDate },
+          baselineSnapshot: {
+            ...liveWorldSnapshot,
+            id: 'snp-baseline',
+            date: { ...prevClock.currentDate },
+            calendarMode: prevClock.calendarMode,
+            label: 'Campaign Baseline',
+          },
+        },
+      });
+    });
     setStatusToast(
-      `Captured Campaign Baseline snapshot at ${formatCampaignDate(campaignClock.currentDate)}.`,
+      `Captured Campaign Baseline snapshot at ${formatCampaignDate(curDate)}.`,
     );
-  }, [liveWorldSnapshot, campaignClock.currentDate]);
+  }, [liveWorldSnapshot]);
 
   const handleCaptureSnapshot = useCallback(
     (label?: string) => {
-      setCampaignClock((prev) => ({
-        ...prev,
-        snapshots: appendCampaignSnapshot(prev.snapshots, {
-          ...liveWorldSnapshot,
-          id: createStableId('snp'),
-          date: { ...prev.currentDate },
-          label: label?.trim() || `Snapshot (${formatCampaignDate(prev.currentDate)})`,
-        }),
-      }));
-      setStatusToast(
-        `Saved world snapshot at ${formatCampaignDate(campaignClock.currentDate)}.`,
-      );
+      const curDate = worldPresentRef.current.campaignClock.currentDate;
+      setWorldHistory((prev) => {
+        const prevClock = prev.present.campaignClock;
+        return pushHistoryState(prev, {
+          ...prev.present,
+          campaignClock: {
+            ...prevClock,
+            snapshots: appendCampaignSnapshot(prevClock.snapshots, {
+              ...liveWorldSnapshot,
+              id: createStableId('snp'),
+              date: { ...prevClock.currentDate },
+              calendarMode: prevClock.calendarMode,
+              label: label?.trim() || `Snapshot (${formatCampaignDate(prevClock.currentDate)})`,
+            }),
+          },
+        });
+      });
+      setStatusToast(`Saved world snapshot at ${formatCampaignDate(curDate)}.`);
     },
-    [liveWorldSnapshot, campaignClock.currentDate],
+    [liveWorldSnapshot],
   );
 
   const handleDeleteSnapshot = useCallback((snapshotId: string) => {
-    setCampaignClock((prev) => ({
-      ...prev,
-      snapshots: prev.snapshots.filter((s) => s.id !== snapshotId),
-    }));
+    setWorldHistory((prev) => {
+      const prevClock = prev.present.campaignClock;
+      return pushHistoryState(prev, {
+        ...prev.present,
+        campaignClock: {
+          ...prevClock,
+          snapshots: prevClock.snapshots.filter((s) => s.id !== snapshotId),
+        },
+      });
+    });
   }, []);
 
   const handleAddManualEvent = useCallback(
@@ -1181,38 +1242,63 @@ export function App() {
       details: string;
       domainId: string | null;
     }) => {
-      setCampaignClock((prev) => ({
-        ...prev,
-        events: appendCampaignEvent(prev.events, {
-          id: createStableId('evt'),
-          date: { ...prev.currentDate },
-          category: input.category,
-          source: 'manual',
-          title: input.title,
-          details: input.details,
-          ...(input.domainId ? { domainId: input.domainId } : {}),
-        }),
-      }));
+      setWorldHistory((prev) => {
+        const prevClock = prev.present.campaignClock;
+        return pushHistoryState(prev, {
+          ...prev.present,
+          campaignClock: {
+            ...prevClock,
+            events: appendCampaignEvent(prevClock.events, {
+              id: createStableId('evt'),
+              date: { ...prevClock.currentDate },
+              calendarMode: prevClock.calendarMode,
+              category: input.category,
+              source: 'manual',
+              title: input.title,
+              details: input.details,
+              ...(input.domainId ? { domainId: input.domainId } : {}),
+            }),
+          },
+        });
+      });
     },
     [],
   );
 
   const handleDeleteEvent = useCallback((eventId: string) => {
-    setCampaignClock((prev) => ({
-      ...prev,
-      events: prev.events.filter((ev) => ev.id !== eventId),
-    }));
+    setWorldHistory((prev) => {
+      const prevClock = prev.present.campaignClock;
+      return pushHistoryState(prev, {
+        ...prev.present,
+        campaignClock: {
+          ...prevClock,
+          events: prevClock.events.filter((ev) => ev.id !== eventId),
+        },
+      });
+    });
   }, []);
 
   const handleClearAutoEvents = useCallback(() => {
-    setCampaignClock((prev) => ({
-      ...prev,
-      events: prev.events.filter((ev) => ev.source !== 'auto'),
-    }));
+    setWorldHistory((prev) => {
+      const prevClock = prev.present.campaignClock;
+      return pushHistoryState(prev, {
+        ...prev.present,
+        campaignClock: {
+          ...prevClock,
+          events: prevClock.events.filter((ev) => ev.source !== 'auto'),
+        },
+      });
+    });
   }, []);
 
   const handleApplyMonthlyTurn = useCallback(
     (payload: ApprovedMonthlyTurnPayload) => {
+      const curWorld = worldPresentRef.current;
+      if (curWorld.campaignClock.workspaceMode !== 'campaign') {
+        setStatusToast('Switch to Campaign Mode before applying a Monthly Turn.');
+        return;
+      }
+
       const domainMoraleById = new Map(
         payload.domainResults.map((r) => [r.domainId, r.finalMorale]),
       );
@@ -1220,36 +1306,39 @@ export function App() {
         payload.cityResults.map((c) => [c.settlementId, c.finalMorale]),
       );
 
-      // Compute exact applied deltas deterministically before state updates
-      let nextLayersPreview = world.hexLayers;
-      const appliedByDomainId = new Map<string, number>();
-      let totalAppliedRuralDelta = 0;
-      for (const dr of payload.domainResults) {
-        if (dr.finalRuralDelta !== 0) {
-          const res = applyDomainRuralDeltaToHexLayers({
-            domainId: dr.domainId,
-            deltaFamilies: dr.finalRuralDelta,
-            territories: world.domainTerritories,
-            hexLayers: nextLayersPreview,
-          });
-          nextLayersPreview = res.hexLayers;
-          appliedByDomainId.set(dr.domainId, res.appliedDelta);
-          totalAppliedRuralDelta += res.appliedDelta;
-        }
-      }
+      let toastAppliedRuralDelta = 0;
+      let toastUnallocatedDelta = 0;
 
       setWorldHistory((prev) => {
+        const prevClock = prev.present.campaignClock;
+        if (prevClock.workspaceMode !== 'campaign') return prev;
+
+        // 1. Apply rural deltas ONCE with full multiscale & half-hex awareness
         let nextLayers = prev.present.hexLayers;
+        const appliedByDomainId = new Map<string, number>();
+        let totalAppliedRuralDelta = 0;
+        let totalUnallocated = 0;
+
         for (const dr of payload.domainResults) {
           if (dr.finalRuralDelta !== 0) {
-            nextLayers = applyDomainRuralDeltaToHexLayers({
+            const res = applyDomainRuralDeltaToHexLayers({
               domainId: dr.domainId,
               deltaFamilies: dr.finalRuralDelta,
               territories: prev.present.domainTerritories,
               hexLayers: nextLayers,
-            }).hexLayers;
+              baseConfig: hexGridConfig,
+              calibration,
+              demographicRules: prev.present.demographicRules,
+            });
+            nextLayers = res.hexLayers;
+            appliedByDomainId.set(dr.domainId, res.appliedDelta);
+            totalAppliedRuralDelta += res.appliedDelta;
+            totalUnallocated += Math.abs(res.unallocatedDelta);
           }
         }
+        toastAppliedRuralDelta = totalAppliedRuralDelta;
+        toastUnallocatedDelta = totalUnallocated;
+
         const nextDomains = prev.present.domains.map((d) =>
           domainMoraleById.has(d.id)
             ? { ...d, currentMoraleScore: domainMoraleById.get(d.id)! }
@@ -1260,36 +1349,29 @@ export function App() {
             ? { ...s, currentMoraleScore: cityMoraleById.get(s.id)! }
             : s,
         );
-        return pushHistoryState(prev, {
-          ...prev.present,
-          hexLayers: nextLayers,
-          domains: nextDomains,
-          settlements: nextSettlements,
+
+        const summaryParts: string[] = payload.domainResults.slice(0, 6).map((dr) => {
+          const meta = getMoraleLevelMeta(dr.finalMorale);
+          const applied = appliedByDomainId.get(dr.domainId) ?? 0;
+          const dSign = applied >= 0 ? '+' : '';
+          return `${dr.domainName}: ${dr.finalMorale >= 0 ? '+' : ''}${dr.finalMorale} ${meta.label}, ${dSign}${applied} fam`;
         });
-      });
+        if (payload.cityResults.length > 0) {
+          summaryParts.push(
+            ...payload.cityResults.slice(0, 4).map((cr) => {
+              const meta = getMoraleLevelMeta(cr.finalMorale);
+              return `City ${cr.settlementName}: ${cr.finalMorale >= 0 ? '+' : ''}${cr.finalMorale} ${meta.label}`;
+            }),
+          );
+        }
 
-      const summaryParts: string[] = payload.domainResults.slice(0, 6).map((dr) => {
-        const meta = getMoraleLevelMeta(dr.finalMorale);
-        const applied = appliedByDomainId.get(dr.domainId) ?? 0;
-        const dSign = applied >= 0 ? '+' : '';
-        return `${dr.domainName}: ${dr.finalMorale >= 0 ? '+' : ''}${dr.finalMorale} ${meta.label}, ${dSign}${applied} fam`;
-      });
-      if (payload.cityResults.length > 0) {
-        summaryParts.push(
-          ...payload.cityResults.slice(0, 4).map((cr) => {
-            const meta = getMoraleLevelMeta(cr.finalMorale);
-            return `City ${cr.settlementName}: ${cr.finalMorale >= 0 ? '+' : ''}${cr.finalMorale} ${meta.label}`;
-          }),
-        );
-      }
-
-      setCampaignClock((prev) => {
         const nextDate = payload.advanceMonthOnApply
-          ? advanceCampaignDateByMonths(prev.currentDate, 1, prev.calendarMode)
-          : prev.currentDate;
-        const nextEvents = appendCampaignEvent(prev.events, {
+          ? advanceCampaignDateByMonths(prevClock.currentDate, 1, prevClock.calendarMode)
+          : prevClock.currentDate;
+        const nextEvents = appendCampaignEvent(prevClock.events, {
           id: createStableId('evt'),
-          date: { ...prev.currentDate },
+          date: { ...prevClock.currentDate },
+          calendarMode: prevClock.calendarMode,
           category: 'clock',
           source: 'manual',
           title: `Monthly Turn Resolved (${payload.domainResults.length} domains${
@@ -1297,45 +1379,95 @@ export function App() {
           })`,
           details: summaryParts.join(' · '),
         });
-        const postTurnSnapshot = {
-          ...liveWorldSnapshot,
-          id: createStableId('snp'),
-          date: nextDate,
-          label: 'Monthly Turn Checkpoint',
-          totalRuralFamilies: Math.max(
-            0,
-            liveWorldSnapshot.totalRuralFamilies + totalAppliedRuralDelta,
-          ),
-          totalFamilies: Math.max(0, liveWorldSnapshot.totalFamilies + totalAppliedRuralDelta),
-          domains: liveWorldSnapshot.domains.map((domSnap) => {
-            const dAdd = appliedByDomainId.get(domSnap.domainId) ?? 0;
-            if (dAdd === 0) return domSnap;
-            return {
-              ...domSnap,
-              ruralFamilies: Math.max(0, domSnap.ruralFamilies + dAdd),
-              totalFamilies: Math.max(0, domSnap.totalFamilies + dAdd),
-            };
-          }),
-        };
-        const nextSnapshots =
-          payload.advanceMonthOnApply && prev.autoSnapshotOnMonthAdvance
-            ? appendCampaignSnapshot(prev.snapshots, postTurnSnapshot)
-            : prev.snapshots;
-        return {
-          ...prev,
+
+        // 2. Recompute post-turn checkpoint directly from the committed post-turn world
+        // so family counts AND fiscal revenues/net income match a manual snapshot identically.
+        let nextSnapshots = prevClock.snapshots;
+        if (payload.advanceMonthOnApply && prevClock.autoSnapshotOnMonthAdvance) {
+          const postDomainDemo = computeDomainDemographics(
+            nextDomains,
+            prev.present.domainTerritories,
+            nextSettlements,
+            nextLayers,
+            hexGridConfig,
+            calibration,
+            prev.present.demographicRules,
+            prev.present.mines,
+            prev.present.miningRules,
+          );
+          const postDomainEcon = computeDomainEconomies({
+            domains: nextDomains,
+            territories: prev.present.domainTerritories,
+            settlements: nextSettlements,
+            features: prev.present.features,
+            hexLayers: nextLayers,
+            baseConfig: hexGridConfig,
+            calibration,
+            demographicRules: prev.present.demographicRules,
+            mines: prev.present.mines,
+            miningRules: prev.present.miningRules,
+            rulers: prev.present.rulers,
+            politicsRules: prev.present.politicsRules,
+          });
+          const postRegional = computeRegionalDemographicsSummary(
+            nextDomains,
+            prev.present.domainTerritories,
+            nextSettlements,
+            nextLayers,
+            hexGridConfig,
+            calibration,
+            prev.present.demographicRules,
+            prev.present.mines,
+            prev.present.miningRules,
+          );
+          const postHexStats = countEditedHexesAcrossLayers(nextLayers);
+          const postTurnSnapshot = captureWorldSnapshot({
+            id: createStableId('snp'),
+            date: nextDate,
+            calendarMode: prevClock.calendarMode,
+            label: 'Monthly Turn Checkpoint',
+            domains: nextDomains,
+            rulers: prev.present.rulers,
+            settlements: nextSettlements,
+            mines: prev.present.mines,
+            domainDemographics: postDomainDemo,
+            domainEconomies: postDomainEcon,
+            regionalTotals: {
+              ruralFamilies: postRegional.ruralFamilies,
+              urbanFamilies: postRegional.urbanFamilies,
+              minerFamilies: postRegional.minerFamilies,
+              totalFamilies: postRegional.totalFamilies,
+            },
+            hexStats: postHexStats,
+          });
+          nextSnapshots = appendCampaignSnapshot(prevClock.snapshots, postTurnSnapshot);
+        }
+
+        const nextClock: CampaignClockState = {
+          ...prevClock,
           currentDate: nextDate,
           events: nextEvents,
           snapshots: nextSnapshots,
         };
+
+        return pushHistoryState(prev, {
+          ...prev.present,
+          hexLayers: nextLayers,
+          domains: nextDomains,
+          settlements: nextSettlements,
+          campaignClock: nextClock,
+        });
       });
 
       setStatusToast(
         `Applied Monthly Turn (${payload.domainResults.length} domains, ${
-          totalAppliedRuralDelta >= 0 ? '+' : ''
-        }${totalAppliedRuralDelta} rural fam${payload.advanceMonthOnApply ? '; advanced +1 month' : ''}).`,
+          toastAppliedRuralDelta >= 0 ? '+' : ''
+        }${toastAppliedRuralDelta} rural fam${
+          toastUnallocatedDelta > 0 ? ` · ${toastUnallocatedDelta} unallocated` : ''
+        }${payload.advanceMonthOnApply ? '; advanced +1 month' : ''}).`,
       );
     },
-    [world.hexLayers, world.domainTerritories, liveWorldSnapshot],
+    [hexGridConfig, calibration],
   );
 
   const handleUseCurrentMapAsReference = useCallback(() => {
@@ -1385,28 +1517,23 @@ export function App() {
         return pushHistoryState(prev, {
           ...prev.present,
           rulers: [...prev.present.rulers, nextRuler],
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'politics',
+            title: `New ruler added: ${name.trim()}`,
+            rulerId: newId,
+          }),
         });
       });
       setActiveRulerId(newId);
-      recordCampaignAutoEvent({
-        category: 'politics',
-        title: `New ruler added: ${name.trim()}`,
-        rulerId: newId,
-      });
     },
-    [recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const handleUpdateRuler = useCallback(
     (id: string, patch: Partial<RulerCharacterRecord>) => {
-      const existing = rulers.find((r) => r.id === id);
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
-          ...prev.present,
-          rulers: prev.present.rulers.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-        }),
-      );
-      if (existing) {
+      setWorldHistory((prev) => {
+        const existing = prev.present.rulers.find((r) => r.id === id);
+        if (!existing) return prev;
         const summaryBits: string[] = [];
         if (typeof patch.level === 'number' && patch.level !== existing.level) {
           summaryBits.push(`Level ${existing.level} → ${patch.level}`);
@@ -1417,23 +1544,28 @@ export function App() {
         if (patch.alignment && patch.alignment !== existing.alignment) {
           summaryBits.push(`Alignment → ${patch.alignment}`);
         }
-        recordCampaignAutoEvent({
-          category: 'politics',
-          title: `Updated ruler ${patch.name?.trim() || existing.name}`,
-          details: summaryBits.join(' · '),
-          rulerId: id,
-          coalesceKey: `ruler:${id}`,
+        const changedFields = Object.keys(patch).sort().join(',');
+        return pushHistoryState(prev, {
+          ...prev.present,
+          rulers: prev.present.rulers.map((r) => (r.id === id ? { ...r, ...patch } : r)),
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'politics',
+            title: `Updated ruler ${patch.name?.trim() || existing.name}`,
+            details: summaryBits.join(' · '),
+            rulerId: id,
+            coalesceKey: `ruler:${id}:${changedFields}`,
+          }),
         });
-      }
+      });
     },
-    [rulers, recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const handleDeleteRuler = useCallback(
     (id: string) => {
-      const existing = rulers.find((r) => r.id === id);
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
+      setWorldHistory((prev) => {
+        const existing = prev.present.rulers.find((r) => r.id === id);
+        return pushHistoryState(prev, {
           ...prev.present,
           rulers: prev.present.rulers.filter((r) => r.id !== id),
           domains: prev.present.domains.map((d) => {
@@ -1451,17 +1583,17 @@ export function App() {
             }
             return next;
           }),
-        }),
-      );
-      setActiveRulerId((curr) => (curr === id ? null : curr));
-      if (existing) {
-        recordCampaignAutoEvent({
-          category: 'politics',
-          title: `Ruler removed: ${existing.name}`,
+          campaignClock: existing
+            ? withCampaignAutoEvent(prev.present.campaignClock, {
+                category: 'politics',
+                title: `Ruler removed: ${existing.name}`,
+              })
+            : prev.present.campaignClock,
         });
-      }
+      });
+      setActiveRulerId((curr) => (curr === id ? null : curr));
     },
-    [rulers, recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const handleMapFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1816,6 +1948,7 @@ export function App() {
   const handleUpdateSelectedHexes = useCallback(
     (updater: (current: HexRecord) => HexRecord) => {
       if (selectedCoords.length === 0) return;
+      const singleHex = selectedCoords.length === 1 ? hexKey(selectedCoords[0]) : null;
       setWorldHistory((prev) => {
         const layers = prev.present.hexLayers;
         const activeLayer = getLayerForResolution(layers, activeResolution);
@@ -1842,21 +1975,20 @@ export function App() {
         return pushHistoryState(prev, {
           ...prev.present,
           hexLayers: withUpdatedLayerForResolution(layers, activeResolution, updatedLayer),
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'demographics',
+            title: singleHex
+              ? `Updated ${activeResolution}-mi hex (${singleHex})`
+              : `Updated ${selectedCoords.length} × ${activeResolution}-mi hexes`,
+            hexKey: singleHex,
+            coalesceKey: singleHex
+              ? `hex:${activeResolution}:${singleHex}`
+              : `hexes:${activeResolution}:${selectedCoords.length}`,
+          }),
         });
       });
-      const singleHex = selectedCoords.length === 1 ? hexKey(selectedCoords[0]) : null;
-      recordCampaignAutoEvent({
-        category: 'demographics',
-        title: singleHex
-          ? `Updated ${activeResolution}-mi hex (${singleHex})`
-          : `Updated ${selectedCoords.length} × ${activeResolution}-mi hexes`,
-        hexKey: singleHex,
-        coalesceKey: singleHex
-          ? `hex:${activeResolution}:${singleHex}`
-          : `hexes:${activeResolution}:${selectedCoords.length}`,
-      });
     },
-    [selectedCoords, activeResolution, hexGridConfig, calibration, recordCampaignAutoEvent],
+    [selectedCoords, activeResolution, hexGridConfig, calibration, withCampaignAutoEvent],
   );
 
   const createSettlementRecordAtPoint = useCallback(
@@ -1907,18 +2039,18 @@ export function App() {
         pushHistoryState(prev, {
           ...prev.present,
           settlements: [...prev.present.settlements, created],
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'settlement',
+            title: `Settlement founded: ${created.name}`,
+            details: `${created.urbanFamilies.toLocaleString()} urban fam at ${activeResolution}-mi hex (${targetKey})`,
+            settlementId: created.id,
+            hexKey: targetKey,
+          }),
         }),
       );
 
       setShowSettlements(true);
       setSelectedEntity({ kind: 'settlement', id: created.id });
-      recordCampaignAutoEvent({
-        category: 'settlement',
-        title: `Settlement founded: ${created.name}`,
-        details: `${created.urbanFamilies.toLocaleString()} urban fam at ${activeResolution}-mi hex (${targetKey})`,
-        settlementId: created.id,
-        hexKey: targetKey,
-      });
     },
     [
       settlements,
@@ -1927,7 +2059,7 @@ export function App() {
       activeResolution,
       calibration,
       createSettlementRecordAtPoint,
-      recordCampaignAutoEvent,
+      withCampaignAutoEvent,
     ],
   );
 
@@ -1965,16 +2097,9 @@ export function App() {
 
   const handleUpdateSettlement = useCallback(
     (id: string, patch: Partial<SettlementRecord>) => {
-      const existing = settlements.find((s) => s.id === id);
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
-          ...prev.present,
-          settlements: prev.present.settlements.map((s) =>
-            s.id === id ? { ...s, ...patch } : s,
-          ),
-        }),
-      );
-      if (existing) {
+      setWorldHistory((prev) => {
+        const existing = prev.present.settlements.find((s) => s.id === id);
+        if (!existing) return prev;
         const bits: string[] = [];
         if (typeof patch.urbanFamilies === 'number' && patch.urbanFamilies !== existing.urbanFamilies) {
           bits.push(
@@ -1987,23 +2112,30 @@ export function App() {
         ) {
           bits.push(`Stronghold ${patch.strongholdValueGp.toLocaleString()} gp`);
         }
-        recordCampaignAutoEvent({
-          category: 'settlement',
-          title: `Updated settlement ${patch.name?.trim() || existing.name}`,
-          details: bits.join(' · '),
-          settlementId: id,
-          coalesceKey: `settlement:${id}`,
+        const changedFields = Object.keys(patch).sort().join(',');
+        return pushHistoryState(prev, {
+          ...prev.present,
+          settlements: prev.present.settlements.map((s) =>
+            s.id === id ? { ...s, ...patch } : s,
+          ),
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'settlement',
+            title: `Updated settlement ${patch.name?.trim() || existing.name}`,
+            details: bits.join(' · '),
+            settlementId: id,
+            coalesceKey: `settlement:${id}:${changedFields}`,
+          }),
         });
-      }
+      });
     },
-    [settlements, recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const handleDeleteSettlement = useCallback(
     (id: string) => {
-      const existing = settlements.find((s) => s.id === id);
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
+      setWorldHistory((prev) => {
+        const existing = prev.present.settlements.find((s) => s.id === id);
+        return pushHistoryState(prev, {
           ...prev.present,
           settlements: prev.present.settlements.filter((s) => s.id !== id),
           domains: prev.present.domains.map((d) =>
@@ -2012,19 +2144,19 @@ export function App() {
           mines: prev.present.mines.map((m) =>
             m.linkedSettlementId === id ? { ...m, linkedSettlementId: null } : m,
           ),
-        }),
-      );
+          campaignClock: existing
+            ? withCampaignAutoEvent(prev.present.campaignClock, {
+                category: 'settlement',
+                title: `Settlement removed: ${existing.name}`,
+              })
+            : prev.present.campaignClock,
+        });
+      });
       setSelectedEntity((curr) =>
         curr?.kind === 'settlement' && curr.id === id ? null : curr,
       );
-      if (existing) {
-        recordCampaignAutoEvent({
-          category: 'settlement',
-          title: `Settlement removed: ${existing.name}`,
-        });
-      }
     },
-    [settlements, recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const createMineRecordAtPoint = useCallback(
@@ -2052,31 +2184,26 @@ export function App() {
         pushHistoryState(prev, {
           ...prev.present,
           mines: [...prev.present.mines, created],
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'mining',
+            title: `Mine / quarry opened: ${created.name}`,
+            mineId: created.id,
+            hexKey: hexKey(coord),
+          }),
         }),
       );
       setShowMines(true);
       setSelectedEntity({ kind: 'mine', id: created.id });
       setStatusToast(`Added ${created.name} at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`);
-      recordCampaignAutoEvent({
-        category: 'mining',
-        title: `Mine / quarry opened: ${created.name}`,
-        mineId: created.id,
-        hexKey: hexKey(coord),
-      });
     },
-    [hexGridConfig, activeResolution, calibration, createMineRecordAtPoint, recordCampaignAutoEvent],
+    [hexGridConfig, activeResolution, calibration, createMineRecordAtPoint, withCampaignAutoEvent],
   );
 
   const handleUpdateMine = useCallback(
     (id: string, patch: Partial<MineRecord>) => {
-      const existing = mines.find((m) => m.id === id);
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
-          ...prev.present,
-          mines: prev.present.mines.map((m) => (m.id === id ? { ...m, ...patch } : m)),
-        }),
-      );
-      if (existing) {
+      setWorldHistory((prev) => {
+        const existing = prev.present.mines.find((m) => m.id === id);
+        if (!existing) return prev;
         const bits: string[] = [];
         if (
           typeof patch.assignedFamilies === 'number' &&
@@ -2084,36 +2211,41 @@ export function App() {
         ) {
           bits.push(`Miners ${existing.assignedFamilies} → ${patch.assignedFamilies} fam`);
         }
-        recordCampaignAutoEvent({
-          category: 'mining',
-          title: `Updated mine ${patch.name?.trim() || existing.name}`,
-          details: bits.join(' · '),
-          mineId: id,
-          coalesceKey: `mine:${id}`,
+        const changedFields = Object.keys(patch).sort().join(',');
+        return pushHistoryState(prev, {
+          ...prev.present,
+          mines: prev.present.mines.map((m) => (m.id === id ? { ...m, ...patch } : m)),
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'mining',
+            title: `Updated mine ${patch.name?.trim() || existing.name}`,
+            details: bits.join(' · '),
+            mineId: id,
+            coalesceKey: `mine:${id}:${changedFields}`,
+          }),
         });
-      }
+      });
     },
-    [mines, recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const handleDeleteMine = useCallback(
     (id: string) => {
-      const existing = mines.find((m) => m.id === id);
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
+      setWorldHistory((prev) => {
+        const existing = prev.present.mines.find((m) => m.id === id);
+        return pushHistoryState(prev, {
           ...prev.present,
           mines: prev.present.mines.filter((m) => m.id !== id),
-        }),
-      );
-      setSelectedEntity((curr) => (curr?.kind === 'mine' && curr.id === id ? null : curr));
-      if (existing) {
-        recordCampaignAutoEvent({
-          category: 'mining',
-          title: `Mine / quarry closed: ${existing.name}`,
+          campaignClock: existing
+            ? withCampaignAutoEvent(prev.present.campaignClock, {
+                category: 'mining',
+                title: `Mine / quarry closed: ${existing.name}`,
+              })
+            : prev.present.campaignClock,
         });
-      }
+      });
+      setSelectedEntity((curr) => (curr?.kind === 'mine' && curr.id === id ? null : curr));
     },
-    [mines, recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const handleAddFeatureOnHex = useCallback(
@@ -2265,33 +2397,51 @@ export function App() {
         pushHistoryState(prev, {
           ...prev.present,
           domains: [...prev.present.domains, created],
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'politics',
+            title: `Domain created: ${created.name}`,
+            domainId: created.id,
+          }),
         }),
       );
       setActiveDomainId(created.id);
       setShowDomainBorders(true);
       setStatusToast(`Created domain "${created.name}".`);
-      recordCampaignAutoEvent({
-        category: 'politics',
-        title: `Domain created: ${created.name}`,
-        domainId: created.id,
-      });
     },
-    [recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const handleUpdateDomain = useCallback(
     (id: string, patch: Partial<DomainRecord>) => {
-      const existing = domains.find((d) => d.id === id);
-      let rejectedCycle = false;
       setWorldHistory((prev) => {
+        const existing = prev.present.domains.find((d) => d.id === id);
+        if (!existing) return prev;
         if (
           'liegeDomainId' in patch &&
           patch.liegeDomainId &&
           wouldCreateVassalCycle(prev.present.domains, id, patch.liegeDomainId)
         ) {
-          rejectedCycle = true;
           return prev;
         }
+        const isFiscalOnly = Object.keys(patch).length === 1 && 'fiscal' in patch;
+        const bits: string[] = [];
+        if ('liegeDomainId' in patch && patch.liegeDomainId !== (existing.liegeDomainId ?? null)) {
+          const liegeName = patch.liegeDomainId
+            ? prev.present.domains.find((d) => d.id === patch.liegeDomainId)?.name ??
+              patch.liegeDomainId
+            : 'Independent Sovereign';
+          bits.push(`Allegiance → ${liegeName}`);
+        }
+        if ('rulerId' in patch && patch.rulerId !== (existing.rulerId ?? null)) {
+          const rulerName = patch.rulerId
+            ? prev.present.rulers.find((r) => r.id === patch.rulerId)?.name ?? patch.rulerId
+            : 'Unassigned';
+          bits.push(`Ruler → ${rulerName}`);
+        }
+        if (patch.domainType && patch.domainType !== existing.domainType) {
+          bits.push(`Type → ${patch.domainType}`);
+        }
+        const changedFields = Object.keys(patch).sort().join(',');
         return pushHistoryState(prev, {
           ...prev.present,
           domains: prev.present.domains.map((d) => {
@@ -2307,38 +2457,19 @@ export function App() {
               tags: normalizeTags(next.tags),
             };
           }),
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: isFiscalOnly ? 'economy' : 'politics',
+            title: isFiscalOnly
+              ? `Updated fiscal policy for ${existing.name}`
+              : `Updated domain ${patch.name?.trim() || existing.name}`,
+            details: bits.join(' · '),
+            domainId: id,
+            coalesceKey: isFiscalOnly ? `domain-fiscal:${id}` : `domain:${id}:${changedFields}`,
+          }),
         });
       });
-      if (existing && !rejectedCycle) {
-        const isFiscalOnly = Object.keys(patch).length === 1 && 'fiscal' in patch;
-        const bits: string[] = [];
-        if ('liegeDomainId' in patch && patch.liegeDomainId !== (existing.liegeDomainId ?? null)) {
-          const liegeName = patch.liegeDomainId
-            ? domains.find((d) => d.id === patch.liegeDomainId)?.name ?? patch.liegeDomainId
-            : 'Independent Sovereign';
-          bits.push(`Allegiance → ${liegeName}`);
-        }
-        if ('rulerId' in patch && patch.rulerId !== (existing.rulerId ?? null)) {
-          const rulerName = patch.rulerId
-            ? rulers.find((r) => r.id === patch.rulerId)?.name ?? patch.rulerId
-            : 'Unassigned';
-          bits.push(`Ruler → ${rulerName}`);
-        }
-        if (patch.domainType && patch.domainType !== existing.domainType) {
-          bits.push(`Type → ${patch.domainType}`);
-        }
-        recordCampaignAutoEvent({
-          category: isFiscalOnly ? 'economy' : 'politics',
-          title: isFiscalOnly
-            ? `Updated fiscal policy for ${existing.name}`
-            : `Updated domain ${patch.name?.trim() || existing.name}`,
-          details: bits.join(' · '),
-          domainId: id,
-          coalesceKey: isFiscalOnly ? `domain-fiscal:${id}` : `domain:${id}`,
-        });
-      }
     },
-    [domains, rulers, recordCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const reconcileHalfDemographicsWithTerritories = useCallback(
@@ -2389,6 +2520,7 @@ export function App() {
       const deleted = domains.find((d) => d.id === id);
       const remaining = domains.filter((d) => d.id !== id);
       setWorldHistory((prev) => {
+        const target = prev.present.domains.find((d) => d.id === id);
         const cleaned = removeDomainCascade(
           prev.present.domains,
           prev.present.domainTerritories,
@@ -2416,6 +2548,12 @@ export function App() {
                 }
               : m,
           ),
+          campaignClock: target
+            ? withCampaignAutoEvent(prev.present.campaignClock, {
+                category: 'politics',
+                title: `Domain dissolved: ${target.name}`,
+              })
+            : prev.present.campaignClock,
         });
       });
       if (activeDomainId === id) {
@@ -2426,10 +2564,6 @@ export function App() {
       }
       if (deleted) {
         setStatusToast(`Deleted domain "${deleted.name}" and unassigned its territory.`);
-        recordCampaignAutoEvent({
-          category: 'politics',
-          title: `Domain dissolved: ${deleted.name}`,
-        });
       }
     },
     [
@@ -2437,7 +2571,7 @@ export function App() {
       activeDomainId,
       interactionMode,
       reconcileHalfDemographicsWithTerritories,
-      recordCampaignAutoEvent,
+      withCampaignAutoEvent,
     ],
   );
 
@@ -2521,26 +2655,26 @@ export function App() {
           return prev;
         }
 
+        const targetDomain = prev.present.domains.find((d) => d.id === domainId);
         return commitGestureHistoryState(
           prev,
           {
             ...prev.present,
             hexLayers: nextLayers,
             domainTerritories: nextTerritories,
+            campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+              category: 'territory',
+              title: `Territory updated for ${targetDomain?.name ?? 'domain'}`,
+              details: `Assigned ${eligibleTargets.length} piece${eligibleTargets.length === 1 ? '' : 's'}`,
+              domainId,
+              coalesceKey: `territory-assign:${domainId}`,
+            }),
           },
           domainBrushBaselineRef.current,
         );
       });
 
       setShowDomainBorders(true);
-      const targetDomain = domains.find((d) => d.id === domainId);
-      recordCampaignAutoEvent({
-        category: 'territory',
-        title: `Territory updated for ${targetDomain?.name ?? 'domain'}`,
-        details: `Assigned ${eligibleTargets.length} piece${eligibleTargets.length === 1 ? '' : 's'}`,
-        domainId,
-        coalesceKey: `territory-assign:${domainId}`,
-      });
       if (skippedCount > 0) {
         setStatusToast(
           `Assigned ${eligibleTargets.length} piece${eligibleTargets.length === 1 ? '' : 's'} (skipped ${skippedCount} non-civilized hex${skippedCount === 1 ? '' : 'es'}).`,
@@ -2548,13 +2682,12 @@ export function App() {
       }
     },
     [
-      domains,
       hexLayers,
       hexGridConfig,
       calibration,
       autoEnableUncivilizedDomains,
       reconcileHalfDemographicsWithTerritories,
-      recordCampaignAutoEvent,
+      withCampaignAutoEvent,
     ],
   );
 
@@ -2580,18 +2713,34 @@ export function App() {
               p.domainId === prev.present.domainTerritories[idx].domainId,
           );
         if (unchanged && nextLayers === prev.present.hexLayers) return prev;
+        const removedCount = Math.max(
+          1,
+          Math.abs(prev.present.domainTerritories.length - nextTerritories.length),
+        );
+        const targetDomain = filterDomainId
+          ? prev.present.domains.find((d) => d.id === filterDomainId)
+          : null;
         return commitGestureHistoryState(
           prev,
           {
             ...prev.present,
             hexLayers: nextLayers,
             domainTerritories: nextTerritories,
+            campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+              category: 'territory',
+              title: targetDomain
+                ? `Territory unassigned from ${targetDomain.name}`
+                : 'Territory unassigned',
+              details: `Removed ${removedCount} piece${removedCount === 1 ? '' : 's'}`,
+              ...(filterDomainId ? { domainId: filterDomainId } : {}),
+              coalesceKey: `territory-unassign:${filterDomainId ?? 'all'}`,
+            }),
           },
           domainBrushBaselineRef.current,
         );
       });
     },
-    [reconcileHalfDemographicsWithTerritories],
+    [reconcileHalfDemographicsWithTerritories, withCampaignAutoEvent],
   );
 
   const handleDomainBrushStrokeStart = useCallback(() => {
@@ -3751,6 +3900,7 @@ export function App() {
             hexGridConfig={hexGridConfig}
             calibration={calibration}
             onChangeSimulationRules={setSimulationRules}
+            onSwitchWorkspaceMode={handleSwitchWorkspaceMode}
             onApplyMonthlyTurn={handleApplyMonthlyTurn}
             onOpenDomain={(domId) => {
               setActiveDomainId(domId);
@@ -3792,6 +3942,7 @@ export function App() {
             realmNetwork={feudalRealmNetwork}
             politicsRules={politicsRules}
             currentCampaignYear={campaignClock.currentDate.year}
+            workspaceMode={campaignClock.workspaceMode}
             domainSummaries={domainSummaries}
             domainDemographics={domainDemographics}
             domainEconomies={domainEconomies}
