@@ -1295,4 +1295,81 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.campaignClock.events).toHaveLength(1);
     expect(reparsed.campaignClock.events[0].title).toBe('Spring Border Skirmish');
   });
+
+  it('migrates schemaVersion 9 to v10 cleanly and round-trips Stage 11 simulationRules and domain/city currentMoraleScore', () => {
+    const legacyV9Json = JSON.stringify({
+      schemaVersion: 9,
+      app: 'C1028',
+      campaignName: 'Arrat v9',
+      updatedAt: '2026-12-04T15:45:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {},
+      hexes3mi: {},
+      hexes1mi: {},
+      settlements: [
+        {
+          id: 'stl-metro',
+          name: 'Grand City',
+          x: 400,
+          y: 400,
+          settlementType: 'small_city',
+          urbanFamilies: 3200,
+          marketClassOverride: null,
+          isFortified: true,
+          source: 'manual',
+          tags: [],
+          notes: '',
+        },
+      ],
+      features: [],
+      customFeatureTemplates: [],
+      domains: [
+        {
+          id: 'dom-crown',
+          name: 'Crownlands',
+          kind: 'kingdom',
+          customKindLabel: '',
+          classification: 'civilized',
+          color: '#c94c4c',
+          seatSettlementId: 'stl-metro',
+          tags: [],
+          notes: '',
+        },
+      ],
+      domainTerritories: [],
+      rulers: [],
+      politicsRules: {},
+      demographicRules: {},
+      mines: [],
+      miningRules: {},
+      campaignClock: {
+        workspaceMode: 'campaign',
+        currentDate: { day: 1, month: 5, year: 1028 },
+        startDate: { day: 1, month: 1, year: 1028 },
+        calendarMode: 'standard',
+      },
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV9Json);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(migrated.simulationRules.enableIndependentCityMorale).toBe(true);
+    expect(migrated.simulationRules.independentCityMoraleMinFamilies).toBe(2500);
+    expect(migrated.simulationRules.useStagnantDomainsRule).toBe(false);
+
+    migrated.domains[0].currentMoraleScore = 3;
+    migrated.settlements[0].currentMoraleScore = -2;
+    migrated.simulationRules.independentCityMoraleMinFamilies = 2000;
+    migrated.simulationRules.useStagnantDomainsRule = true;
+    migrated.simulationRules.defaultCalamityPenalty = -1;
+
+    const roundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
+    expect(roundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(roundTrip.domains[0].currentMoraleScore).toBe(3);
+    expect(roundTrip.settlements[0].currentMoraleScore).toBe(-2);
+    expect(roundTrip.simulationRules.independentCityMoraleMinFamilies).toBe(2000);
+    expect(roundTrip.simulationRules.useStagnantDomainsRule).toBe(true);
+    expect(roundTrip.simulationRules.defaultCalamityPenalty).toBe(-1);
+  });
 });

@@ -190,12 +190,28 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
   - **Optional Elven-under-Human Loyalty Modifier (GM Ruling 2026-11-29):** negative loyalty modifiers for Elven vassals under a Human overlord are **OFF by default** (`PoliticsRulesConfig.enableElvenUnderHumanLoyaltyPenalty = false`) and apply only when explicitly toggled on by the GM.
   - **Titles of Nobility (`RR` pp. 343, 346):** auto-derived across 7 tiers (`Baron → Emperor`, with 5 cultural naming sets: Common, Auran, Argollëan Elven, Somirean, Jutlandic) and non-destructive per-domain override.
 
+### 3.10 Monthly Domain Morale, Independent City Morale & Population Growth (`RR` pp. 339–340, 348–353 — Stage 11 Implemented, `schemaVersion: 10`)
+- **Current Domain Morale (`RR` pp. 348–351):** integer score `-4` (**Rebellious**) through `+4` (**Stalwart**), defaulting to the domain's Base Domain Morale (`RR` pp. 347–348 + Stage 8 Freedom Morale).
+- **Monthly `2d6` Domain Morale Roll (`RR` pp. 348–349):**
+  - Natural `2` always lowers morale by `2` (min `-4`); natural `12` always raises morale by `2` (max `+4`).
+  - Adjusted `≤ 2`: `-2`; `3–5`: `-1`; `6–8`: shift `1` step toward Base Morale; `9–11`: `+1`; `12+`: `+2`.
+  - **Repression Cap (`RR` p. 349):** deploying troops to repress peasantry (`+1` roll mod per `gp/fam`) caps resulting current morale at `0` (**Apathetic**).
+  - **Monthly Modifiers (`RR` p. 349):** auto-derived from fiscal settings (garrison `< 2 gp/fam`, liturgies vs. `1 gp/fam`, taxes vs. `2 gp/fam`, unpaid tithes `-1`) plus per-domain GM situational flags (administering `+1`, repression `+1/gp`, occupation `0` first month then `-1/mo` max `-4`, pillage `-4` non-stacking with occupation, new alignment religion `-4` first mo / `-2` ongoing, calamity `-1..-4`, custom GM mod).
+- **Monthly Peasant Population Growth & Shrinkage (`RR` pp. 339–340, 350–353):**
+  - **Natural rolls (`RR` p. 340):** paired exploding `Nd10!` gain and `Nd10!` loss where `N = ceil(ruralFamilies / 1000)` (skipped at morale `0` when optional **Stagnant Domains** toggle is enabled; gain is `0` at Rebellious `-4`).
+  - **Morale growth/shrinkage (`RR` pp. 350–351):** `±(|morale| × N)d10` extra families per month (`+1d10..+4d10` per `1,000` fam at `+1..+4`; `-1d10..-4d10` per `1,000` fam at `-1..-4`).
+  - **Prestige Immigration (`RR` pp. 340, 353):** optional active adventuring/raiding bonus across 6 size brackets (`1–100: +5d20`, `101–200: +5d10`, `201–300: +4d10`, `301–400: +3d10`, `401–500: +2d10`, `501+: +1d10`) with domain-type category shifts (`dwarven +1`, `elven +2`, `barbarian -2`).
+  - **Agricultural Investment (`RR` p. 339):** optional `+1d10` families per `1,000 gp` spent (blocked at `-4` Rebellious).
+  - Positive growth clamps at remaining domain rural carrying capacity; approved rural deltas distribute proportionally across owned populated hexes while conserving exact 4-category serfdom & church share ratios.
+- **Independent City Morale (C1028 Homebrew, §3.6):** settlements with `urbanFamilies ≥ independentCityMoraleMinFamilies` (default `2,500` = Class III Small City cutoff, GM-configurable in `SimulationRulesConfig`) maintain their own independent `currentMoraleScore` and roll their own `2d6` monthly morale check using settlement urban tax & self-paid liturgy settings.
+- **GM Control:** all rolls use an inspectable deterministic seed and present full dice/modifier proposals with explicit GM overrides before applying or advancing the clock.
+
 ---
 
 ## 4. Open / Unresolved Rule Questions
 
 1. **Major-river growth-limit multiplier:** exact default multiplier value (configurable, currently `1.0`).
-2. **Separate city morale score (Stage 11):** exact default size threshold for independent urban morale (configurable).
+2. **Separate city morale score (Stage 11 — Implemented):** configurable threshold (`SimulationRulesConfig.independentCityMoraleMinFamilies`, default `2,500` urban families = Class III Small City; GM can adjust freely).
 3. **Church share rounding convention:** currently GM-configurable (`round` default, `floor`, `ceil`).
 
 *Resolved 2026-11-29 (see §3.5 & `docs/HUMAN_MINING_AND_BERGRECHT.md` §8):* medieval human mining efficiency (`0.70×` Dwarf Gross → `FT_LR 9–17`, `Seas_LR 5–8`), toggleable Seasonal *Bergsmän* ag-cap slot (`1.0` default / `0.5`), split default *Bergrecht* charter tiers (T2 Iron/Copper/Stone, T3 Silver/Gold/Gems/Salt), selectable *Bergregal* royalty preset with inline UI descriptions (Saxon `10%+5%` default vs. Bohemian `12.5%+10%`), toggleable quarry transport friction in campaign map setup, woodland coppice cap (`100` FT / `200` Seasonal before Despoiling), and timeline-gated human hydraulic improvements (`+2 gp` FT / `+1 gp` Seasonal when water blast furnaces & stamp-mills are unlocked; Dwarves always have them up to `+4 gp`).

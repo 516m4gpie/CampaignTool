@@ -1,0 +1,827 @@
+import { useMemo, useState } from 'react';
+import {
+  formatCampaignDate,
+  type CampaignClockState,
+} from '../campaign/campaignClock';
+import type { SettlementRecord } from '../campaign/worldEntities';
+import type { DomainRecord, DomainTerritoryPiece } from '../politics/domains';
+import { findDirectDomainAtPoint } from '../politics/domains';
+import type { PoliticsRulesConfig, RulerCharacterRecord } from '../politics/politicsTypes';
+import type { FeudalRealmNetwork } from '../politics/rulers';
+import type { HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
+import type { DomainDemographicSummary } from '../simulation/demographicTypes';
+import type { DomainFiscalLedger } from '../simulation/economyTypes';
+import {
+  MORALE_LEVEL_CATALOG,
+  clampMoraleScore,
+  createDefaultDomainMonthlyTurnInputs,
+  getMoraleLevelMeta,
+  proposeCityMonthlyTurn,
+  proposeDomainMonthlyTurn,
+  type CityMonthlyMoraleProposal,
+  type DomainMonthlyTurnInputs,
+  type DomainMonthlyTurnProposal,
+  type NewReligionMode,
+  type SimulationRulesConfig,
+} from '../simulation/moraleSimulation';
+
+export interface ApprovedMonthlyTurnPayload {
+  seed: string;
+  advanceMonthOnApply: boolean;
+  domainResults: Array<{
+    domainId: string;
+    domainName: string;
+    startingMorale: number;
+    finalMorale: number;
+    proposedMorale: number;
+    finalRuralDelta: number;
+    proposedRuralDelta: number;
+    moraleNote: string;
+    growthSummary: string;
+  }>;
+  cityResults: Array<{
+    settlementId: string;
+    settlementName: string;
+    startingMorale: number;
+    finalMorale: number;
+    proposedMorale: number;
+    moraleNote: string;
+  }>;
+}
+
+interface MonthlyTurnPanelProps {
+  campaignName: string;
+  clock: CampaignClockState;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  rulers: readonly RulerCharacterRecord[];
+  settlements: readonly SettlementRecord[];
+  realmNetwork: FeudalRealmNetwork;
+  domainDemographics: ReadonlyMap<string, DomainDemographicSummary>;
+  domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
+  politicsRules: PoliticsRulesConfig;
+  simulationRules: SimulationRulesConfig;
+  hexGridConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  onChangeSimulationRules: (next: SimulationRulesConfig) => void;
+  onApplyMonthlyTurn: (payload: ApprovedMonthlyTurnPayload) => void;
+  onOpenDomain: (domainId: string) => void;
+  onClose: () => void;
+}
+
+function formatSigned(n: number): string {
+  return `${n >= 0 ? '+' : ''}${n}`;
+}
+
+export function MonthlyTurnPanel({
+  campaignName,
+  clock,
+  domains,
+  territories,
+  rulers,
+  settlements,
+  realmNetwork,
+  domainDemographics,
+  domainEconomies,
+  politicsRules,
+  simulationRules,
+  hexGridConfig,
+  calibration,
+  onChangeSimulationRules,
+  onApplyMonthlyTurn,
+  onOpenDomain,
+  onClose,
+}: MonthlyTurnPanelProps) {
+  const dateStr = formatCampaignDate(clock.currentDate);
+  const [rollNonce, setRollNonce] = useState(1);
+  const [customSeed, setCustomSeed] = useState('');
+  const [rulesExpanded, setRulesExpanded] = useState(false);
+  const [advanceMonthOnApply, setAdvanceMonthOnApply] = useState(
+    clock.workspaceMode === 'campaign',
+  );
+  const [expandedInputDomainIds, setExpandedInputDomainIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+
+  // Per-domain monthly situational inputs & GM proposal overrides
+  const [inputsByDomainId, setInputsByDomainId] = useState<
+    Record<string, DomainMonthlyTurnInputs>
+  >({});
+  const [moraleOverrides, setMoraleOverrides] = useState<Record<string, number>>({});
+  const [ruralDeltaOverrides, setRuralDeltaOverrides] = useState<Record<string, number>>({});
+  const [cityMoraleOverrides, setCityMoraleOverrides] = useState<Record<string, number>>({});
+
+  const effectiveSeed = customSeed.trim() || `${campaignName}|${dateStr}|turn-${rollNonce}`;
+
+  const domainById = useMemo(() => new Map(domains.map((d) => [d.id, d])), [domains]);
+  const rulerById = useMemo(() => new Map(rulers.map((r) => [r.id, r])), [rulers]);
+
+  const getDomainInputs = (domainId: string): DomainMonthlyTurnInputs =>
+    inputsByDomainId[domainId] ?? createDefaultDomainMonthlyTurnInputs(simulationRules);
+
+  const patchDomainInputs = (
+    domainId: string,
+    patch: Partial<DomainMonthlyTurnInputs>,
+  ) => {
+    setInputsByDomainId((prev) => ({
+      ...prev,
+      [domainId]: {
+        ...(prev[domainId] ?? createDefaultDomainMonthlyTurnInputs(simulationRules)),
+        ...patch,
+      },
+    }));
+  };
+
+  // Compute deterministic seeded proposals for every domain
+  const domainProposals = useMemo<DomainMonthlyTurnProposal[]>(() => {
+    return domains.map((domain) => {
+      const ruler = domain.rulerId ? rulerById.get(domain.rulerId) ?? null : null;
+      const liegeDomain = domain.liegeDomainId
+        ? domainById.get(domain.liegeDomainId) ?? null
+        : null;
+      const realmNode = realmNetwork.byDomainId.get(domain.id) ?? null;
+      const demo = domainDemographics.get(domain.id) ?? null;
+      const ledger = domainEconomies.get(domain.id) ?? null;
+      const inputs =
+        inputsByDomainId[domain.id] ?? createDefaultDomainMonthlyTurnInputs(simulationRules);
+      return proposeDomainMonthlyTurn({
+        domain,
+        ruler,
+        liegeDomain,
+        realmNode,
+        demo,
+        ledger,
+        politicsRules,
+        simulationRules,
+        inputs,
+        seed: effectiveSeed,
+      });
+    });
+  }, [
+    domains,
+    rulerById,
+    domainById,
+    realmNetwork,
+    domainDemographics,
+    domainEconomies,
+    politicsRules,
+    simulationRules,
+    inputsByDomainId,
+    effectiveSeed,
+  ]);
+
+  const proposalByDomainId = useMemo(
+    () => new Map(domainProposals.map((p) => [p.domainId, p])),
+    [domainProposals],
+  );
+
+  // Compute C1028 Independent City Morale proposals for qualifying large cities
+  const cityProposals = useMemo<CityMonthlyMoraleProposal[]>(() => {
+    if (!simulationRules.enableIndependentCityMorale) return [];
+    const qualifying = settlements.filter(
+      (s) => s.urbanFamilies >= simulationRules.independentCityMoraleMinFamilies,
+    );
+    return qualifying.map((stl) => {
+      let owningDomainId = stl.domainIdOverride ?? null;
+      if (!owningDomainId) {
+        const hit = findDirectDomainAtPoint(
+          { x: stl.x, y: stl.y },
+          territories,
+          hexGridConfig,
+          calibration,
+        );
+        owningDomainId = hit?.domainId ?? null;
+      }
+      const owningDomain = owningDomainId ? domainById.get(owningDomainId) ?? null : null;
+      const owningProposal = owningDomainId ? proposalByDomainId.get(owningDomainId) ?? null : null;
+      const owningLedger = owningDomainId ? domainEconomies.get(owningDomainId) ?? null : null;
+      const domainInputs = owningDomainId
+        ? inputsByDomainId[owningDomainId] ?? createDefaultDomainMonthlyTurnInputs(simulationRules)
+        : createDefaultDomainMonthlyTurnInputs(simulationRules);
+
+      return proposeCityMonthlyTurn({
+        settlement: stl,
+        owningDomain,
+        owningDomainBaseMorale: owningProposal?.baseMoraleBreakdown.totalBaseMorale ?? 0,
+        owningDomainLedger: owningLedger,
+        domainInputs,
+        seed: effectiveSeed,
+      });
+    });
+  }, [
+    simulationRules,
+    settlements,
+    territories,
+    hexGridConfig,
+    calibration,
+    domainById,
+    proposalByDomainId,
+    domainEconomies,
+    inputsByDomainId,
+    effectiveSeed,
+  ]);
+
+  const handleReroll = () => {
+    setCustomSeed('');
+    setRollNonce((n) => n + 1);
+    setMoraleOverrides({});
+    setRuralDeltaOverrides({});
+    setCityMoraleOverrides({});
+  };
+
+  const handleApply = () => {
+    const payload: ApprovedMonthlyTurnPayload = {
+      seed: effectiveSeed,
+      advanceMonthOnApply,
+      domainResults: domainProposals.map((p) => {
+        const finalMorale =
+          typeof moraleOverrides[p.domainId] === 'number'
+            ? clampMoraleScore(moraleOverrides[p.domainId])
+            : p.moraleRoll.proposedMorale;
+        const finalRuralDelta =
+          typeof ruralDeltaOverrides[p.domainId] === 'number' &&
+          Number.isFinite(ruralDeltaOverrides[p.domainId])
+            ? Math.round(ruralDeltaOverrides[p.domainId])
+            : p.populationGrowth.proposedDelta;
+        return {
+          domainId: p.domainId,
+          domainName: p.domainName,
+          startingMorale: p.moraleRoll.startingMorale,
+          finalMorale,
+          proposedMorale: p.moraleRoll.proposedMorale,
+          finalRuralDelta,
+          proposedRuralDelta: p.populationGrowth.proposedDelta,
+          moraleNote: p.moraleRoll.outcomeNote,
+          growthSummary: p.populationGrowth.formulaSummary,
+        };
+      }),
+      cityResults: cityProposals.map((c) => {
+        const finalMorale =
+          typeof cityMoraleOverrides[c.settlementId] === 'number'
+            ? clampMoraleScore(cityMoraleOverrides[c.settlementId])
+            : c.moraleRoll.proposedMorale;
+        return {
+          settlementId: c.settlementId,
+          settlementName: c.settlementName,
+          startingMorale: c.moraleRoll.startingMorale,
+          finalMorale,
+          proposedMorale: c.moraleRoll.proposedMorale,
+          moraleNote: c.moraleRoll.outcomeNote,
+        };
+      }),
+    };
+    onApplyMonthlyTurn(payload);
+    setRollNonce((n) => n + 1);
+    setMoraleOverrides({});
+    setRuralDeltaOverrides({});
+    setCityMoraleOverrides({});
+  };
+
+  const toggleDomainInputs = (domainId: string) => {
+    setExpandedInputDomainIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(domainId)) next.delete(domainId);
+      else next.add(domainId);
+      return next;
+    });
+  };
+
+  return (
+    <aside
+      id="monthly-turn-panel"
+      className="controls-drawer controls-drawer--wide"
+      aria-label="Stage 11 Monthly Morale and Population Growth Turn Simulator"
+    >
+      <div className="drawer-header">
+        <div>
+          <h2 className="drawer-title">Monthly Morale &amp; Growth Turn</h2>
+          <p className="drawer-subtitle">
+            ACKS II RR pp. 339–340, 348–353 · Date {dateStr} · GM-adjudicated
+          </p>
+        </div>
+        <button
+          id="close-monthly-turn-panel-btn"
+          type="button"
+          className="btn-dismiss"
+          aria-label="Close Monthly Turn panel"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+
+      <div className="drawer-body">
+        {/* 1. Seed & Simulation Rules */}
+        <section className="drawer-section">
+          <div className="field-label-row">
+            <h3 className="section-heading">Turn Seed &amp; Rules</h3>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => setRulesExpanded((v) => !v)}
+            >
+              {rulesExpanded ? 'Hide Rules' : 'Simulation Rules'}
+            </button>
+          </div>
+
+          <div className="inline-input-row">
+            <input
+              id="turn-seed-input"
+              type="text"
+              className="text-input mono-value"
+              placeholder={effectiveSeed}
+              aria-label="Deterministic roll seed"
+              value={customSeed}
+              onChange={(e) => setCustomSeed(e.target.value)}
+            />
+            <button
+              id="reroll-monthly-turn-btn"
+              type="button"
+              className="btn btn-xs"
+              onClick={handleReroll}
+            >
+              Re-Roll Seed
+            </button>
+          </div>
+
+          <label className="toggle-row" htmlFor="turn-advance-month-toggle">
+            <span>Advance clock +1 month &amp; save checkpoint when applying turn</span>
+            <input
+              id="turn-advance-month-toggle"
+              type="checkbox"
+              checked={advanceMonthOnApply}
+              onChange={(e) => setAdvanceMonthOnApply(e.target.checked)}
+            />
+          </label>
+
+          {rulesExpanded && (
+            <div className="fiscal-settings-box">
+              <label className="toggle-row" htmlFor="sim-independent-city-toggle">
+                <span>C1028 Independent City Morale (RULES.md §3.6)</span>
+                <input
+                  id="sim-independent-city-toggle"
+                  type="checkbox"
+                  checked={simulationRules.enableIndependentCityMorale}
+                  onChange={(e) =>
+                    onChangeSimulationRules({
+                      ...simulationRules,
+                      enableIndependentCityMorale: e.target.checked,
+                    })
+                  }
+                />
+              </label>
+
+              {simulationRules.enableIndependentCityMorale && (
+                <div className="field-block">
+                  <label htmlFor="sim-city-threshold-input">
+                    Minimum Urban Families for Independent City Morale
+                  </label>
+                  <input
+                    id="sim-city-threshold-input"
+                    type="number"
+                    min={75}
+                    max={100000}
+                    step={250}
+                    className="num-input"
+                    value={simulationRules.independentCityMoraleMinFamilies}
+                    onChange={(e) => {
+                      const n = Number.parseInt(e.target.value, 10);
+                      if (Number.isFinite(n)) {
+                        onChangeSimulationRules({
+                          ...simulationRules,
+                          independentCityMoraleMinFamilies: Math.max(75, Math.min(100000, n)),
+                        });
+                      }
+                    }}
+                  />
+                </div>
+              )}
+
+              <label className="toggle-row" htmlFor="sim-stagnant-toggle">
+                <span>Stagnant Domains rule (morale 0 skips paired 1d10!, RR p. 340)</span>
+                <input
+                  id="sim-stagnant-toggle"
+                  type="checkbox"
+                  checked={simulationRules.useStagnantDomainsRule}
+                  onChange={(e) =>
+                    onChangeSimulationRules({
+                      ...simulationRules,
+                      useStagnantDomainsRule: e.target.checked,
+                    })
+                  }
+                />
+              </label>
+
+              <div className="field-block">
+                <label htmlFor="sim-default-calamity-select">
+                  Default Monthly Calamity Modifier (RR p. 349)
+                </label>
+                <select
+                  id="sim-default-calamity-select"
+                  className="select-input"
+                  value={simulationRules.defaultCalamityPenalty}
+                  onChange={(e) =>
+                    onChangeSimulationRules({
+                      ...simulationRules,
+                      defaultCalamityPenalty: Number.parseInt(e.target.value, 10) || 0,
+                    })
+                  }
+                >
+                  <option value={0}>0 (None — roll/adjudicate manually)</option>
+                  <option value={-1}>−1 (Optional RR p. 349 default for NPC realms)</option>
+                  <option value={-2}>−2 (Major regional calamity)</option>
+                  <option value={-3}>−3 (Severe calamity)</option>
+                  <option value={-4}>−4 (Cataclysm)</option>
+                </select>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 2. Domain Monthly Proposals */}
+        <section className="drawer-section">
+          <div className="field-label-row">
+            <h3 className="section-heading">Domains ({domainProposals.length})</h3>
+            <span className="muted-inline">Inspect &amp; override before applying</span>
+          </div>
+
+          {domainProposals.length === 0 ? (
+            <p className="field-hint">
+              No domains exist yet. Create domains and assign populated hexes before running a
+              monthly turn.
+            </p>
+          ) : (
+            <div id="monthly-turn-domain-list" className="chronicle-list" style={{ maxHeight: 460 }}>
+              {domainProposals.map((prop) => {
+                const inputs = getDomainInputs(prop.domainId);
+                const isExpanded = expandedInputDomainIds.has(prop.domainId);
+                const finalMorale =
+                  typeof moraleOverrides[prop.domainId] === 'number'
+                    ? clampMoraleScore(moraleOverrides[prop.domainId])
+                    : prop.moraleRoll.proposedMorale;
+                const finalRuralDelta =
+                  typeof ruralDeltaOverrides[prop.domainId] === 'number'
+                    ? ruralDeltaOverrides[prop.domainId]
+                    : prop.populationGrowth.proposedDelta;
+                const finalMeta = getMoraleLevelMeta(finalMorale);
+                const mr = prop.moraleRoll;
+                const pg = prop.populationGrowth;
+
+                return (
+                  <div key={prop.domainId} className="chronicle-item">
+                    <div className="chronicle-item-header">
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={() => onOpenDomain(prop.domainId)}
+                      >
+                        <strong>{prop.domainName}</strong>
+                      </button>
+                      <span className="inline-check">
+                        <span
+                          className={`domain-pill ${
+                            finalMorale >= 1
+                              ? 'domain-pill--enabled'
+                              : finalMorale === 0
+                                ? 'domain-pill--mixed'
+                                : 'domain-pill--disabled'
+                          }`}
+                        >
+                          {formatSigned(finalMorale)} {finalMeta.label}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          onClick={() => toggleDomainInputs(prop.domainId)}
+                        >
+                          {isExpanded ? 'Hide Events' : 'Month Events'}
+                        </button>
+                      </span>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="fiscal-settings-box" style={{ marginTop: 4 }}>
+                        <label className="toggle-row">
+                          <span>Ruler / magistrate administered domain (+1 morale roll)</span>
+                          <input
+                            type="checkbox"
+                            checked={inputs.rulerAdministersDomain}
+                            onChange={(e) =>
+                              patchDomainInputs(prop.domainId, {
+                                rulerAdministersDomain: e.target.checked,
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="toggle-row">
+                          <span>Ruler actively adventured / raided (+prestige growth)</span>
+                          <input
+                            type="checkbox"
+                            checked={inputs.rulerAdventuredThisMonth}
+                            onChange={(e) =>
+                              patchDomainInputs(prop.domainId, {
+                                rulerAdventuredThisMonth: e.target.checked,
+                              })
+                            }
+                          />
+                        </label>
+                        <label className="toggle-row">
+                          <span>Pillaged by enemy army this month (−4 morale roll)</span>
+                          <input
+                            type="checkbox"
+                            checked={inputs.pillagedThisMonth}
+                            onChange={(e) =>
+                              patchDomainInputs(prop.domainId, {
+                                pillagedThisMonth: e.target.checked,
+                              })
+                            }
+                          />
+                        </label>
+
+                        <div className="two-col-inputs">
+                          <div className="field-block">
+                            <label>Repressing gp/fam (caps morale 0)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={6}
+                              step={1}
+                              className="num-input"
+                              value={inputs.repressingTroopsGpPerFam}
+                              onChange={(e) =>
+                                patchDomainInputs(prop.domainId, {
+                                  repressingTroopsGpPerFam: Math.max(
+                                    0,
+                                    Number.parseInt(e.target.value, 10) || 0,
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="field-block">
+                            <label>Ag Investment (gp · +1d10/1k)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1000}
+                              className="num-input"
+                              value={inputs.agriculturalInvestmentGp}
+                              onChange={(e) =>
+                                patchDomainInputs(prop.domainId, {
+                                  agriculturalInvestmentGp: Math.max(
+                                    0,
+                                    Number.parseInt(e.target.value, 10) || 0,
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <div className="two-col-inputs">
+                          <div className="field-block">
+                            <label>Occupation Months</label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={12}
+                              step={1}
+                              className="num-input"
+                              value={inputs.occupationMonths}
+                              onChange={(e) =>
+                                patchDomainInputs(prop.domainId, {
+                                  occupationMonths: Math.max(
+                                    0,
+                                    Number.parseInt(e.target.value, 10) || 0,
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="field-block">
+                            <label>New Religion</label>
+                            <select
+                              className="select-input"
+                              value={inputs.newReligionMode}
+                              onChange={(e) =>
+                                patchDomainInputs(prop.domainId, {
+                                  newReligionMode: e.target.value as NewReligionMode,
+                                })
+                              }
+                            >
+                              <option value="none">None</option>
+                              <option value="first_month">1st Month (−4)</option>
+                              <option value="ongoing">Ongoing (−2)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="two-col-inputs">
+                          <div className="field-block">
+                            <label>Calamity (−4..0)</label>
+                            <input
+                              type="number"
+                              min={-4}
+                              max={0}
+                              step={1}
+                              className="num-input"
+                              value={inputs.calamityPenalty}
+                              onChange={(e) =>
+                                patchDomainInputs(prop.domainId, {
+                                  calamityPenalty: Math.max(
+                                    -4,
+                                    Math.min(0, Number.parseInt(e.target.value, 10) || 0),
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="field-block">
+                            <label>Custom Roll Mod</label>
+                            <input
+                              type="number"
+                              min={-10}
+                              max={10}
+                              step={1}
+                              className="num-input"
+                              value={inputs.customMoraleRollMod}
+                              onChange={(e) =>
+                                patchDomainInputs(prop.domainId, {
+                                  customMoraleRollMod: Number.parseInt(e.target.value, 10) || 0,
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inspectable Morale & Growth Formulas */}
+                    <div className="chronicle-item-meta">
+                      <div>
+                        <strong>Morale Roll:</strong> 2d6 [{mr.die1}+{mr.die2}={mr.naturalTotal}]
+                        {mr.modifierBreakdown.length > 0
+                          ? ` ${mr.modifierBreakdown
+                              .map((m) => `${m.value >= 0 ? '+' : ''}${m.value} (${m.label})`)
+                              .join(' ')}`
+                          : ' (+0)'}{' '}
+                        → <strong>{mr.adjustedTotal}</strong> · {mr.outcomeNote}
+                      </div>
+                      <div>
+                        <strong>Growth:</strong> {pg.formulaSummary}
+                      </div>
+                      <div className="muted-inline">{finalMeta.summary}</div>
+                    </div>
+
+                    {/* Explicit GM Overrides before Apply */}
+                    <div className="two-col-inputs" style={{ marginTop: 4 }}>
+                      <div className="field-block">
+                        <label>Final Morale (GM override)</label>
+                        <select
+                          className="select-input"
+                          aria-label={`Final morale for ${prop.domainName}`}
+                          value={finalMorale}
+                          onChange={(e) =>
+                            setMoraleOverrides((prev) => ({
+                              ...prev,
+                              [prop.domainId]: Number.parseInt(e.target.value, 10),
+                            }))
+                          }
+                        >
+                          {MORALE_LEVEL_CATALOG.map((m) => (
+                            <option key={m.score} value={m.score}>
+                              {formatSigned(m.score)} {m.label}
+                              {m.score === mr.proposedMorale ? ' (rolled)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="field-block">
+                        <label>Final Rural Δ (fam)</label>
+                        <input
+                          type="number"
+                          step={1}
+                          className="num-input"
+                          aria-label={`Final rural family delta for ${prop.domainName}`}
+                          value={finalRuralDelta}
+                          onChange={(e) => {
+                            const n = Number.parseInt(e.target.value, 10);
+                            setRuralDeltaOverrides((prev) => ({
+                              ...prev,
+                              [prop.domainId]: Number.isFinite(n) ? n : 0,
+                            }));
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 3. C1028 Independent Large Cities Morale */}
+        {simulationRules.enableIndependentCityMorale && (
+          <section className="drawer-section">
+            <div className="field-label-row">
+              <h3 className="section-heading">
+                Independent Cities ({cityProposals.length})
+              </h3>
+              <span className="muted-inline">
+                ≥ {simulationRules.independentCityMoraleMinFamilies.toLocaleString()} urban fam
+              </span>
+            </div>
+
+            {cityProposals.length === 0 ? (
+              <p className="field-hint">
+                No settlements currently meet the{' '}
+                {simulationRules.independentCityMoraleMinFamilies.toLocaleString()}-family
+                threshold for independent city morale.
+              </p>
+            ) : (
+              <div id="monthly-turn-city-list" className="chronicle-list">
+                {cityProposals.map((cp) => {
+                  const finalMorale =
+                    typeof cityMoraleOverrides[cp.settlementId] === 'number'
+                      ? clampMoraleScore(cityMoraleOverrides[cp.settlementId])
+                      : cp.moraleRoll.proposedMorale;
+                  const meta = getMoraleLevelMeta(finalMorale);
+                  return (
+                    <div key={cp.settlementId} className="chronicle-item">
+                      <div className="chronicle-item-header">
+                        <span>
+                          <strong>{cp.settlementName}</strong>{' '}
+                          <span className="muted-inline">
+                            ({cp.urbanFamilies.toLocaleString()} fam · {cp.domainName})
+                          </span>
+                        </span>
+                        <span
+                          className={`domain-pill ${
+                            finalMorale >= 1
+                              ? 'domain-pill--enabled'
+                              : finalMorale === 0
+                                ? 'domain-pill--mixed'
+                                : 'domain-pill--disabled'
+                          }`}
+                        >
+                          {formatSigned(finalMorale)} {meta.label}
+                        </span>
+                      </div>
+                      <div className="chronicle-item-meta">
+                        2d6 [{cp.moraleRoll.die1}+{cp.moraleRoll.die2}={cp.moraleRoll.naturalTotal}]
+                        {cp.moraleRoll.totalModifier !== 0
+                          ? ` ${formatSigned(cp.moraleRoll.totalModifier)}`
+                          : ''}{' '}
+                        → <strong>{cp.moraleRoll.adjustedTotal}</strong> · {cp.moraleRoll.outcomeNote}
+                      </div>
+                      <div className="field-block" style={{ marginTop: 4 }}>
+                        <select
+                          className="select-input"
+                          aria-label={`Final independent morale for ${cp.settlementName}`}
+                          value={finalMorale}
+                          onChange={(e) =>
+                            setCityMoraleOverrides((prev) => ({
+                              ...prev,
+                              [cp.settlementId]: Number.parseInt(e.target.value, 10),
+                            }))
+                          }
+                        >
+                          {MORALE_LEVEL_CATALOG.map((m) => (
+                            <option key={m.score} value={m.score}>
+                              {formatSigned(m.score)} {m.label}
+                              {m.score === cp.moraleRoll.proposedMorale ? ' (rolled)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 4. Apply Button */}
+        <section className="drawer-section">
+          <button
+            id="apply-monthly-turn-btn"
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={domainProposals.length === 0 && cityProposals.length === 0}
+            onClick={handleApply}
+          >
+            Apply Approved Monthly Turn
+            {advanceMonthOnApply ? ' & Advance +1 Month' : ''}
+          </button>
+          <p className="field-hint">
+            Applies approved morale scores to domains &amp; qualifying large cities, distributes
+            approved rural family deltas proportionally across each domain’s populated hexes
+            (preserving serfdom &amp; church ratios), and records a dated chronicle summary.
+          </p>
+        </section>
+      </div>
+    </aside>
+  );
+}

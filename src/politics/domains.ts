@@ -201,6 +201,8 @@ export interface DomainRecord {
   domainAlignment?: CharacterAlignment;
   /** Stage 7: Optional explicit Noble Title Tier override (null/undefined = auto from RR p. 343 table). */
   titleTierOverride?: NobleTitleTier | null;
+  /** Stage 11: Current domain morale score (-4 Rebellious .. +4 Stalwart; null/undefined = base morale). */
+  currentMoraleScore?: number | null;
   /** Stage 10 domain fiscal rates, stronghold value, and manual tribute/mining placeholders. */
   fiscal?: DomainFiscalSettings;
   tags: string[];
@@ -1314,6 +1316,10 @@ export function sanitizeDomainRecord(
   const titleTierOverride = isNobleTitleTier(raw.titleTierOverride)
     ? raw.titleTierOverride
     : null;
+  const currentMoraleScore =
+    typeof raw.currentMoraleScore === 'number' && Number.isFinite(raw.currentMoraleScore)
+      ? Math.max(-4, Math.min(4, Math.round(raw.currentMoraleScore)))
+      : null;
 
   return {
     id: cleanId,
@@ -1345,6 +1351,7 @@ export function sanitizeDomainRecord(
     ...(holdsCeremonialOffice ? { holdsCeremonialOffice: true } : {}),
     ...(domainAlignment !== 'lawful' ? { domainAlignment } : {}),
     ...(titleTierOverride ? { titleTierOverride } : {}),
+    ...(currentMoraleScore !== null ? { currentMoraleScore } : {}),
     fiscal: sanitizeDomainFiscalSettings(raw.fiscal),
     tags: Array.isArray(raw.tags)
       ? normalizeTags(raw.tags.filter((t): t is string => typeof t === 'string'))

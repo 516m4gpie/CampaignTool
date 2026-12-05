@@ -306,6 +306,8 @@ export interface SettlementRecord {
   source: 'manual' | 'recognized';
   /** Optional explicit direct domain ID override (null/undefined = derived from map coordinates). */
   domainIdOverride?: string | null;
+  /** Stage 11 (C1028 Homebrew): Independent city morale score (-4..+4) for large cities above threshold. */
+  currentMoraleScore?: number | null;
   /** Optional urban racial/ancestry composition (shares summing to 100%; unset defaults to 100% Human). */
   raceComposition?: RaceComposition | null;
   /**

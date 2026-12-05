@@ -88,9 +88,15 @@ import {
   type MineSurfaceOwnerMode,
   type MiningRulesConfig,
 } from '../simulation/miningTypes';
+import {
+  createDefaultSimulationRules,
+  sanitizeSimulationRules,
+  type SimulationRulesConfig,
+} from '../simulation/moraleSimulation';
 
-export const CAMPAIGN_SCHEMA_VERSION = 9;
-export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v9';
+export const CAMPAIGN_SCHEMA_VERSION = 10;
+export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v10';
+export const LEGACY_V9_STORAGE_KEY = 'c1028.campaign.v9';
 export const LEGACY_V8_STORAGE_KEY = 'c1028.campaign.v8';
 export const LEGACY_V7_STORAGE_KEY = 'c1028.campaign.v7';
 export const LEGACY_V6_STORAGE_KEY = 'c1028.campaign.v6';
@@ -107,7 +113,7 @@ export interface CampaignMapReference {
   height: number;
 }
 
-export interface CampaignDocumentV9 {
+export interface CampaignDocumentV10 {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   app: 'C1028';
   campaignName: string;
@@ -143,14 +149,17 @@ export interface CampaignDocumentV9 {
   miningRules: MiningRulesConfig;
   /** Stage 12 foundation: Generative vs. Campaign mode, `dd-mm-yyyy` clock, baseline/dated snapshots & chronicle. */
   campaignClock: CampaignClockState;
+  /** Stage 11 configurable monthly morale, independent city morale & growth simulation rules. */
+  simulationRules: SimulationRulesConfig;
 }
 
-export type CampaignDocumentV8 = CampaignDocumentV9;
-export type CampaignDocumentV7 = CampaignDocumentV9;
-export type CampaignDocumentV6 = CampaignDocumentV9;
-export type CampaignDocumentV5 = CampaignDocumentV9;
-export type CampaignDocumentV4 = CampaignDocumentV9;
-export type CampaignDocument = CampaignDocumentV9;
+export type CampaignDocumentV9 = CampaignDocumentV10;
+export type CampaignDocumentV8 = CampaignDocumentV10;
+export type CampaignDocumentV7 = CampaignDocumentV10;
+export type CampaignDocumentV6 = CampaignDocumentV10;
+export type CampaignDocumentV5 = CampaignDocumentV10;
+export type CampaignDocumentV4 = CampaignDocumentV10;
+export type CampaignDocument = CampaignDocumentV10;
 
 function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
   if (raw === 3 || raw === 1) return raw;
@@ -160,7 +169,7 @@ function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
 export function createInitialCampaignDocument(
   overrides?: Partial<
     Pick<
-      CampaignDocumentV9,
+      CampaignDocumentV10,
       | 'campaignName'
       | 'mapReference'
       | 'calibration'
@@ -179,9 +188,10 @@ export function createInitialCampaignDocument(
       | 'mines'
       | 'miningRules'
       | 'campaignClock'
+      | 'simulationRules'
     >
   >,
-): CampaignDocumentV9 {
+): CampaignDocumentV10 {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -221,6 +231,9 @@ export function createInitialCampaignDocument(
     campaignClock: overrides?.campaignClock
       ? sanitizeCampaignClockState(overrides.campaignClock)
       : createDefaultCampaignClockState(),
+    simulationRules: overrides?.simulationRules
+      ? sanitizeSimulationRules(overrides.simulationRules)
+      : createDefaultSimulationRules(),
   };
 }
 
@@ -717,6 +730,10 @@ function sanitizeSettlements(
       typeof obj.strongholdValueGp === 'number' && Number.isFinite(obj.strongholdValueGp)
         ? Math.max(0, Math.round(obj.strongholdValueGp))
         : 0;
+    const currentMoraleScore =
+      typeof obj.currentMoraleScore === 'number' && Number.isFinite(obj.currentMoraleScore)
+        ? Math.max(-4, Math.min(4, Math.round(obj.currentMoraleScore)))
+        : null;
 
     result.push({
       id: rawId,
@@ -740,6 +757,7 @@ function sanitizeSettlements(
         (!validDomainIds || validDomainIds.has(obj.domainIdOverride.trim()))
           ? obj.domainIdOverride.trim()
           : null,
+      ...(currentMoraleScore !== null ? { currentMoraleScore } : {}),
       ...(raceComposition ? { raceComposition } : {}),
       ...(racialTradeBonusOverride !== null ? { racialTradeBonusOverride } : {}),
       ...(isFreeCity ? { isFreeCity } : {}),
@@ -973,6 +991,8 @@ function sanitizeDomains(
         holdsCeremonialOffice: obj.holdsCeremonialOffice === true ? true : undefined,
         domainAlignment: obj.domainAlignment as DomainRecord['domainAlignment'],
         titleTierOverride: obj.titleTierOverride as DomainRecord['titleTierOverride'],
+        currentMoraleScore:
+          typeof obj.currentMoraleScore === 'number' ? obj.currentMoraleScore : null,
         fiscal: obj.fiscal as DomainRecord['fiscal'],
         tags: Array.isArray(obj.tags)
           ? obj.tags.filter((t): t is string => typeof t === 'string')
@@ -1276,7 +1296,7 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
   );
   const savedAt = doc.updatedAt || new Date().toISOString();
 
-  const normalized: CampaignDocumentV9 = {
+  const normalized: CampaignDocumentV10 = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -1306,6 +1326,7 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
     mines: sortedMines,
     miningRules: sanitizeMiningRules(doc.miningRules),
     campaignClock: sanitizeCampaignClockState(doc.campaignClock),
+    simulationRules: sanitizeSimulationRules(doc.simulationRules),
   };
 
   const json = `${JSON.stringify(normalized, null, 2)}\n`;
@@ -1317,22 +1338,22 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
 }
 
 /**
- * Serializes a v9 campaign document (multiscale hexes + demographics + land value +
- * settlements w/ strongholds & Customize overrides + geographical features + custom
- * templates + domains w/ domainType, ruler/vassalage & fiscal settings + full/half-hex
- * territories + Stage 7 character rulers & politicsRules + demographic rules +
- * Stage 9 mines/quarries & miningRules + Stage 12 Generative/Campaign mode & dd-mm-yyyy clock)
+ * Serializes a v10 campaign document (multiscale hexes + demographics + land value +
+ * settlements w/ strongholds, independent city morale & Customize overrides + geographical
+ * features + custom templates + domains w/ domainType, ruler/vassalage, currentMoraleScore &
+ * fiscal settings + full/half-hex territories + Stage 7 rulers & politicsRules + demographic
+ * rules + Stage 9 mines & miningRules + Stage 12 clock/chronicle + Stage 11 simulationRules)
  * to deterministic JSON.
  */
-export function serializeCampaignDocument(doc: CampaignDocumentV9): string {
+export function serializeCampaignDocument(doc: CampaignDocumentV10): string {
   return prepareSerializedCampaign(doc).json;
 }
 
 /**
- * Parses and validates/migrates a saved JSON campaign file (v1..v9 -> v9).
+ * Parses and validates/migrates a saved JSON campaign file (v1..v10 -> v10).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
  */
-export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV9 {
+export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV10 {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -1365,8 +1386,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
       : {};
 
   // Lossless migrations:
-  // v1..v8 -> v9: preserves all earlier data; initializes campaignClock in Generative Mode
-  // at 01-01-1028 with empty snapshots/events when upgrading from <= v8.
+  // v1..v9 -> v10: preserves all earlier data; initializes simulationRules with defaults
+  // (independent city morale >= 2,500 fam enabled, Stagnant Domains off, calamity default 0).
   const prelimSettlements = version >= 3 ? sanitizeSettlements(obj.settlements) : [];
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
   const rulers = version >= 8 ? sanitizeRulers(obj.rulers) : [];
@@ -1388,6 +1409,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     version >= 7 ? sanitizeMiningRules(obj.miningRules) : createDefaultMiningRules();
   const campaignClock =
     version >= 9 ? sanitizeCampaignClockState(obj.campaignClock) : createDefaultCampaignClockState();
+  const simulationRules =
+    version >= 10 ? sanitizeSimulationRules(obj.simulationRules) : createDefaultSimulationRules();
 
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
@@ -1434,6 +1457,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     mines,
     miningRules,
     campaignClock,
+    simulationRules,
   };
 }
 
@@ -1443,11 +1467,12 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
  * detect that another tab has written since it last loaded/saved without
  * parsing the (potentially large) campaign document.
  */
-export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v9.meta';
+export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v10.meta';
 
 /** Campaign storage keys in recovery priority order (newest schema first). */
 export const CAMPAIGN_STORAGE_KEYS_IN_PRIORITY: readonly string[] = [
   CAMPAIGN_STORAGE_KEY,
+  LEGACY_V9_STORAGE_KEY,
   LEGACY_V8_STORAGE_KEY,
   LEGACY_V7_STORAGE_KEY,
   LEGACY_V6_STORAGE_KEY,

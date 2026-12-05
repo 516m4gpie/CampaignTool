@@ -49,6 +49,10 @@ import { DomainsPanel } from './components/DomainsPanel';
 import { GridControlsPanel } from './components/GridControlsPanel';
 import { HexInspectorPanel } from './components/HexInspectorPanel';
 import { MapSetupPanel } from './components/MapSetupPanel';
+import {
+  MonthlyTurnPanel,
+  type ApprovedMonthlyTurnPayload,
+} from './components/MonthlyTurnPanel';
 import { RulersPanel } from './components/RulersPanel';
 import { SettlementsPanel } from './components/SettlementsPanel';
 import {
@@ -102,7 +106,7 @@ import {
   loadCampaignStartup,
   parseAndMigrateCampaignDocument,
   serializeCampaignDocument,
-  type CampaignDocumentV9,
+  type CampaignDocumentV10,
   type CampaignMapReference,
 } from './persistence/campaignFile';
 import { useCampaignAutosave } from './persistence/useCampaignAutosave';
@@ -158,6 +162,12 @@ import {
   type MineRecord,
   type MiningRulesConfig,
 } from './simulation/miningTypes';
+import {
+  applyDomainRuralDeltaToHexLayers,
+  createDefaultSimulationRules,
+  getMoraleLevelMeta,
+  type SimulationRulesConfig,
+} from './simulation/moraleSimulation';
 
 type ActiveDrawer =
   | 'none'
@@ -166,6 +176,7 @@ type ActiveDrawer =
   | 'rulers'
   | 'settlements'
   | 'clock'
+  | 'monthly_turn'
   | 'grid'
   | 'setup';
 
@@ -194,10 +205,13 @@ export function App() {
   const dragDepthRef = useRef(0);
 
   const [startupLoad] = useState(() => loadCampaignStartup(window.localStorage));
-  const initialCampaign: CampaignDocumentV9 = startupLoad.doc;
+  const initialCampaign: CampaignDocumentV10 = startupLoad.doc;
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
   const [campaignClock, setCampaignClock] = useState<CampaignClockState>(
     initialCampaign.campaignClock,
+  );
+  const [simulationRules, setSimulationRules] = useState<SimulationRulesConfig>(
+    initialCampaign.simulationRules,
   );
   const [hexGridConfig, setHexGridConfig] = useState<HexGridConfig>({
     ...initialCampaign.grid,
@@ -641,7 +655,7 @@ export function App() {
     ],
   );
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV9 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV10 => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -668,6 +682,7 @@ export function App() {
       mines,
       miningRules,
       campaignClock,
+      simulationRules,
     };
   }, [
     campaignName,
@@ -689,6 +704,7 @@ export function App() {
     mines,
     miningRules,
     campaignClock,
+    simulationRules,
   ]);
 
   const autosave = useCampaignAutosave({
@@ -837,6 +853,7 @@ export function App() {
         domainBrushBaselineRef.current = null;
         setCampaignName(loaded.campaignName);
         setCampaignClock(loaded.campaignClock);
+        setSimulationRules(loaded.simulationRules);
         setSavedMapReference(loaded.mapReference);
         setMapMismatchDismissed(false);
         setCalibration(loaded.calibration);
@@ -938,6 +955,7 @@ export function App() {
     domainBrushBaselineRef.current = null;
     setCampaignName('Arrat Campaign');
     setCampaignClock(createDefaultCampaignClockState());
+    setSimulationRules(createDefaultSimulationRules());
     setSavedMapReference(
       mapImage.source === 'sample'
         ? { fileName: null, width: 0, height: 0 }
@@ -1192,6 +1210,133 @@ export function App() {
       events: prev.events.filter((ev) => ev.source !== 'auto'),
     }));
   }, []);
+
+  const handleApplyMonthlyTurn = useCallback(
+    (payload: ApprovedMonthlyTurnPayload) => {
+      const domainMoraleById = new Map(
+        payload.domainResults.map((r) => [r.domainId, r.finalMorale]),
+      );
+      const cityMoraleById = new Map(
+        payload.cityResults.map((c) => [c.settlementId, c.finalMorale]),
+      );
+
+      // Compute exact applied deltas deterministically before state updates
+      let nextLayersPreview = world.hexLayers;
+      const appliedByDomainId = new Map<string, number>();
+      let totalAppliedRuralDelta = 0;
+      for (const dr of payload.domainResults) {
+        if (dr.finalRuralDelta !== 0) {
+          const res = applyDomainRuralDeltaToHexLayers({
+            domainId: dr.domainId,
+            deltaFamilies: dr.finalRuralDelta,
+            territories: world.domainTerritories,
+            hexLayers: nextLayersPreview,
+          });
+          nextLayersPreview = res.hexLayers;
+          appliedByDomainId.set(dr.domainId, res.appliedDelta);
+          totalAppliedRuralDelta += res.appliedDelta;
+        }
+      }
+
+      setWorldHistory((prev) => {
+        let nextLayers = prev.present.hexLayers;
+        for (const dr of payload.domainResults) {
+          if (dr.finalRuralDelta !== 0) {
+            nextLayers = applyDomainRuralDeltaToHexLayers({
+              domainId: dr.domainId,
+              deltaFamilies: dr.finalRuralDelta,
+              territories: prev.present.domainTerritories,
+              hexLayers: nextLayers,
+            }).hexLayers;
+          }
+        }
+        const nextDomains = prev.present.domains.map((d) =>
+          domainMoraleById.has(d.id)
+            ? { ...d, currentMoraleScore: domainMoraleById.get(d.id)! }
+            : d,
+        );
+        const nextSettlements = prev.present.settlements.map((s) =>
+          cityMoraleById.has(s.id)
+            ? { ...s, currentMoraleScore: cityMoraleById.get(s.id)! }
+            : s,
+        );
+        return pushHistoryState(prev, {
+          ...prev.present,
+          hexLayers: nextLayers,
+          domains: nextDomains,
+          settlements: nextSettlements,
+        });
+      });
+
+      const summaryParts: string[] = payload.domainResults.slice(0, 6).map((dr) => {
+        const meta = getMoraleLevelMeta(dr.finalMorale);
+        const applied = appliedByDomainId.get(dr.domainId) ?? 0;
+        const dSign = applied >= 0 ? '+' : '';
+        return `${dr.domainName}: ${dr.finalMorale >= 0 ? '+' : ''}${dr.finalMorale} ${meta.label}, ${dSign}${applied} fam`;
+      });
+      if (payload.cityResults.length > 0) {
+        summaryParts.push(
+          ...payload.cityResults.slice(0, 4).map((cr) => {
+            const meta = getMoraleLevelMeta(cr.finalMorale);
+            return `City ${cr.settlementName}: ${cr.finalMorale >= 0 ? '+' : ''}${cr.finalMorale} ${meta.label}`;
+          }),
+        );
+      }
+
+      setCampaignClock((prev) => {
+        const nextDate = payload.advanceMonthOnApply
+          ? advanceCampaignDateByMonths(prev.currentDate, 1, prev.calendarMode)
+          : prev.currentDate;
+        const nextEvents = appendCampaignEvent(prev.events, {
+          id: createStableId('evt'),
+          date: { ...prev.currentDate },
+          category: 'clock',
+          source: 'manual',
+          title: `Monthly Turn Resolved (${payload.domainResults.length} domains${
+            payload.cityResults.length > 0 ? `, ${payload.cityResults.length} cities` : ''
+          })`,
+          details: summaryParts.join(' · '),
+        });
+        const postTurnSnapshot = {
+          ...liveWorldSnapshot,
+          id: createStableId('snp'),
+          date: nextDate,
+          label: 'Monthly Turn Checkpoint',
+          totalRuralFamilies: Math.max(
+            0,
+            liveWorldSnapshot.totalRuralFamilies + totalAppliedRuralDelta,
+          ),
+          totalFamilies: Math.max(0, liveWorldSnapshot.totalFamilies + totalAppliedRuralDelta),
+          domains: liveWorldSnapshot.domains.map((domSnap) => {
+            const dAdd = appliedByDomainId.get(domSnap.domainId) ?? 0;
+            if (dAdd === 0) return domSnap;
+            return {
+              ...domSnap,
+              ruralFamilies: Math.max(0, domSnap.ruralFamilies + dAdd),
+              totalFamilies: Math.max(0, domSnap.totalFamilies + dAdd),
+            };
+          }),
+        };
+        const nextSnapshots =
+          payload.advanceMonthOnApply && prev.autoSnapshotOnMonthAdvance
+            ? appendCampaignSnapshot(prev.snapshots, postTurnSnapshot)
+            : prev.snapshots;
+        return {
+          ...prev,
+          currentDate: nextDate,
+          events: nextEvents,
+          snapshots: nextSnapshots,
+        };
+      });
+
+      setStatusToast(
+        `Applied Monthly Turn (${payload.domainResults.length} domains, ${
+          totalAppliedRuralDelta >= 0 ? '+' : ''
+        }${totalAppliedRuralDelta} rural fam${payload.advanceMonthOnApply ? '; advanced +1 month' : ''}).`,
+      );
+    },
+    [world.hexLayers, world.domainTerritories, liveWorldSnapshot],
+  );
 
   const handleUseCurrentMapAsReference = useCallback(() => {
     setSavedMapReference({
@@ -2795,6 +2940,17 @@ export function App() {
               >
                 +1m
               </button>
+              <button
+                id="topbar-monthly-turn-btn"
+                type="button"
+                className="topbar-clock-step-btn"
+                title="Run Stage 11 Monthly Morale & Population Growth Turn"
+                onClick={() =>
+                  setActiveDrawer((curr) => (curr === 'monthly_turn' ? 'none' : 'monthly_turn'))
+                }
+              >
+                Turn
+              </button>
             </div>
           ) : (
             <button
@@ -3558,6 +3714,32 @@ export function App() {
             onAddManualEvent={handleAddManualEvent}
             onDeleteEvent={handleDeleteEvent}
             onClearAutoEvents={handleClearAutoEvents}
+            onOpenDomain={(domId) => {
+              setActiveDomainId(domId);
+              setActiveDrawer('domains');
+            }}
+            onOpenMonthlyTurn={() => setActiveDrawer('monthly_turn')}
+            onClose={() => setActiveDrawer('none')}
+          />
+        )}
+
+        {activeDrawer === 'monthly_turn' && (
+          <MonthlyTurnPanel
+            campaignName={campaignName}
+            clock={campaignClock}
+            domains={domains}
+            territories={domainTerritories}
+            rulers={rulers}
+            settlements={settlements}
+            realmNetwork={feudalRealmNetwork}
+            domainDemographics={domainDemographics}
+            domainEconomies={domainEconomies}
+            politicsRules={politicsRules}
+            simulationRules={simulationRules}
+            hexGridConfig={hexGridConfig}
+            calibration={calibration}
+            onChangeSimulationRules={setSimulationRules}
+            onApplyMonthlyTurn={handleApplyMonthlyTurn}
             onOpenDomain={(domId) => {
               setActiveDomainId(domId);
               setActiveDrawer('domains');

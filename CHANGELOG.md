@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.14.0 — 2026-12-04 (Stage 11: GM-Adjudicated Monthly Domain Morale, Independent City Morale & Population Growth, `schemaVersion: 10`)
+
+Implements verified ACKS II monthly domain morale rolls, C1028 independent large-city morale, and exploding-d10 peasant population growth/shrinkage integrated directly with the Campaign Mode clock, with lossless `v1–v9 → v10` persistence migration.
+
+- **Pure Stage 11 Morale & Growth Engine (`src/simulation/moraleSimulation.ts`):**
+  - Implemented deterministic seeded PRNG (`createSeededRng`) and ACKS II `RR` pp. 348–351 `2d6` Domain Morale Rolls (natural `2` = `-2`, natural `12` = `+2`, `6–8` shifts 1 step toward Base Morale, repression caps current morale at `0` Apathetic, auto-derived fiscal modifiers + per-domain situational flags).
+  - Implemented verified `RR` pp. 339–340, 350–353 monthly peasant population growth/shrinkage: paired exploding `Nd10!` natural gain/loss (`N = ceil(ruralFamilies/1000)`), optional Stagnant Domains rule, morale `±1d10..4d10` per `1,000` families, Rebellious (`-4`) zero-growth rule, Prestige Immigration with domain-type category shifts (`dwarven +1`, `elven +2`, `barbarian -2`), Agricultural Investment (`+1d10 / 1,000 gp`), carrying-capacity clamping, and conservation-safe proportional hex delta distribution (`applyDomainRuralDeltaToHexLayers`, `scaleRuralProfileToFamilies`).
+  - Implemented C1028 Independent City Morale (`RULES.md` §3.6) for settlements at or above a GM-configurable threshold (`SimulationRulesConfig.independentCityMoraleMinFamilies`, default `2,500` urban families).
+- **Monthly Turn Review UI & Clock Integration (`src/components/MonthlyTurnPanel.tsx`, `src/components/CampaignClockPanel.tsx`, `src/components/DomainsPanel.tsx`, `src/App.tsx`):**
+  - Added top-bar **`Turn`** shortcut in Campaign Mode and **Run Monthly Morale & Growth Turn** button in `CampaignClockPanel` opening the inspectable `MonthlyTurnPanel` drawer (seed control, situational event inputs, full dice & modifier audits, explicit GM overrides for every domain & qualifying city before applying, optional `+1 month` clock advance & post-turn checkpoint snapshot, and dated chronicle summary).
+  - Added Current Morale Score display & direct GM selector alongside Base Domain Morale Preview in `DomainsPanel`.
+- **Persistence (`src/persistence/campaignFile.ts`):** Upgraded to `schemaVersion: 10` (`c1028.campaign.v10` + `c1028.campaign.v10.meta`, keeping `c1028.campaign.v9` in legacy fallback priority), persisting `DomainRecord.currentMoraleScore`, `SettlementRecord.currentMoraleScore`, and `SimulationRulesConfig`.
+- **Verification (`tests/moraleSimulation.test.ts`, `tests/campaignPersistence.test.ts` + Playwright E2E):** Added deterministic unit tests for `RR` morale rolls, fiscal/situational modifiers, exploding `1d10!`, `RR` p. 340 Brythumbria prestige category shifts, Rebellious `-4`, independent city morale, proportional hex distribution, and `v9 → v10` round-trip persistence, plus live Chromium/Playwright E2E verification (`19/19` test files, `139/139` tests, `0` console/page errors).
+
 ## 0.13.0 — 2026-12-04 (Stage 12 Foundation: Generative Mode vs. Campaign Mode, `dd-mm-yyyy` Clock & World-State Evolution, `schemaVersion: 9`)
 
 Implements the dual-mode GM workspace separating pre-play worldbuilding from dated in-game campaign tracking with lossless `v1–v8 → v9` persistence migration.

@@ -41,6 +41,7 @@ interface CampaignClockPanelProps {
   onDeleteEvent: (eventId: string) => void;
   onClearAutoEvents: () => void;
   onOpenDomain: (domainId: string) => void;
+  onOpenMonthlyTurn?: () => void;
   onClose: () => void;
 }
 
@@ -67,6 +68,7 @@ export function CampaignClockPanel({
   onDeleteEvent,
   onClearAutoEvents,
   onOpenDomain,
+  onOpenMonthlyTurn,
   onClose,
 }: CampaignClockPanelProps) {
   const formattedCurrent = formatCampaignDate(clock.currentDate);
@@ -309,6 +311,17 @@ export function CampaignClockPanel({
               +1 Year
             </button>
           </div>
+
+          {onOpenMonthlyTurn && (
+            <button
+              id="open-monthly-turn-from-clock-btn"
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={onOpenMonthlyTurn}
+            >
+              Run Monthly Morale &amp; Growth Turn (Stage 11)…
+            </button>
+          )}
 
           <div className="fiscal-settings-box">
             <div className="field-block">

@@ -52,6 +52,11 @@ import {
 import { formatRaceMixShort } from '../simulation/demographics';
 import type { DomainFiscalLedger } from '../simulation/economyTypes';
 import { DEFAULT_MINING_RULES, type MiningRulesConfig } from '../simulation/miningTypes';
+import {
+  MORALE_LEVEL_CATALOG,
+  clampMoraleScore,
+  getMoraleLevelMeta,
+} from '../simulation/moraleSimulation';
 import { DemographicRulesSection } from './DemographicControls';
 import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
@@ -1257,7 +1262,7 @@ export function DomainsPanel({
                         </div>
                       )}
 
-                      {/* Base Domain Morale Preview (RR pp. 347–348 + Stage 8 Freedom) */}
+                      {/* Base & Current Domain Morale (RR pp. 347–351 + Stage 8 Freedom) */}
                       <div className="lv-summary-box">
                         <div className="revenue-summary-row">
                           <strong>Base Domain Morale Preview</strong>
@@ -1276,6 +1281,51 @@ export function DomainsPanel({
                           </span>
                         </div>
                         <div className="field-hint">{baseMoralePreview.formulaSummary}</div>
+                        {(() => {
+                          const effCurrent = clampMoraleScore(
+                            typeof activeDomain.currentMoraleScore === 'number'
+                              ? activeDomain.currentMoraleScore
+                              : baseMoralePreview.totalBaseMorale,
+                          );
+                          const currMeta = getMoraleLevelMeta(effCurrent);
+                          return (
+                            <div style={{ marginTop: 6 }}>
+                              <div className="revenue-summary-row">
+                                <span>Current Morale (RR p. 350)</span>
+                                <select
+                                  id="edit-domain-current-morale"
+                                  className="select-input"
+                                  style={{ width: 'auto', minHeight: 24, padding: '2px 6px' }}
+                                  value={
+                                    typeof activeDomain.currentMoraleScore === 'number'
+                                      ? String(effCurrent)
+                                      : 'base'
+                                  }
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    onUpdateDomain(activeDomain.id, {
+                                      currentMoraleScore:
+                                        v === 'base' ? null : Number.parseInt(v, 10),
+                                    });
+                                  }}
+                                >
+                                  <option value="base">
+                                    Follow Base ({effCurrent >= 0 ? '+' : ''}
+                                    {clampMoraleScore(baseMoralePreview.totalBaseMorale)}{' '}
+                                    {getMoraleLevelMeta(baseMoralePreview.totalBaseMorale).label})
+                                  </option>
+                                  {MORALE_LEVEL_CATALOG.map((m) => (
+                                    <option key={m.score} value={String(m.score)}>
+                                      {m.score >= 0 ? '+' : ''}
+                                      {m.score} {m.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="field-hint">{currMeta.summary}</div>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {activeRealmNode && activeRealmNode.warnings.length > 0 && (
