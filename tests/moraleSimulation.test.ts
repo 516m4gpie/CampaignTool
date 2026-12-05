@@ -127,11 +127,12 @@ describe('Stage 11: ACKS II Monthly Morale, Independent City Morale & Population
     });
     expect(pillagedAndOcc.reduce((a, m) => a + m.value, 0)).toBe(-4);
 
-    // RR p. 340 Brythumbria example: 210 families -> Regular 4d10, Dwarven 3d10, Elven 2d10, Barbarian 5d20
+    // RR p. 340, 353–354 Brythumbria example: 210 families -> Regular 4d10, Dwarven 3d10, Elven 2d10, Barbarian/Transitional 5d20
     expect(getPrestigeGrowthDice(210, 'regular')).toMatchObject({ count: 4, sides: 10 });
     expect(getPrestigeGrowthDice(210, 'dwarven')).toMatchObject({ count: 3, sides: 10 });
     expect(getPrestigeGrowthDice(210, 'elven')).toMatchObject({ count: 2, sides: 10 });
     expect(getPrestigeGrowthDice(210, 'barbarian')).toMatchObject({ count: 5, sides: 20 });
+    expect(getPrestigeGrowthDice(210, 'transitional')).toMatchObject({ count: 5, sides: 20 });
 
     // Exploding 1d10! helper produces deterministic explosions when rng rolls 10s
     let step = 0;
@@ -202,7 +203,26 @@ describe('Stage 11: ACKS II Monthly Morale, Independent City Morale & Population
     });
     expect(p1).toEqual(p2);
     expect(p1.populationGrowth.thousandsBlocks).toBe(2); // ceil(1200/1000)
+    expect(p1.populationGrowth.investmentIncrease.formula).toBe('2d10'); // 2,000 gp / 1,000 gp
     expect(p1.populationGrowth.proposedRuralFamilies).toBeLessThanOrEqual(1205);
+
+    // RR p. 354: Transitional domain halves investment efficiency (2,000 gp = 1d10 instead of 2d10)
+    const transProp = proposeDomainMonthlyTurn({
+      domain: { ...dom, domainType: 'transitional' },
+      ruler: null,
+      liegeDomain: null,
+      realmNode: null,
+      demo,
+      ledger,
+      politicsRules: createDefaultPoliticsRules(),
+      simulationRules: createDefaultSimulationRules(),
+      inputs: {
+        ...createDefaultDomainMonthlyTurnInputs(),
+        agriculturalInvestmentGp: 2000,
+      },
+      seed: 'deterministic-seed-1028',
+    });
+    expect(transProp.populationGrowth.investmentIncrease.formula).toBe('1d10');
 
     // Rebellious (-4) blocks all growth and applies -4d10 per 1,000 shrinkage
     const rebDom = { ...dom, currentMoraleScore: -4 };

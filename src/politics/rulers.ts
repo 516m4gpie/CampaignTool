@@ -12,17 +12,22 @@ import {
   DOMAIN_TYPE_BY_ID,
   NOBLE_TITLE_TIER_BY_ID,
   NOBLE_TITLE_TIER_CATALOG,
+  SENATE_CHARACTERISTICS_TABLE,
+  SENATE_SIZE_TABLE,
   createDefaultPoliticsRules,
   createDefaultRulerProficiencies,
   isCharacterAlignment,
   isCharacterRace,
   isTitleCultureSet,
   type CharacterAlignment,
+  type DomainSenateConfig,
   type DomainType,
   type NobleTitleTier,
   type PoliticsRulesConfig,
   type RulerCharacterRecord,
   type RulerProficiencies,
+  type SenateCharacteristicsTier,
+  type SenateSizeBracket,
   type TitleCultureSet,
 } from './politicsTypes';
 
@@ -427,6 +432,8 @@ export function sanitizePoliticsRules(raw: unknown): PoliticsRulesConfig {
 
 export interface VassalLoyaltyBreakdown {
   baseRelationshipMod: number;
+  /** ACKS II RR p. 355: +2 for non-henchman vassals in an active Senatorial Republic (base 0 vs -2; distant -2 vs -4). */
+  senateLoyaltyMod: number;
   liegeCharismaMod: number;
   bloodOfAncientKingsMod: number;
   ceremonialOfficeMod: number;
@@ -445,6 +452,8 @@ export function evaluateVassalLoyalty(params: {
   liegeDomain: DomainRecord;
   vassalRuler: RulerCharacterRecord | null;
   liegeRuler: RulerCharacterRecord | null;
+  /** True when the domain belongs to a Senatorial Republic whose senate is NOT in dispute (RR pp. 355, 358). */
+  inActiveSenatorialRealm?: boolean;
   politicsRules?: PoliticsRulesConfig;
 }): VassalLoyaltyBreakdown {
   const {
@@ -452,11 +461,13 @@ export function evaluateVassalLoyalty(params: {
     liegeDomain,
     vassalRuler,
     liegeRuler,
+    inActiveSenatorialRealm = false,
     politicsRules = DEFAULT_POLITICS_RULES,
   } = params;
 
   const rel = vassalDomain.vassalageRelationship ?? 'henchman';
   const baseRelationshipMod = rel === 'henchman' ? 0 : rel === 'non_henchman' ? -2 : -4;
+  const senateLoyaltyMod = inActiveSenatorialRealm && rel !== 'henchman' ? 2 : 0;
   const liegeCharismaMod = liegeRuler
     ? getCharismaModifier(liegeRuler.charisma, liegeRuler.charismaModOverride)
     : 0;
@@ -479,6 +490,7 @@ export function evaluateVassalLoyalty(params: {
 
   const rawTotal =
     baseRelationshipMod +
+    senateLoyaltyMod +
     liegeCharismaMod +
     bloodOfAncientKingsMod +
     ceremonialOfficeMod +
@@ -487,6 +499,9 @@ export function evaluateVassalLoyalty(params: {
   const effectiveLoyalty = Math.max(-4, Math.min(4, rawTotal));
 
   const parts: string[] = [`Base ${baseRelationshipMod >= 0 ? '+' : ''}${baseRelationshipMod}`];
+  if (senateLoyaltyMod !== 0) {
+    parts.push(`Senate +${senateLoyaltyMod}`);
+  }
   if (liegeCharismaMod !== 0) {
     parts.push(`Liege CHA ${liegeCharismaMod >= 0 ? '+' : ''}${liegeCharismaMod}`);
   }
@@ -504,6 +519,7 @@ export function evaluateVassalLoyalty(params: {
 
   return {
     baseRelationshipMod,
+    senateLoyaltyMod,
     liegeCharismaMod,
     bloodOfAncientKingsMod,
     ceremonialOfficeMod,
@@ -525,10 +541,12 @@ export interface DomainBaseMoraleBreakdown {
   additionalGarrisonMod: number;
   alignmentMod: number;
   clanholdOverlordMod: number;
+  /** ACKS II RR p. 355: Permanent +1 Base Domain Morale in an active Senatorial Republic (0 if in dispute). */
+  senateMoraleMod: number;
   rulerCustomMod: number;
   /** Stage 8 C1028 freedom morale modifier (+0 / +1 / +2, or 0 if undefined). */
   freedomMoraleMod: number;
-  /** ACKS II RR pp. 347–348 Base Morale before C1028 freedom modifier. */
+  /** ACKS II RR pp. 347–348, 355 Base Morale before C1028 freedom modifier. */
   acksBaseMorale: number;
   /** Combined Base Morale including Stage 8 freedom modifier. */
   totalBaseMorale: number;
@@ -550,7 +568,7 @@ function alignmentMismatchPenalty(
 }
 
 /**
- * Computes inspectable Base Domain Morale preview per ACKS II RR pp. 347–348, 354
+ * Computes inspectable Base Domain Morale preview per ACKS II RR pp. 347–348, 354–355
  * plus Stage 8 C1028 Freedom Morale (+0/+1/+2).
  */
 export function evaluateDomainBaseMorale(params: {
@@ -559,6 +577,8 @@ export function evaluateDomainBaseMorale(params: {
   liegeDomain: DomainRecord | null;
   /** True if any ancestor liege up to the sovereign is a Barbarian Clanhold (falls back to direct liegeDomain). */
   hasBarbarianOverlord?: boolean;
+  /** True if the domain belongs to a Senatorial Republic whose senate is NOT in dispute (RR pp. 355, 358). */
+  inActiveSenatorialRealm?: boolean;
   monthlyDomainIncomeGp: number;
   totalStrongholdValueGp: number;
   minimumStrongholdValueGp: number;
@@ -571,6 +591,7 @@ export function evaluateDomainBaseMorale(params: {
     ruler,
     liegeDomain,
     hasBarbarianOverlord,
+    inActiveSenatorialRealm,
     monthlyDomainIncomeGp,
     totalStrongholdValueGp,
     minimumStrongholdValueGp,
@@ -616,7 +637,8 @@ export function evaluateDomainBaseMorale(params: {
   const domainAlignment = domain.domainAlignment ?? 'lawful';
   const alignmentMod = ruler ? alignmentMismatchPenalty(ruler.alignment, domainAlignment) : 0;
 
-  // RR p. 354 Ordinary human/demi-human domain subject to Barbarian Clanhold rule: -2 base morale
+  // RR p. 354 Ordinary human/demi-human domain subject to Barbarian Clanhold rule: -2 base morale.
+  // Transitional domains do NOT impose this penalty on ordinary vassals (RR p. 354).
   const underBarbarianOverlord =
     typeof hasBarbarianOverlord === 'boolean'
       ? hasBarbarianOverlord
@@ -624,9 +646,17 @@ export function evaluateDomainBaseMorale(params: {
   const clanholdOverlordMod =
     politicsRules.enableClanholdOverOrdinaryMoralePenalty &&
     domainType !== 'barbarian' &&
+    domainType !== 'transitional' &&
     underBarbarianOverlord
       ? -2
       : 0;
+
+  // RR p. 355 Senatorial Republic: +1 permanent base morale on every domain in the realm (unless in dispute)
+  const senateActive =
+    typeof inActiveSenatorialRealm === 'boolean'
+      ? inActiveSenatorialRealm
+      : Boolean(domain.senate?.enabled && !domain.senate.inDispute);
+  const senateMoraleMod = senateActive ? 1 : 0;
 
   const rulerCustomMod = ruler?.customDomainMoraleMod ?? 0;
   const freedomMod = freedomMoraleMod ?? 0;
@@ -640,6 +670,7 @@ export function evaluateDomainBaseMorale(params: {
     additionalGarrisonMod +
     alignmentMod +
     clanholdOverlordMod +
+    senateMoraleMod +
     rulerCustomMod;
   const totalBaseMorale = acksBaseMorale + freedomMod;
 
@@ -655,6 +686,7 @@ export function evaluateDomainBaseMorale(params: {
   if (additionalGarrisonMod !== 0) parts.push(fmt('Garrison', additionalGarrisonMod));
   if (alignmentMod !== 0) parts.push(fmt('Alignment', alignmentMod));
   if (clanholdOverlordMod !== 0) parts.push('Clanhold Overlord -2');
+  if (senateMoraleMod !== 0) parts.push('Senate +1');
   if (rulerCustomMod !== 0) parts.push(fmt('Ruler Custom', rulerCustomMod));
   if (freedomMod !== 0) parts.push(fmt('Freedom', freedomMod));
   const formulaSummary =
@@ -671,11 +703,185 @@ export function evaluateDomainBaseMorale(params: {
     additionalGarrisonMod,
     alignmentMod,
     clanholdOverlordMod,
+    senateMoraleMod,
     rulerCustomMod,
     freedomMoraleMod: freedomMod,
     acksBaseMorale,
     totalBaseMorale,
     formulaSummary,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4b. Senatorial Republic Evaluation Helpers (ACKS II RR pp. 355–358)
+// ---------------------------------------------------------------------------
+
+/** Returns the ACKS II RR p. 356 Size of the Senate bracket for a realm's total families. */
+export function getRecommendedSenateBounds(realmFamilies: number): SenateSizeBracket {
+  const f = Number.isFinite(realmFamilies) ? Math.max(0, realmFamilies) : 0;
+  for (const bracket of SENATE_SIZE_TABLE) {
+    if (f <= bracket.maxRealmFamilies) {
+      return bracket;
+    }
+  }
+  return SENATE_SIZE_TABLE[SENATE_SIZE_TABLE.length - 1];
+}
+
+export interface SenateCharacteristicsEval {
+  tier: SenateCharacteristicsTier;
+  minSenatorLevel: number | null;
+  leadingSenatorsDice: string;
+  influenceVotesDice: string;
+}
+
+/** Returns the ACKS II RR p. 356 Senate Characteristics tier & minimum senator level. */
+export function getSenateCharacteristics(
+  totalSeats: number,
+  rulerLevel: number | null,
+): SenateCharacteristicsEval {
+  const seats = Number.isFinite(totalSeats) ? Math.max(1, Math.round(totalSeats)) : 4;
+  let tier = SENATE_CHARACTERISTICS_TABLE[0];
+  for (const row of SENATE_CHARACTERISTICS_TABLE) {
+    if (seats <= row.maxSeats) {
+      tier = row;
+      break;
+    }
+  }
+  const minSenatorLevel =
+    typeof rulerLevel === 'number' && Number.isFinite(rulerLevel)
+      ? Math.max(1, Math.round(rulerLevel) - tier.rulerLevelDelta)
+      : null;
+  return {
+    tier,
+    minSenatorLevel,
+    leadingSenatorsDice: tier.leadingSenatorsDice,
+    influenceVotesDice: tier.influenceVotesDice,
+  };
+}
+
+export interface SenateFactionTally {
+  factionId: string;
+  name: string;
+  alignment: CharacterAlignment;
+  color: string;
+  agenda: string;
+  senatorCount: number;
+  votes: number;
+  voteSharePct: number;
+  isRulingFaction: boolean;
+}
+
+export interface SenateSummary {
+  enabled: boolean;
+  inDispute: boolean;
+  benefitsActive: boolean;
+  totalSeats: number;
+  leadingSenatorCount: number;
+  leadingSenatorVotes: number;
+  independentMinorSeats: number;
+  unaffiliatedLeadingVotes: number;
+  officeholderCount: number;
+  recommendedSizeBracket: SenateSizeBracket;
+  characteristics: SenateCharacteristicsEval;
+  factionTallies: SenateFactionTally[];
+  /** Faction controlling strictly > 50% of total senate seats (RR p. 356). */
+  rulingFactionId: string | null;
+  /** Largest faction when no faction holds a strict majority (> 50%). */
+  leadingFactionId: string | null;
+  warnings: string[];
+}
+
+export function evaluateSenateSummary(
+  senate: DomainSenateConfig,
+  realmFamilies: number,
+  rulerLevel: number | null,
+): SenateSummary {
+  const totalSeats = Math.max(1, Math.round(senate.totalSeats));
+  const recommendedSizeBracket = getRecommendedSenateBounds(realmFamilies);
+  const characteristics = getSenateCharacteristics(totalSeats, rulerLevel);
+
+  const votesByFaction = new Map<string, { count: number; votes: number }>();
+  for (const f of senate.factions) {
+    votesByFaction.set(f.id, { count: 0, votes: 0 });
+  }
+
+  let leadingSenatorVotes = 0;
+  let unaffiliatedLeadingVotes = 0;
+  let officeholderCount = 0;
+
+  for (const s of senate.leadingSenators) {
+    const v = Math.max(1, Math.round(s.influenceVotes));
+    leadingSenatorVotes += v;
+    if (s.isOfficeholder) officeholderCount += 1;
+    if (s.factionId && votesByFaction.has(s.factionId)) {
+      const bucket = votesByFaction.get(s.factionId)!;
+      bucket.count += 1;
+      bucket.votes += v;
+    } else {
+      unaffiliatedLeadingVotes += v;
+    }
+  }
+
+  const independentMinorSeats = Math.max(0, totalSeats - leadingSenatorVotes);
+  const factionTallies: SenateFactionTally[] = senate.factions
+    .map((f) => {
+      const bucket = votesByFaction.get(f.id) ?? { count: 0, votes: 0 };
+      const voteSharePct = totalSeats > 0 ? (bucket.votes / totalSeats) * 100 : 0;
+      return {
+        factionId: f.id,
+        name: f.name,
+        alignment: f.alignment,
+        color: f.color,
+        agenda: f.agenda,
+        senatorCount: bucket.count,
+        votes: bucket.votes,
+        voteSharePct,
+        isRulingFaction: bucket.votes > totalSeats / 2,
+      };
+    })
+    .sort((a, b) => b.votes - a.votes || a.name.localeCompare(b.name));
+
+  const rulingFaction = factionTallies.find((f) => f.isRulingFaction) ?? null;
+  const leadingFaction =
+    !rulingFaction && factionTallies.length > 0 && factionTallies[0].votes > 0
+      ? factionTallies[0]
+      : null;
+
+  const warnings: string[] = [];
+  if (senate.enabled) {
+    if (senate.inDispute) {
+      warnings.push(
+        'Realm is in dispute with the Senate (RR p. 358): +1 morale and 0 non-henchman base loyalty benefits are temporarily suspended.',
+      );
+    }
+    if (totalSeats < recommendedSizeBracket.minSeats || totalSeats > recommendedSizeBracket.maxSeats) {
+      warnings.push(
+        `Senate size (${totalSeats} seats) is outside the RR p. 356 guideline (${recommendedSizeBracket.minSeats}–${recommendedSizeBracket.maxSeats} seats for ${recommendedSizeBracket.label}).`,
+      );
+    }
+    if (leadingSenatorVotes > totalSeats) {
+      warnings.push(
+        `Leading senator influence votes (${leadingSenatorVotes}) exceed total senate seats (${totalSeats}).`,
+      );
+    }
+  }
+
+  return {
+    enabled: senate.enabled,
+    inDispute: senate.inDispute,
+    benefitsActive: senate.enabled && !senate.inDispute,
+    totalSeats,
+    leadingSenatorCount: senate.leadingSenators.length,
+    leadingSenatorVotes,
+    independentMinorSeats,
+    unaffiliatedLeadingVotes,
+    officeholderCount,
+    recommendedSizeBracket,
+    characteristics,
+    factionTallies,
+    rulingFactionId: rulingFaction ? rulingFaction.factionId : null,
+    leadingFactionId: leadingFaction ? leadingFaction.factionId : null,
+    warnings,
   };
 }
 
@@ -688,7 +894,7 @@ export interface DomainFeudalDirectMetrics {
   directSixMileHexes: number;
   directGrossRevenueGp: number;
   directNetIncomeBeforeTributeGp: number;
-  /** Optional Barbarian Clanhold compliance check inputs. */
+  /** Optional Barbarian Clanhold / Transitional compliance check inputs. */
   directRuralFamilies?: number;
   directUrbanFamilies?: number;
   maxUrbanSettlementFamilies?: number;
@@ -703,6 +909,14 @@ export interface DomainRealmNode {
   sovereignDomainId: string;
   /** True if any ancestor liege up to the sovereign is a Barbarian Clanhold (RR p. 354). */
   hasBarbarianOverlord: boolean;
+  /** Nearest domain (self or ancestor) hosting an enabled Senate (RR pp. 355–358). */
+  senatorialHostDomainId: string | null;
+  /** True when the governing Senate is currently in dispute (RR p. 358). */
+  senatorialInDispute: boolean;
+  /** True when this domain enjoys active Senatorial Republic benefits (+1 morale, etc.). */
+  senatorialBenefitsActive: boolean;
+  /** Evaluated Senate breakdown when this domain itself hosts an enabled Senate. */
+  senateSummary: SenateSummary | null;
   /** 0 = independent sovereign, 1 = direct vassal of sovereign, 2 = sub-vassal, etc. */
   feudalDepth: number;
   directVassalDomainIds: string[];
@@ -737,7 +951,7 @@ export interface DomainRealmNode {
   // Vassal Loyalty (null if sovereign / independent)
   vassalLoyalty: VassalLoyaltyBreakdown | null;
 
-  // Domain-Type Compliance Warnings (e.g. RR p. 353 Barbarian Clanhold limits)
+  // Domain-Type Compliance Warnings (e.g. RR p. 353 Barbarian Clanhold, RR p. 354 Transitional, RR p. 356 Senate)
   warnings: string[];
 }
 
@@ -751,7 +965,8 @@ export interface FeudalRealmNetwork {
 /**
  * Computes the complete acyclic feudal realm graph, distinguishing direct holdings
  * from subordinate realm totals, computing bottom-up ACKS II tribute (`18 × F^0.6`),
- * tribute inefficiency (`RR` p. 347), Noble Title Tiers (`RR` p. 343), and vassal loyalty.
+ * tribute inefficiency (`RR` p. 347), Noble Title Tiers (`RR` p. 343), vassal loyalty,
+ * and Senatorial Republic realm propagation (`RR` pp. 355–358).
  */
 export function computeFeudalRealmNetwork(params: {
   domains: readonly DomainRecord[];
@@ -788,29 +1003,58 @@ export function computeFeudalRealmNetwork(params: {
   const depthById = new Map<string, number>();
   const sovereignById = new Map<string, string>();
   const hasBarbarianOverlordById = new Map<string, boolean>();
+  const senateHostById = new Map<string, string | null>();
+  const senateInDisputeById = new Map<string, boolean>();
+  const liegeSenateActiveById = new Map<string, boolean>();
   const visited = new Set<string>();
 
-  const dfs = (id: string, depth: number, sovId: string, ancestorIsBarbarian: boolean) => {
+  const dfs = (
+    id: string,
+    depth: number,
+    sovId: string,
+    ancestorIsBarbarian: boolean,
+    inheritedSenateHostId: string | null,
+    inheritedSenateInDispute: boolean,
+  ) => {
     if (visited.has(id)) return;
     visited.add(id);
     depthById.set(id, depth);
     sovereignById.set(id, sovId);
     hasBarbarianOverlordById.set(id, ancestorIsBarbarian);
+
     const selfDom = domainById.get(id);
+    const selfHostsSenate = Boolean(selfDom?.senate?.enabled);
+    const activeSenateHostId = selfHostsSenate ? id : inheritedSenateHostId;
+    const activeSenateInDispute = selfHostsSenate
+      ? Boolean(selfDom?.senate?.inDispute)
+      : inheritedSenateInDispute;
+
+    senateHostById.set(id, activeSenateHostId);
+    senateInDisputeById.set(id, activeSenateHostId !== null && activeSenateInDispute);
+    liegeSenateActiveById.set(id, inheritedSenateHostId !== null && !inheritedSenateInDispute);
+
+    // RR p. 354: Only Barbarian Clanhold overlords impose -2 base morale on ordinary vassals (NOT Transitional).
     const nextAncestorBarbarian =
       ancestorIsBarbarian || (selfDom ? getEffectiveDomainType(selfDom) === 'barbarian' : false);
     for (const childId of childrenByLiege.get(id) ?? []) {
-      dfs(childId, depth + 1, sovId, nextAncestorBarbarian);
+      dfs(
+        childId,
+        depth + 1,
+        sovId,
+        nextAncestorBarbarian,
+        activeSenateHostId,
+        activeSenateInDispute,
+      );
     }
     bottomUpOrder.push(id);
   };
 
   for (const sovId of sovereignDomainIds) {
-    dfs(sovId, 0, sovId, false);
+    dfs(sovId, 0, sovId, false, null, false);
   }
   for (const d of cleanDomains) {
     if (!visited.has(d.id)) {
-      dfs(d.id, 0, d.id, false);
+      dfs(d.id, 0, d.id, false, null, false);
     }
   }
 
@@ -894,17 +1138,28 @@ export function computeFeudalRealmNetwork(params: {
     const vassalRuler = dom.rulerId ? rulerById.get(dom.rulerId) ?? null : null;
     const liegeRuler =
       liegeDomain && liegeDomain.rulerId ? rulerById.get(liegeDomain.rulerId) ?? null : null;
+    const senatorialHostDomainId = senateHostById.get(id) ?? null;
+    const senatorialInDispute = senateInDisputeById.get(id) ?? false;
+    const senatorialBenefitsActive = senatorialHostDomainId !== null && !senatorialInDispute;
+    const liegeSenateActive = liegeSenateActiveById.get(id) ?? false;
+
     const vassalLoyalty = liegeDomain
       ? evaluateVassalLoyalty({
           vassalDomain: dom,
           liegeDomain,
           vassalRuler,
           liegeRuler,
+          inActiveSenatorialRealm: liegeSenateActive,
           politicsRules,
         })
       : null;
 
-    // Domain-type rules advisories (RR pp. 353–355)
+    const senateSummary =
+      dom.senate?.enabled
+        ? evaluateSenateSummary(dom.senate, realmTotalFamilies, vassalRuler?.level ?? null)
+        : null;
+
+    // Domain-type & Senate rules advisories (RR pp. 353–358)
     const warnings: string[] = [];
     if (domainType === 'barbarian') {
       if (dom.classification !== 'outlands') {
@@ -929,6 +1184,21 @@ export function computeFeudalRealmNetwork(params: {
           'Barbarian Clanhold urban population exceeds 12.5% of peasant population (RR p. 353).',
         );
       }
+    } else if (domainType === 'transitional') {
+      const ruralFam = direct.directRuralFamilies ?? 0;
+      if (directSixMileHexes > EPS && ruralFam / directSixMileHexes > 125 + EPS) {
+        warnings.push(
+          `Transitional density (${(ruralFam / directSixMileHexes).toFixed(1)} rural fam/6-mi hex): families above 125/hex generate half land revenue (RR p. 354).`,
+        );
+      }
+      if ((direct.maxUrbanSettlementFamilies ?? 0) >= 250) {
+        warnings.push(
+          'Transitional urban trade revenue is capped at 1 gp/family regardless of market class (RR p. 354).',
+        );
+      }
+    }
+    if (senateSummary) {
+      warnings.push(...senateSummary.warnings);
     }
 
     byDomainId.set(id, {
@@ -938,6 +1208,10 @@ export function computeFeudalRealmNetwork(params: {
       liegeDomainId: liegeDomain ? liegeDomain.id : null,
       sovereignDomainId: sovereignById.get(id) ?? id,
       hasBarbarianOverlord: hasBarbarianOverlordById.get(id) ?? false,
+      senatorialHostDomainId,
+      senatorialInDispute,
+      senatorialBenefitsActive,
+      senateSummary,
       feudalDepth: depthById.get(id) ?? 0,
       directVassalDomainIds,
       allSubordinateDomainIds,

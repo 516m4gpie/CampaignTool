@@ -42,8 +42,11 @@ import {
   isTributeMode,
   isVassalageRelationship,
   type CharacterAlignment,
+  type DomainSenateConfig,
   type DomainType,
   type NobleTitleTier,
+  type SenateFactionRecord,
+  type SenateSenatorRecord,
   type TributeMode,
   type VassalageRelationship,
 } from './politicsTypes';
@@ -179,10 +182,14 @@ export interface DomainRecord {
   color: string;
   seatSettlementId: string | null;
   /**
-   * Stage 7: ACKS II domain type (RR pp. 353–355): 'regular' | 'barbarian' | 'dwarven' | 'elven'.
+   * Stage 7: ACKS II domain type (RR pp. 353–355): 'regular' | 'barbarian' | 'transitional' | 'dwarven' | 'elven'.
    * Kept synced with Stage 9 `isDwarvenDomain` (`domainType === 'dwarven'`).
    */
   domainType?: DomainType;
+  /** RR p. 354: Optional campaign year when a Clanhold decreed transition (20 years required to become Ordinary). */
+  transitionalStartedYear?: number | null;
+  /** RR pp. 355–358: Optional Senatorial Republic governance configuration hosted by this domain/realm. */
+  senate?: DomainSenateConfig | null;
   /** Stage 9: When true, domain follows By This Axe dwarven vault mining rules by default (synced with domainType === 'dwarven'). */
   isDwarvenDomain?: boolean;
   /** Stage 7: Character ruler ID (RulerCharacterRecord.id). Multiple domains may share one ruler (personal union). */
@@ -670,7 +677,21 @@ export function removeDomainCascade(
   return {
     domains: domains
       .filter((d) => d.id !== domainId)
-      .map((d) => (d.liegeDomainId === domainId ? { ...d, liegeDomainId: null } : d)),
+      .map((d) => {
+        let next = d.liegeDomainId === domainId ? { ...d, liegeDomainId: null } : d;
+        if (next.senate?.leadingSenators.some((s) => s.domainId === domainId)) {
+          next = {
+            ...next,
+            senate: {
+              ...next.senate,
+              leadingSenators: next.senate.leadingSenators.map((s) =>
+                s.domainId === domainId ? { ...s, domainId: null } : s,
+              ),
+            },
+          };
+        }
+        return next;
+      }),
     territories: territories.filter((p) => p.domainId !== domainId),
     settlements: settlements.map((s) =>
       s.domainIdOverride === domainId ? { ...s, domainIdOverride: null } : s,
@@ -1286,17 +1307,157 @@ export function getEffectiveDomainType(
   return 'regular';
 }
 
+export function sanitizeDomainSenateConfig(
+  raw: unknown,
+  fallbackDomainName = '',
+): DomainSenateConfig | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  const enabled = obj.enabled === true;
+  const name =
+    typeof obj.name === 'string' && obj.name.trim().length > 0
+      ? obj.name.trim()
+      : fallbackDomainName
+        ? `Senate of ${fallbackDomainName}`
+        : 'Realm Senate';
+  const totalSeats =
+    typeof obj.totalSeats === 'number' && Number.isFinite(obj.totalSeats)
+      ? Math.max(1, Math.min(20000, Math.round(obj.totalSeats)))
+      : 15;
+  const inDispute = obj.inDispute === true;
+  const establishedYear =
+    typeof obj.establishedYear === 'number' && Number.isFinite(obj.establishedYear)
+      ? Math.round(obj.establishedYear)
+      : null;
+  const requirementsOfOffice =
+    typeof obj.requirementsOfOffice === 'string' ? obj.requirementsOfOffice.trim() : '';
+  const notes = typeof obj.notes === 'string' ? obj.notes : '';
+
+  const factions: SenateFactionRecord[] = [];
+  const seenFactionIds = new Set<string>();
+  if (Array.isArray(obj.factions)) {
+    for (let i = 0; i < obj.factions.length; i++) {
+      const f = obj.factions[i];
+      if (typeof f !== 'object' || f === null) continue;
+      const fo = f as Record<string, unknown>;
+      const fId =
+        typeof fo.id === 'string' && fo.id.trim().length > 0
+          ? fo.id.trim()
+          : `fac-${i + 1}`;
+      if (seenFactionIds.has(fId)) continue;
+      seenFactionIds.add(fId);
+      factions.push({
+        id: fId,
+        name:
+          typeof fo.name === 'string' && fo.name.trim().length > 0
+            ? fo.name.trim()
+            : `Faction ${factions.length + 1}`,
+        alignment: isCharacterAlignment(fo.alignment) ? fo.alignment : 'lawful',
+        agenda: typeof fo.agenda === 'string' ? fo.agenda.trim() : '',
+        color:
+          typeof fo.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(fo.color.trim())
+            ? fo.color.trim()
+            : DOMAIN_COLOR_PALETTE[factions.length % DOMAIN_COLOR_PALETTE.length],
+      });
+    }
+  }
+
+  const leadingSenators: SenateSenatorRecord[] = [];
+  const seenSenatorIds = new Set<string>();
+  if (Array.isArray(obj.leadingSenators)) {
+    for (let i = 0; i < obj.leadingSenators.length; i++) {
+      const s = obj.leadingSenators[i];
+      if (typeof s !== 'object' || s === null) continue;
+      const so = s as Record<string, unknown>;
+      const sId =
+        typeof so.id === 'string' && so.id.trim().length > 0
+          ? so.id.trim()
+          : `sen-${i + 1}`;
+      if (seenSenatorIds.has(sId)) continue;
+      seenSenatorIds.add(sId);
+      const rulerId =
+        typeof so.rulerId === 'string' && so.rulerId.trim().length > 0
+          ? so.rulerId.trim()
+          : null;
+      const domainId =
+        typeof so.domainId === 'string' && so.domainId.trim().length > 0
+          ? so.domainId.trim()
+          : null;
+      const rawFactionId =
+        typeof so.factionId === 'string' && so.factionId.trim().length > 0
+          ? so.factionId.trim()
+          : null;
+      const factionId = rawFactionId && seenFactionIds.has(rawFactionId) ? rawFactionId : null;
+      const influenceVotes =
+        typeof so.influenceVotes === 'number' && Number.isFinite(so.influenceVotes)
+          ? Math.max(1, Math.min(20000, Math.round(so.influenceVotes)))
+          : 1;
+      leadingSenators.push({
+        id: sId,
+        name:
+          typeof so.name === 'string' && so.name.trim().length > 0
+            ? so.name.trim()
+            : `Senator ${leadingSenators.length + 1}`,
+        ...(rulerId ? { rulerId } : {}),
+        ...(domainId ? { domainId } : {}),
+        ...(factionId ? { factionId } : {}),
+        influenceVotes,
+        ...(so.isOfficeholder === true ? { isOfficeholder: true } : {}),
+        policyObjectives:
+          typeof so.policyObjectives === 'string' ? so.policyObjectives.trim() : '',
+        notes: typeof so.notes === 'string' ? so.notes : '',
+      });
+    }
+  }
+
+  const hasContent =
+    enabled ||
+    inDispute ||
+    establishedYear !== null ||
+    requirementsOfOffice.length > 0 ||
+    notes.trim().length > 0 ||
+    factions.length > 0 ||
+    leadingSenators.length > 0;
+  if (!hasContent) {
+    return null;
+  }
+
+  return {
+    enabled,
+    name,
+    totalSeats,
+    inDispute,
+    ...(establishedYear !== null ? { establishedYear } : {}),
+    requirementsOfOffice,
+    factions,
+    leadingSenators,
+    notes,
+  };
+}
+
 export function sanitizeDomainRecord(
   raw: Partial<DomainRecord> & { id: string },
   fallbackColor: string,
 ): DomainRecord {
   const cleanId = raw.id.trim();
+  const cleanName =
+    typeof raw.name === 'string' && raw.name.trim().length > 0
+      ? raw.name.trim()
+      : 'Unnamed Domain';
   const domainType: DomainType = isDomainType(raw.domainType)
     ? raw.domainType
     : raw.isDwarvenDomain === true
       ? 'dwarven'
       : 'regular';
   const isDwarvenDomain = domainType === 'dwarven';
+  const transitionalStartedYear =
+    typeof raw.transitionalStartedYear === 'number' &&
+    Number.isFinite(raw.transitionalStartedYear)
+      ? Math.round(raw.transitionalStartedYear)
+      : null;
+  const senate = sanitizeDomainSenateConfig(raw.senate, cleanName);
   const rulerId =
     typeof raw.rulerId === 'string' && raw.rulerId.trim().length > 0 ? raw.rulerId.trim() : null;
   const rawLiegeId =
@@ -1323,10 +1484,7 @@ export function sanitizeDomainRecord(
 
   return {
     id: cleanId,
-    name:
-      typeof raw.name === 'string' && raw.name.trim().length > 0
-        ? raw.name.trim()
-        : 'Unnamed Domain',
+    name: cleanName,
     kind: isDomainKind(raw.kind) ? raw.kind : 'barony',
     customKindLabel:
       typeof raw.customKindLabel === 'string' ? raw.customKindLabel.trim() : '',
@@ -1342,6 +1500,8 @@ export function sanitizeDomainRecord(
         ? raw.seatSettlementId.trim()
         : null,
     ...(domainType !== 'regular' ? { domainType } : {}),
+    ...(transitionalStartedYear !== null ? { transitionalStartedYear } : {}),
+    ...(senate ? { senate } : {}),
     ...(isDwarvenDomain ? { isDwarvenDomain: true } : {}),
     ...(rulerId ? { rulerId } : {}),
     ...(liegeDomainId ? { liegeDomainId } : {}),

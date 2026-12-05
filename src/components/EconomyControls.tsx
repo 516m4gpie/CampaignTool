@@ -669,6 +669,9 @@ export function DomainFiscalLedgerSection({
               {ledger.manualMiningRevenueGp > 0
                 ? ` (${formatGp(ledger.ruralLandRevenueGp)} + ${formatGp(ledger.manualMiningRevenueGp)} manual mining)`
                 : ''}
+              {(ledger.transitionalHalfLandRevDiscountGp ?? 0) > 0
+                ? ` (−${formatGp(ledger.transitionalHalfLandRevDiscountGp ?? 0)} gp transitional half-LV >125/hex)`
+                : ''}
             </dt>
             <dd id="ledger-land-revenue" className="mono-value">
               {formatGp(ledger.landRevenueGp)} gp
@@ -705,7 +708,12 @@ export function DomainFiscalLedgerSection({
             </dd>
           </div>
           <div className="summary-dl-row">
-            <dt>Trade Revenue</dt>
+            <dt>
+              Trade Revenue
+              {ledger.includedSettlements.some((s) => s.transitionalTradeCapped)
+                ? ' (capped ≤1 gp/fam, RR p. 354)'
+                : ''}
+            </dt>
             <dd id="ledger-trade-revenue" className="mono-value">
               {formatGp(ledger.tradeRevenueGp)} gp
             </dd>

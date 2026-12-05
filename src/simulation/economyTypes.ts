@@ -224,6 +224,8 @@ export interface SettlementFiscalLineItem {
   effectiveTradeRateGp: number;
   baseTradeRateGp: number;
   racialTradeBonusGp: number;
+  /** RR p. 354: True when a Transitional domain capped this settlement's trade revenue at 1 gp/family. */
+  transitionalTradeCapped?: boolean;
   monopolyRatePerFamilyGp: number;
   monopolyNotes: string;
   selfPaidLiturgies: boolean;
@@ -276,6 +278,10 @@ export interface DomainFiscalLedger {
   totalFamilies: number;
   /** Weighted average effective LV across serf-equivalent families (null if serfEquivalent === 0). */
   weightedAverageLV: number | null;
+  /** RR p. 354: Rural families exceeding 125/6-mi hex in a Transitional domain (0 for non-transitional). */
+  transitionalExcessRuralFamilies?: number;
+  /** RR p. 354: Monthly land revenue reduction (gp/mo) from halving LV on transitional excess families. */
+  transitionalHalfLandRevDiscountGp?: number;
 
   // Secular Revenue (gp/mo)
   ruralLandRevenueGp: number;

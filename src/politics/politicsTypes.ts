@@ -11,12 +11,12 @@
  * Primary ACKS II domain types (RR Ch. 7):
  * - 'regular': Ordinary settled/feudal domain (Outlands / Borderlands / Civilized)
  * - 'barbarian': Barbarian Clanhold (RR pp. 353–354; Outlands, max 125 fam/6-mi hex, Class VI <250 urban cap)
+ * - 'transitional': Transitional / Semi-Barbarian Domain (RR p. 354; Borderlands/Civilized allowed in realm,
+ *   >125 fam/hex at half LV, urban investment halved, trade capped <= 1 gp/fam, no -2 morale on ordinary vassals)
  * - 'dwarven': Dwarven Vault (RR pp. 354–355; underground vault, BtA mining default, heavy infantry militia)
  * - 'elven': Elven Fastness (RR p. 355; natural majesty site, light infantry militia, wildlife harmony)
- *
- * Extensible for future increments (e.g. RR p. 354 Transitional / Semi-Barbarian & RR pp. 355–358 Senate layer).
  */
-export type DomainType = 'regular' | 'barbarian' | 'dwarven' | 'elven';
+export type DomainType = 'regular' | 'barbarian' | 'transitional' | 'dwarven' | 'elven';
 
 export interface DomainTypeMeta {
   id: DomainType;
@@ -47,10 +47,19 @@ export const DOMAIN_TYPE_CATALOG: readonly DomainTypeMeta[] = [
     sourceRef: 'RR pp. 353–354',
   },
   {
+    id: 'transitional',
+    label: 'Transitional / Semi-Barbarian',
+    shortLabel: 'Transitional',
+    mapColor: '#c98c42',
+    summary:
+      'Irrevocable halfway stage from Clanhold to Ordinary (20 yrs to convert): may be Borderlands/Civilized in realm; excess families >125/hex pay half land revenue; urban investment halved (2,000 gp/1d10); trade capped <=1 gp/fam; levies militia/conscripts & no -2 penalty on ordinary vassals.',
+    sourceRef: 'RR p. 354',
+  },
+  {
     id: 'dwarven',
     label: 'Dwarven Vault',
     shortLabel: 'Dwarven',
-    mapColor: '#b8823c',
+    mapColor: '#9b6b3c',
     summary:
       'Underground dwarven stronghold (<=25% above-ground value); calls 2 gp/fam heavy-infantry militia; dwarven garrison required for morale; defaults new mines to BtA dwarven rules.',
     sourceRef: 'RR pp. 354–355; BtA',
@@ -444,3 +453,128 @@ export function createDefaultPoliticsRules(): PoliticsRulesConfig {
 }
 
 export const DEFAULT_POLITICS_RULES: Readonly<PoliticsRulesConfig> = createDefaultPoliticsRules();
+
+// ---------------------------------------------------------------------------
+// 5. Senatorial Republic Governance Layer (ACKS II RR pp. 355–358)
+// ---------------------------------------------------------------------------
+
+export interface SenateFactionRecord {
+  id: string;
+  name: string;
+  alignment: CharacterAlignment;
+  agenda: string;
+  color: string;
+}
+
+export interface SenateSenatorRecord {
+  id: string;
+  name: string;
+  /** Optional linked ruler character (RulerCharacterRecord.id). */
+  rulerId?: string | null;
+  /** Optional linked domain represented by this senator (DomainRecord.id). */
+  domainId?: string | null;
+  /** Optional faction membership (SenateFactionRecord.id). */
+  factionId?: string | null;
+  /** Influence votes controlled by this leading senator (RR p. 356). */
+  influenceVotes: number;
+  /** True when the senator holds a formal Office (RR p. 346 requires a senate seat). */
+  isOfficeholder?: boolean;
+  /** Freeform or RR p. 357 policy objectives. */
+  policyObjectives: string;
+  notes: string;
+}
+
+export interface DomainSenateConfig {
+  /** Whether this domain/realm is governed as a Senatorial Republic (RR p. 355). */
+  enabled: boolean;
+  /** Deliberative assembly name (e.g. 'Imperial Senate', 'Grand Council', 'Eldermoot'). */
+  name: string;
+  /** Total seats/votes in the senate (RR p. 356 Size of the Senate table). */
+  totalSeats: number;
+  /**
+   * RR pp. 356, 358: When true, the ruler defied or bypassed the senate; the realm is
+   * in dispute and temporarily loses all senatorial republic benefits (+1 morale, 0 base loyalty).
+   */
+  inDispute: boolean;
+  /** Optional campaign year when the senate was established (RR p. 357). */
+  establishedYear?: number | null;
+  /** Qualification rules for holding a seat (RR pp. 356–357 Requirements of Office). */
+  requirementsOfOffice: string;
+  factions: SenateFactionRecord[];
+  leadingSenators: SenateSenatorRecord[];
+  notes: string;
+}
+
+export function createDefaultDomainSenateConfig(domainName = ''): DomainSenateConfig {
+  return {
+    enabled: false,
+    name: domainName ? `Senate of ${domainName}` : 'Realm Senate',
+    totalSeats: 15,
+    inDispute: false,
+    establishedYear: null,
+    requirementsOfOffice: '',
+    factions: [],
+    leadingSenators: [],
+    notes: '',
+  };
+}
+
+export interface SenateSizeBracket {
+  minRealmFamilies: number;
+  maxRealmFamilies: number;
+  minSeats: number;
+  maxSeats: number;
+  label: string;
+}
+
+/** ACKS II RR p. 356 Size of the Senate table (continuous family thresholds). */
+export const SENATE_SIZE_TABLE: readonly SenateSizeBracket[] = [
+  { minRealmFamilies: 0, maxRealmFamilies: 4599, minSeats: 4, maxSeats: 15, label: '< 4,600 fam' },
+  { minRealmFamilies: 4600, maxRealmFamilies: 52999, minSeats: 4, maxSeats: 50, label: '4,600 – 52,000 fam' },
+  { minRealmFamilies: 53000, maxRealmFamilies: 363999, minSeats: 16, maxSeats: 225, label: '53,000 – 363,000 fam' },
+  { minRealmFamilies: 364000, maxRealmFamilies: 1499999, minSeats: 51, maxSeats: 1500, label: '364,000 – 1,499,000 fam' },
+  { minRealmFamilies: 1500000, maxRealmFamilies: Number.POSITIVE_INFINITY, minSeats: 225, maxSeats: 6000, label: '1,500,000+ fam' },
+] as const;
+
+export interface SenateCharacteristicsTier {
+  minSeats: number;
+  maxSeats: number;
+  /** Minimum senator level = max(1, rulerLevel - rulerLevelDelta). */
+  rulerLevelDelta: number;
+  leadingSenatorsDice: string;
+  influenceVotesDice: string;
+  label: string;
+}
+
+/** ACKS II RR p. 356 Senate Characteristics table. */
+export const SENATE_CHARACTERISTICS_TABLE: readonly SenateCharacteristicsTier[] = [
+  { minSeats: 4, maxSeats: 15, rulerLevelDelta: 1, leadingSenatorsDice: '1d4', influenceVotesDice: '2d3', label: '4 – 15 seats' },
+  { minSeats: 16, maxSeats: 50, rulerLevelDelta: 3, leadingSenatorsDice: '2d6', influenceVotesDice: '2d6', label: '16 – 50 seats' },
+  { minSeats: 51, maxSeats: 225, rulerLevelDelta: 5, leadingSenatorsDice: '2d6+3', influenceVotesDice: '2d6×3', label: '51 – 225 seats' },
+  { minSeats: 226, maxSeats: 1500, rulerLevelDelta: 7, leadingSenatorsDice: '3d6+2', influenceVotesDice: '2d10×5', label: '226 – 1,500 seats' },
+  { minSeats: 1501, maxSeats: Number.POSITIVE_INFINITY, rulerLevelDelta: 9, leadingSenatorsDice: '4d6+1', influenceVotesDice: '2d10×20', label: '1,501+ seats' },
+] as const;
+
+/** ACKS II RR p. 357 Policy Objectives table (1d20). */
+export const SENATE_POLICY_OBJECTIVES_TABLE: readonly string[] = [
+  'Establish overland trade routes',
+  'Establish maritime trade routes',
+  'Increase size of army',
+  'Decrease size of army',
+  'Increase size of navy',
+  'Decrease size of navy',
+  'Replace realm ruler with new ruler',
+  'Preserve current realm ruler',
+  'Conquer neighboring realm',
+  'Make peace with neighboring realm',
+  'Build strongholds on border with neighboring realm',
+  'Decrease taxes on peasants in realm',
+  'Increase taxes on peasants in realm',
+  'Eliminate slavery in realm (institute, if none)',
+  'Re-distribute land from nobility to peasants',
+  'Support existing faith of the realm',
+  'Introduce new faith to the realm',
+  'Increase size of urban settlements in personal realm',
+  'Increase territory and population of personal realm',
+  'Gain monopolies over merchandise in personal realm',
+] as const;

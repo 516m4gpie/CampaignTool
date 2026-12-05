@@ -61,6 +61,7 @@ import { DemographicRulesSection } from './DemographicControls';
 import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
 import { MiningRulesSection } from './MiningControls';
+import { DomainSenateSection } from './SenateControls';
 
 interface DomainsPanelProps {
   activeResolution: HexResolutionMiles;
@@ -71,6 +72,7 @@ interface DomainsPanelProps {
   rulers?: readonly RulerCharacterRecord[];
   realmNetwork?: FeudalRealmNetwork;
   politicsRules?: PoliticsRulesConfig;
+  currentCampaignYear?: number;
   domainSummaries: ReadonlyMap<string, DomainSummary>;
   domainDemographics: ReadonlyMap<string, DomainDemographicSummary>;
   domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
@@ -119,6 +121,7 @@ export function DomainsPanel({
   rulers = [],
   realmNetwork,
   politicsRules = DEFAULT_POLITICS_RULES,
+  currentCampaignYear,
   domainSummaries,
   domainDemographics,
   domainEconomies,
@@ -934,6 +937,7 @@ export function DomainsPanel({
                   ruler: activeRulerObj,
                   liegeDomain: activeLiegeObj,
                   hasBarbarianOverlord: activeRealmNode?.hasBarbarianOverlord,
+                  inActiveSenatorialRealm: activeRealmNode?.senatorialBenefitsActive,
                   monthlyDomainIncomeGp: activeLedger?.incomeForXpPurposesGp ?? 0,
                   totalStrongholdValueGp: activeLedger?.totalStrongholdValueGp ?? 0,
                   minimumStrongholdValueGp: activeLedger?.minimumStrongholdValueGp ?? 0,
@@ -956,6 +960,11 @@ export function DomainsPanel({
                             domainType: nextType,
                             isDwarvenDomain: nextType === 'dwarven' ? true : undefined,
                             ...(nextType === 'barbarian' ? { classification: 'outlands' } : {}),
+                            ...(nextType === 'transitional' &&
+                            activeDomain.transitionalStartedYear == null &&
+                            typeof currentCampaignYear === 'number'
+                              ? { transitionalStartedYear: currentCampaignYear }
+                              : {}),
                           });
                         }}
                       >
@@ -967,6 +976,57 @@ export function DomainsPanel({
                       </select>
                       <span className="field-hint">{dtMeta.summary}</span>
                     </label>
+
+                    {effDomainType === 'transitional' && (
+                      <div className="lv-summary-box" id="domain-transitional-box">
+                        <div className="revenue-summary-row">
+                          <strong>Transitional Period Tracker (RR p. 354)</strong>
+                          {typeof activeDomain.transitionalStartedYear === 'number' &&
+                            typeof currentCampaignYear === 'number' && (
+                              <span
+                                className={`domain-pill ${
+                                  currentCampaignYear - activeDomain.transitionalStartedYear >= 20
+                                    ? 'domain-pill--enabled'
+                                    : 'domain-pill--mixed'
+                                }`}
+                              >
+                                {Math.max(
+                                  0,
+                                  currentCampaignYear - activeDomain.transitionalStartedYear,
+                                )}{' '}
+                                / 20 yrs
+                              </span>
+                            )}
+                        </div>
+                        <label className="field-stack" style={{ marginTop: 4 }}>
+                          <span className="field-label">
+                            Decree Year (20 yrs required to convert to Regular Domain)
+                          </span>
+                          <input
+                            id="edit-domain-transitional-year"
+                            type="number"
+                            className="num-input"
+                            placeholder="e.g. 1028"
+                            value={activeDomain.transitionalStartedYear ?? ''}
+                            onChange={(e) => {
+                              const raw = e.target.value.trim();
+                              if (!raw) {
+                                onUpdateDomain(activeDomain.id, {
+                                  transitionalStartedYear: null,
+                                });
+                                return;
+                              }
+                              const parsed = Number.parseInt(raw, 10);
+                              if (Number.isFinite(parsed)) {
+                                onUpdateDomain(activeDomain.id, {
+                                  transitionalStartedYear: parsed,
+                                });
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+                    )}
 
                     <label className="toggle-row" htmlFor="edit-domain-dwarven-checkbox">
                       <span>
@@ -1336,6 +1396,19 @@ export function DomainsPanel({
                         </div>
                       )}
                     </div>
+
+                    {/* RR pp. 355–358: Senatorial Republic / Senate Governance Layer */}
+                    <DomainSenateSection
+                      domain={activeDomain}
+                      realmNode={activeRealmNode}
+                      allDomains={domains}
+                      rulers={rulers}
+                      currentCampaignYear={currentCampaignYear}
+                      onUpdateSenate={(nextSenate) =>
+                        onUpdateDomain(activeDomain.id, { senate: nextSenate })
+                      }
+                      onSelectDomain={(domId) => onSelectDomain(domId)}
+                    />
                   </>
                 );
               })()}

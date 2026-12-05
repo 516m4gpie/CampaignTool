@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.15.0 — 2026-12-04 (Stage 7b: Transitional / Semi-Barbarian Domains & Senatorial Republics, `schemaVersion: 11`)
+
+Implements ACKS II `RR` p. 354 Transitional / Semi-Barbarian domains and the `RR` pp. 355–358 Senatorial Republic governance layer across politics, economy, monthly simulation, UI, and persistence (`v1–v10 → v11`).
+
+- **Transitional / Semi-Barbarian Domains (`RR` p. 354 — `src/politics/politicsTypes.ts`, `src/simulation/economy.ts`, `src/simulation/moraleSimulation.ts`):**
+  - Added `'transitional'` as the 5th ACKS II domain type in `DOMAIN_TYPE_CATALOG` (automatically surfaced in the **Domain Types** map overlay legend) with optional `transitionalStartedYear` 20-year conversion tracking.
+  - Implemented exact `RR` p. 354 economy rules in `computeDomainEconomies` (verified against Raknar's exact `40,300 gp` worked example): rural families exceeding `125` per effective 6-mile hex generate half land revenue (`transitionalExcessRuralFamilies`, `transitionalHalfLandRevDiscountGp`), and urban settlement trade revenue is capped at `≤ 1 gp/family` regardless of market class (`transitionalTradeCapped`), with inspectable notes in `EconomyControls`.
+  - Updated `evaluateDomainBaseMorale` so Transitional overlords do **not** impose the `-2` Barbarian Clanhold morale penalty on ordinary vassal domains, and updated `proposeDomainMonthlyTurn` so Transitional domains inherit the `-2` prestige category shift and halved agricultural investment efficiency (`2,000 gp` per `1d10`).
+- **Senatorial Republic Governance Layer (`RR` pp. 355–358 — `src/politics/politicsTypes.ts`, `src/politics/domains.ts`, `src/politics/rulers.ts`, `src/components/SenateControls.tsx`):**
+  - Added `DomainSenateConfig`, `SenateFactionRecord`, `SenateSenatorRecord`, `SENATE_SIZE_TABLE`, `SENATE_CHARACTERISTICS_TABLE`, `SENATE_POLICY_OBJECTIVES_TABLE`, and pure evaluation helpers (`getRecommendedSenateBounds`, `getSenateCharacteristics`, `evaluateSenateSummary`) computing leading vs. independent minor seats, **Ruling Faction (`> 50%`)** vs. **Leading Faction (plurality)**, minimum senator level, and `RR` p. 356 compliance warnings.
+  - Propagated Senatorial Republic status across feudal realm trees in `computeFeudalRealmNetwork`: active Senates grant **`+1` Base Domain Morale** on every domain in the realm and **`+2` base loyalty** for non-henchman vassals (`0` vs `-2`, distant `-2` vs `-4`), while **`inDispute: true`** temporarily suspends all benefits across the realm (`RR` p. 358).
+  - Built `SenateControls.tsx` inside `DomainsPanel` with Senate toggle, `In Dispute` switch, seats & Requirements of Office editor, live seat-share bar & `RR` p. 356 guidelines, Factions CRUD, and Leading Senators CRUD (with optional Ruler/Domain/Faction links, officeholder flag, and `RR` p. 357 policy objectives).
+- **Persistence (`src/persistence/campaignFile.ts`):** Upgraded to `schemaVersion: 11` (`c1028.campaign.v11` + `c1028.campaign.v11.meta`, keeping `c1028.campaign.v10` in legacy fallback priority) with lossless `v1–v10 → v11` migration and automatic pruning of dangling senator `rulerId`/`domainId`/`factionId` references (plus cleanup on ruler/domain deletion).
+- **Verification (`tests/politics.test.ts`, `tests/moraleSimulation.test.ts`, `tests/campaignPersistence.test.ts` + Playwright E2E):** Verified Raknar's exact `40,300 gp` example, Class III `1 gp/fam` trade cap, `2,000 gp/1d10` transitional investment, Auran 600-seat senate characteristics, Ruling vs. Leading faction logic, active vs. disputed `+1` morale and `0` non-henchman loyalty propagation, `v10 → v11` migration, and live Chromium/Playwright E2E workflow (`19/19` test files, `142/142` tests, `0` console/page errors).
+
 ## 0.14.0 — 2026-12-04 (Stage 11: GM-Adjudicated Monthly Domain Morale, Independent City Morale & Population Growth, `schemaVersion: 10`)
 
 Implements verified ACKS II monthly domain morale rolls, C1028 independent large-city morale, and exploding-d10 peasant population growth/shrinkage integrated directly with the Campaign Mode clock, with lossless `v1–v9 → v10` persistence migration.

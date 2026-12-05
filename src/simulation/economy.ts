@@ -771,6 +771,7 @@ export function computeDomainEconomies(params: {
   if (domains.length === 0) return result;
 
   const validDomainIds = new Set(domains.map((d) => d.id));
+  const domainById = new Map(domains.map((d) => [d.id, d]));
   const accByDomain = new Map<string, DomainLedgerAccumulator>();
 
   for (const domain of domains) {
@@ -1139,10 +1140,16 @@ export function computeDomainEconomies(params: {
       demographicRules,
     );
 
+    const ownerDomain = domainById.get(domainId);
+    const isTransitionalDomain =
+      ownerDomain !== undefined && getEffectiveDomainType(ownerDomain) === 'transitional';
     const qualifiesUrbanFiscal = n >= 75 || Boolean(settlement.isFortified);
     const effectiveUrbanTaxRateGp = urbanBreakdown.taxRatePerFamilyGp;
     const isCustomUrbanTaxRate = urbanBreakdown.isCustomTaxRate;
-    const effectiveTradeRateGp = urbanBreakdown.tradeRatePerFamilyGp;
+    const uncappedTradeRateGp = urbanBreakdown.tradeRatePerFamilyGp;
+    const transitionalTradeCapped =
+      isTransitionalDomain && qualifiesUrbanFiscal && uncappedTradeRateGp > 1 + EPS;
+    const effectiveTradeRateGp = transitionalTradeCapped ? 1 : uncappedTradeRateGp;
     const baseTradeRateGp = urbanBreakdown.baseTradeRatePerFamilyGp;
     const racialTradeBonusGp = urbanBreakdown.racialTradeBonusPerFamilyGp;
     const monopolyRatePerFamilyGp = qualifiesUrbanFiscal
@@ -1153,14 +1160,16 @@ export function computeDomainEconomies(params: {
     const taxRevenueGp = qualifiesUrbanFiscal ? effectiveUrbanTaxRateGp * n : 0;
     const tradeRevenueGp = qualifiesUrbanFiscal ? effectiveTradeRateGp * n : 0;
     const monopolyRevenueGp = urbanBreakdown.monopolyMonthlyGp;
-    const grossRevenueGp = urbanBreakdown.grossMonthlyGp;
+    const grossRevenueGp = normalizeZero(
+      serviceRevenueGp + taxRevenueGp + tradeRevenueGp + monopolyRevenueGp,
+    );
 
     const garrisonExpenseGp = qualifiesUrbanFiscal ? fiscal.garrisonRateGp * n : 0;
     const liturgyExpenseGp = qualifiesUrbanFiscal ? urbanBreakdown.liturgiesRatePerFamilyGp * n : 0;
     const titheExpenseGp = qualifiesUrbanFiscal ? fiscal.titheRateGp * n : 0;
     const upkeepExpenseGp = qualifiesUrbanFiscal ? fiscal.upkeepRateGp * n : 0;
     const totalExpensesGp = urbanBreakdown.expensesMonthlyGp;
-    const netContributionGp = urbanBreakdown.netMonthlyGp;
+    const netContributionGp = normalizeZero(grossRevenueGp - totalExpensesGp);
 
     const settlementStrongholdGp =
       typeof settlement.strongholdValueGp === 'number' &&
@@ -1182,6 +1191,7 @@ export function computeDomainEconomies(params: {
       effectiveTradeRateGp: normalizeZero(effectiveTradeRateGp),
       baseTradeRateGp: normalizeZero(baseTradeRateGp),
       racialTradeBonusGp: normalizeZero(racialTradeBonusGp),
+      ...(transitionalTradeCapped ? { transitionalTradeCapped: true } : {}),
       monopolyRatePerFamilyGp: normalizeZero(monopolyRatePerFamilyGp),
       monopolyNotes: settlement.monopolyNotes ?? '',
       selfPaidLiturgies,
@@ -1349,6 +1359,50 @@ export function computeDomainEconomies(params: {
     }
   }
 
+  // Helper for RR p. 354 Transitional Domain: peasant families above 125/6-mi hex yield half land revenue.
+  const computeTransitionalRuralLandAdjustment = (
+    domain: DomainRecord,
+    ruralFam: number,
+    rawRuralLandRevGp: number,
+    effectiveSixMileHexes: number,
+  ): {
+    adjustedRuralLandRevGp: number;
+    excessRuralFamilies: number;
+    halfLandRevDiscountGp: number;
+  } => {
+    if (
+      getEffectiveDomainType(domain) !== 'transitional' ||
+      effectiveSixMileHexes <= EPS ||
+      ruralFam <= EPS ||
+      rawRuralLandRevGp <= EPS
+    ) {
+      return {
+        adjustedRuralLandRevGp: rawRuralLandRevGp <= EPS ? 0 : normalizeZero(rawRuralLandRevGp),
+        excessRuralFamilies: 0,
+        halfLandRevDiscountGp: 0,
+      };
+    }
+    const fullRateCap = 125 * effectiveSixMileHexes;
+    if (ruralFam <= fullRateCap + EPS) {
+      return {
+        adjustedRuralLandRevGp: normalizeZero(rawRuralLandRevGp),
+        excessRuralFamilies: 0,
+        halfLandRevDiscountGp: 0,
+      };
+    }
+    const excessRuralFamilies = normalizeZero(ruralFam - fullRateCap);
+    const excessFraction = clamp(excessRuralFamilies / ruralFam, 0, 1);
+    const halfLandRevDiscountGp = normalizeZero(rawRuralLandRevGp * 0.5 * excessFraction);
+    const adjustedRuralLandRevGp = normalizeZero(
+      Math.max(0, rawRuralLandRevGp - halfLandRevDiscountGp),
+    );
+    return {
+      adjustedRuralLandRevGp,
+      excessRuralFamilies,
+      halfLandRevDiscountGp,
+    };
+  };
+
   // 4c. Stage 7 Feudal Realm Network (bottom-up tribute 18×F^0.6 & RR p. 347 inefficiency)
   const directMetricsByDomainId = new Map<string, DomainFeudalDirectMetrics>();
   for (const domain of domains) {
@@ -1361,8 +1415,14 @@ export function computeDomainEconomies(params: {
       (acc.hexMinerFamilies <= EPS ? 0 : acc.hexMinerFamilies) +
         (acc.mineRecordFamilies <= EPS ? 0 : acc.mineRecordFamilies),
     );
+    const transAdj = computeTransitionalRuralLandAdjustment(
+      domain,
+      rFam,
+      acc.ruralLandRevenueGp,
+      acc.effectiveSixMileHexes,
+    );
     const directGross = normalizeZero(
-      (acc.ruralLandRevenueGp <= EPS ? 0 : acc.ruralLandRevenueGp) +
+      transAdj.adjustedRuralLandRevGp +
         fiscal.manualMiningRevenueGp +
         (Math.abs(acc.miningRevenueGp) <= EPS ? 0 : acc.miningRevenueGp) +
         sEq * 4 +
@@ -1418,8 +1478,15 @@ export function computeDomainEconomies(params: {
     const minerFamilies = normalizeZero(hexMinerFamilies + mineRecordFamilies);
     const totalFamilies = normalizeZero(ruralFamilies + urbanFamilies + minerFamilies);
 
-    const ruralLandRevenueGp =
+    const rawRuralLandRevenueGp =
       acc.ruralLandRevenueGp <= EPS ? 0 : normalizeZero(acc.ruralLandRevenueGp);
+    const transitionalRuralAdj = computeTransitionalRuralLandAdjustment(
+      domain,
+      ruralFamilies,
+      rawRuralLandRevenueGp,
+      acc.effectiveSixMileHexes,
+    );
+    const ruralLandRevenueGp = transitionalRuralAdj.adjustedRuralLandRevGp;
     const weightedAverageLV =
       serfEquivalent > EPS ? normalizeZero(ruralLandRevenueGp / serfEquivalent) : null;
 
@@ -1572,6 +1639,12 @@ export function computeDomainEconomies(params: {
       minerFamilies,
       totalFamilies,
       weightedAverageLV,
+      ...(transitionalRuralAdj.excessRuralFamilies > EPS
+        ? {
+            transitionalExcessRuralFamilies: transitionalRuralAdj.excessRuralFamilies,
+            transitionalHalfLandRevDiscountGp: transitionalRuralAdj.halfLandRevDiscountGp,
+          }
+        : {}),
       ruralLandRevenueGp,
       manualMiningRevenueGp,
       landRevenueGp,

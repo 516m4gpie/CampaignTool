@@ -94,8 +94,9 @@ import {
   type SimulationRulesConfig,
 } from '../simulation/moraleSimulation';
 
-export const CAMPAIGN_SCHEMA_VERSION = 10;
-export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v10';
+export const CAMPAIGN_SCHEMA_VERSION = 11;
+export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v11';
+export const LEGACY_V10_STORAGE_KEY = 'c1028.campaign.v10';
 export const LEGACY_V9_STORAGE_KEY = 'c1028.campaign.v9';
 export const LEGACY_V8_STORAGE_KEY = 'c1028.campaign.v8';
 export const LEGACY_V7_STORAGE_KEY = 'c1028.campaign.v7';
@@ -113,7 +114,7 @@ export interface CampaignMapReference {
   height: number;
 }
 
-export interface CampaignDocumentV10 {
+export interface CampaignDocumentV11 {
   schemaVersion: typeof CAMPAIGN_SCHEMA_VERSION;
   app: 'C1028';
   campaignName: string;
@@ -133,7 +134,7 @@ export interface CampaignDocumentV10 {
   features: GeoFeatureRecord[];
   /** User-defined reusable custom geographical feature templates. */
   customFeatureTemplates: CustomFeatureTemplate[];
-  /** Political domains (estates, baronies, counties, duchies, free cities, ecclesiastical realms, etc.). */
+  /** Political domains (estates, baronies, counties, duchies, free cities, ecclesiastical realms, transitional & senatorial republics). */
   domains: DomainRecord[];
   /** Direct territorial holdings (full hexes and half-hexes across 6-mi / 3-mi / 1-mi grids). */
   domainTerritories: DomainTerritoryPiece[];
@@ -153,13 +154,14 @@ export interface CampaignDocumentV10 {
   simulationRules: SimulationRulesConfig;
 }
 
-export type CampaignDocumentV9 = CampaignDocumentV10;
-export type CampaignDocumentV8 = CampaignDocumentV10;
-export type CampaignDocumentV7 = CampaignDocumentV10;
-export type CampaignDocumentV6 = CampaignDocumentV10;
-export type CampaignDocumentV5 = CampaignDocumentV10;
-export type CampaignDocumentV4 = CampaignDocumentV10;
-export type CampaignDocument = CampaignDocumentV10;
+export type CampaignDocumentV10 = CampaignDocumentV11;
+export type CampaignDocumentV9 = CampaignDocumentV11;
+export type CampaignDocumentV8 = CampaignDocumentV11;
+export type CampaignDocumentV7 = CampaignDocumentV11;
+export type CampaignDocumentV6 = CampaignDocumentV11;
+export type CampaignDocumentV5 = CampaignDocumentV11;
+export type CampaignDocumentV4 = CampaignDocumentV11;
+export type CampaignDocument = CampaignDocumentV11;
 
 function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
   if (raw === 3 || raw === 1) return raw;
@@ -169,7 +171,7 @@ function sanitizeResolutionMiles(raw: unknown): HexResolutionMiles {
 export function createInitialCampaignDocument(
   overrides?: Partial<
     Pick<
-      CampaignDocumentV10,
+      CampaignDocumentV11,
       | 'campaignName'
       | 'mapReference'
       | 'calibration'
@@ -191,7 +193,7 @@ export function createInitialCampaignDocument(
       | 'simulationRules'
     >
   >,
-): CampaignDocumentV10 {
+): CampaignDocumentV11 {
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -974,6 +976,11 @@ function sanitizeDomains(
             ? obj.seatSettlementId.trim()
             : null,
         domainType: obj.domainType as DomainRecord['domainType'],
+        transitionalStartedYear:
+          typeof obj.transitionalStartedYear === 'number'
+            ? obj.transitionalStartedYear
+            : null,
+        senate: obj.senate as DomainRecord['senate'],
         isDwarvenDomain: obj.isDwarvenDomain === true ? true : undefined,
         rulerId:
           rawRulerId && (!validRulerIds || validRulerIds.has(rawRulerId))
@@ -1003,7 +1010,33 @@ function sanitizeDomains(
     );
     result.push(sanitized);
   }
-  return sanitizeDomainVassalLinks(result);
+  // Prune any dangling senator rulerId / domainId references after all domain IDs are known
+  const pruned = result.map((dom) => {
+    if (!dom.senate || dom.senate.leadingSenators.length === 0) return dom;
+    const nextSenators = dom.senate.leadingSenators.map((sen) => {
+      const nextRulerId =
+        sen.rulerId && (!validRulerIds || validRulerIds.has(sen.rulerId))
+          ? sen.rulerId
+          : undefined;
+      const nextDomainId =
+        sen.domainId && seenIds.has(sen.domainId) ? sen.domainId : undefined;
+      if (nextRulerId === sen.rulerId && nextDomainId === sen.domainId) return sen;
+      const copy = { ...sen };
+      if (nextRulerId) copy.rulerId = nextRulerId;
+      else delete copy.rulerId;
+      if (nextDomainId) copy.domainId = nextDomainId;
+      else delete copy.domainId;
+      return copy;
+    });
+    return {
+      ...dom,
+      senate: {
+        ...dom.senate,
+        leadingSenators: nextSenators,
+      },
+    };
+  });
+  return sanitizeDomainVassalLinks(pruned);
 }
 
 function sanitizeHexPartSelector(raw: unknown): HexPartSelector | null {
@@ -1467,11 +1500,12 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
  * detect that another tab has written since it last loaded/saved without
  * parsing the (potentially large) campaign document.
  */
-export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v10.meta';
+export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v11.meta';
 
 /** Campaign storage keys in recovery priority order (newest schema first). */
 export const CAMPAIGN_STORAGE_KEYS_IN_PRIORITY: readonly string[] = [
   CAMPAIGN_STORAGE_KEY,
+  LEGACY_V10_STORAGE_KEY,
   LEGACY_V9_STORAGE_KEY,
   LEGACY_V8_STORAGE_KEY,
   LEGACY_V7_STORAGE_KEY,

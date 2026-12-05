@@ -32,7 +32,11 @@ import {
   type DomainBaseMoraleBreakdown,
   type DomainRealmNode,
 } from '../politics/rulers';
-import type { PoliticsRulesConfig, RulerCharacterRecord } from '../politics/politicsTypes';
+import type {
+  DomainType,
+  PoliticsRulesConfig,
+  RulerCharacterRecord,
+} from '../politics/politicsTypes';
 import type {
   DemographicRulesConfig,
   DomainDemographicSummary,
@@ -510,7 +514,7 @@ const PRESTIGE_GROWTH_CATEGORIES: readonly { count: number; sides: number }[] = 
 
 export function getPrestigeGrowthDice(
   ruralFamilies: number,
-  domainType: 'regular' | 'barbarian' | 'dwarven' | 'elven',
+  domainType: DomainType,
 ): { count: number; sides: number; categoryIndex: number } {
   const f = Math.max(1, ruralFamilies);
   let baseIdx = 5;
@@ -520,13 +524,13 @@ export function getPrestigeGrowthDice(
   else if (f <= 400) baseIdx = 3;
   else if (f <= 500) baseIdx = 4;
 
-  // RR pp. 340, 353 category shifts
+  // RR pp. 340, 353–354 category shifts (Transitional functions like clanhold unless exempted)
   const shift =
     domainType === 'elven'
       ? 2
       : domainType === 'dwarven'
         ? 1
-        : domainType === 'barbarian'
+        : domainType === 'barbarian' || domainType === 'transitional'
           ? -2
           : 0;
   const effectiveIdx = Math.max(0, Math.min(5, baseIdx + shift));
@@ -587,12 +591,13 @@ export function proposeDomainMonthlyTurn(params: {
   const rng = createSeededRng(`${seed}|dom:${domain.id}`);
   const domainType = getEffectiveDomainType(domain);
 
-  // 1. Base Morale (RR pp. 347–348 + Stage 8 Freedom)
+  // 1. Base Morale (RR pp. 347–348, 355 + Stage 8 Freedom)
   const baseMoraleBreakdown = evaluateDomainBaseMorale({
     domain,
     ruler,
     liegeDomain,
     hasBarbarianOverlord: realmNode?.hasBarbarianOverlord,
+    inActiveSenatorialRealm: realmNode?.senatorialBenefitsActive,
     monthlyDomainIncomeGp: ledger?.incomeForXpPurposesGp ?? 0,
     totalStrongholdValueGp: ledger?.totalStrongholdValueGp ?? 0,
     minimumStrongholdValueGp: ledger?.minimumStrongholdValueGp ?? 0,
@@ -669,8 +674,10 @@ export function proposeDomainMonthlyTurn(params: {
     prestigeIncrease = rollNdS(spec.count, spec.sides, rng);
   }
 
+  // RR p. 354: Investment value is halved in Transitional domains (2,000 gp per 1d10 instead of 1,000 gp).
+  const investGpPerD10 = domainType === 'transitional' ? 2000 : 1000;
   let investmentIncrease: DiceRollResult = { dice: [], total: 0, formula: '0' };
-  const investBlocks = Math.max(0, Math.floor(inputs.agriculturalInvestmentGp / 1000));
+  const investBlocks = Math.max(0, Math.floor(inputs.agriculturalInvestmentGp / investGpPerD10));
   if (investBlocks > 0 && !rebelliousBlockedGrowth) {
     investmentIncrease = rollNdS(investBlocks, 10, rng);
   }

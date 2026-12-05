@@ -1372,4 +1372,148 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(roundTrip.simulationRules.useStagnantDomainsRule).toBe(true);
     expect(roundTrip.simulationRules.defaultCalamityPenalty).toBe(-1);
   });
+
+  it('migrates schemaVersion 10 to v11 cleanly and round-trips Transitional domains and Senatorial Republic configs', () => {
+    const legacyV10Json = JSON.stringify({
+      schemaVersion: 10,
+      app: 'C1028',
+      campaignName: 'Arrat v10',
+      updatedAt: '2026-12-04T16:00:00.000Z',
+      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+      calibration: { pixelsPerMile: 24 },
+      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+      hexes6mi: {},
+      hexes3mi: {},
+      hexes1mi: {},
+      settlements: [],
+      features: [],
+      customFeatureTemplates: [],
+      domains: [
+        {
+          id: 'dom-republic',
+          name: 'Republic of Arrat',
+          kind: 'kingdom',
+          customKindLabel: 'Senatorial Republic',
+          classification: 'civilized',
+          color: '#3e78b2',
+          seatSettlementId: null,
+          tags: [],
+          notes: '',
+        },
+        {
+          id: 'dom-march',
+          name: 'Raknar March',
+          kind: 'barony',
+          customKindLabel: '',
+          classification: 'borderlands',
+          color: '#c98c42',
+          seatSettlementId: null,
+          liegeDomainId: 'dom-republic',
+          tags: [],
+          notes: '',
+        },
+      ],
+      domainTerritories: [],
+      rulers: [
+        {
+          id: 'rlr-consul',
+          name: 'Valerian',
+          honorific: 'Consul',
+          dynasty: 'House Valerian',
+          race: 'human',
+          characterClass: 'Fighter',
+          level: 10,
+          alignment: 'lawful',
+          charisma: 16,
+          proficiencies: { leadership: true },
+          color: '#3e78b2',
+          tags: [],
+          notes: '',
+        },
+      ],
+      politicsRules: {},
+      demographicRules: {},
+      mines: [],
+      miningRules: {},
+      campaignClock: {
+        workspaceMode: 'campaign',
+        currentDate: { day: 1, month: 6, year: 1028 },
+        startDate: { day: 1, month: 1, year: 1028 },
+        calendarMode: 'standard',
+      },
+      simulationRules: {
+        enableIndependentCityMorale: true,
+        independentCityMoraleMinFamilies: 2500,
+      },
+    });
+
+    const migrated = parseAndMigrateCampaignDocument(legacyV10Json);
+    expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(migrated.domains).toHaveLength(2);
+
+    // Populate Transitional domain & Senatorial Republic config (including one dangling senator ref to verify pruning)
+    migrated.domains[1].domainType = 'transitional';
+    migrated.domains[1].transitionalStartedYear = 1015;
+    migrated.domains[0].senate = {
+      enabled: true,
+      name: 'Grand Senate of Arrat',
+      totalSeats: 50,
+      inDispute: false,
+      establishedYear: 980,
+      requirementsOfOffice: 'Count or >= 550 families',
+      factions: [
+        {
+          id: 'fac-opt',
+          name: 'Optimates',
+          alignment: 'lawful',
+          agenda: 'Preserve border forts',
+          color: '#3e78b2',
+        },
+      ],
+      leadingSenators: [
+        {
+          id: 'sen-1',
+          name: 'Ulrand Valerian',
+          rulerId: 'rlr-consul',
+          domainId: 'dom-march',
+          factionId: 'fac-opt',
+          influenceVotes: 18,
+          isOfficeholder: true,
+          policyObjectives: 'Build strongholds on border with neighboring realm',
+          notes: '',
+        },
+        {
+          id: 'sen-2',
+          name: 'Dangling Senator',
+          rulerId: 'rlr-nonexistent',
+          domainId: 'dom-nonexistent',
+          factionId: 'fac-missing',
+          influenceVotes: 6,
+          policyObjectives: '',
+          notes: '',
+        },
+      ],
+      notes: 'Founded after the Barons War',
+    };
+
+    const roundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
+    expect(roundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    const rep = roundTrip.domains.find((d) => d.id === 'dom-republic')!;
+    const march = roundTrip.domains.find((d) => d.id === 'dom-march')!;
+    expect(march.domainType).toBe('transitional');
+    expect(march.transitionalStartedYear).toBe(1015);
+    expect(rep.senate?.enabled).toBe(true);
+    expect(rep.senate?.name).toBe('Grand Senate of Arrat');
+    expect(rep.senate?.totalSeats).toBe(50);
+    expect(rep.senate?.establishedYear).toBe(980);
+    expect(rep.senate?.factions).toHaveLength(1);
+    expect(rep.senate?.leadingSenators).toHaveLength(2);
+    expect(rep.senate?.leadingSenators[0].rulerId).toBe('rlr-consul');
+    expect(rep.senate?.leadingSenators[0].domainId).toBe('dom-march');
+    expect(rep.senate?.leadingSenators[0].isOfficeholder).toBe(true);
+    // Dangling links pruned cleanly on parse
+    expect(rep.senate?.leadingSenators[1].rulerId).toBeUndefined();
+    expect(rep.senate?.leadingSenators[1].domainId).toBeUndefined();
+    expect(rep.senate?.leadingSenators[1].factionId).toBeUndefined();
+  });
 });

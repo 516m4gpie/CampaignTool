@@ -14,6 +14,8 @@ import {
   sanitizeDomainRecord,
 } from '../src/politics/domains';
 import {
+  DOMAIN_TYPE_CATALOG,
+  createDefaultDomainSenateConfig,
   createDefaultPoliticsRules,
   createDefaultRulerProficiencies,
   type RulerCharacterRecord,
@@ -26,10 +28,13 @@ import {
   createDefaultRulerRecord,
   deriveNobleTitleTier,
   evaluateDomainBaseMorale,
+  evaluateSenateSummary,
   evaluateVassalLoyalty,
   getCharismaModifier,
+  getRecommendedSenateBounds,
   getRulerMaxHenchmanVassals,
   getRulerMonthlyXpThreshold,
+  getSenateCharacteristics,
   getTributeEfficiencyRate,
   projectPoliticalMapGeometries,
   sanitizeDomainVassalLinks,
@@ -522,5 +527,293 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     });
     expect(subVassalMorale.clanholdOverlordMod).toBe(-2);
     expect(subVassalMorale.totalBaseMorale).toBe(-2);
+  });
+
+  it('implements RR p. 354 Transitional / Semi-Barbarian domains (Raknar exact worked example, 1 gp/fam trade cap, and no -2 penalty on ordinary vassals)', () => {
+    expect(DOMAIN_TYPE_CATALOG.map((d) => d.id)).toEqual([
+      'regular',
+      'barbarian',
+      'transitional',
+      'dwarven',
+      'elven',
+    ]);
+
+    // RR p. 354 Raknar example: 10 6-mi hexes, 375 rural fam/hex (3,750 full serfs, LV 6),
+    // Class V settlement of 400 urban families -> 15,000 land + 15,000 service + 7,500 tax + 2,800 urban = 40,300 gp
+    const raknarDomain = sanitizeDomainRecord(
+      {
+        id: 'dom-raknar',
+        name: 'Raknar Transitional March',
+        domainType: 'transitional',
+        classification: 'borderlands',
+        transitionalStartedYear: 1010,
+      },
+      '#c98c42',
+    );
+    const layers = createEmptyMultiscaleLayers();
+    const targets = [];
+    for (let q = 0; q < 10; q++) {
+      layers.hexes6mi[hexKey({ q, r: 0 })] = makeHex(q, 0, 375, 6);
+      targets.push({ resolution: 6 as const, coord: { q, r: 0 }, part: { kind: 'full' as const } });
+    }
+    const territories = assignTerritoryPieces([], raknarDomain.id, targets);
+
+    const grid6 = gridConfigForResolution(BASE_GRID, 6);
+    const seatPt = hexToImagePoint({ q: 0, r: 0 }, grid6, CALIBRATION);
+    const raknarTown: SettlementRecord = {
+      id: 'stl-raknar',
+      name: 'Raknarhold',
+      x: seatPt.x,
+      y: seatPt.y,
+      settlementType: 'large_village',
+      urbanFamilies: 400,
+      marketClassOverride: 'V',
+      isFortified: true,
+      source: 'manual',
+      tags: [],
+      notes: '',
+    };
+
+    const economies = computeDomainEconomies({
+      domains: [raknarDomain],
+      territories,
+      settlements: [raknarTown],
+      features: [],
+      hexLayers: layers,
+      baseConfig: BASE_GRID,
+      calibration: CALIBRATION,
+      demographicRules: createDefaultDemographicRules(),
+    });
+    const ledger = economies.get(raknarDomain.id)!;
+    expect(ledger.ruralFamilies).toBe(3750);
+    expect(ledger.transitionalExcessRuralFamilies).toBeCloseTo(2500, 6);
+    expect(ledger.transitionalHalfLandRevDiscountGp).toBeCloseTo(7500, 6);
+    expect(ledger.ruralLandRevenueGp).toBeCloseTo(15000, 6);
+    expect(ledger.ruralServiceRevenueGp).toBeCloseTo(15000, 6);
+    expect(ledger.ruralTaxRevenueGp).toBeCloseTo(7500, 6);
+    // Urban: 400 × (4 service + 2 tax + 1 trade) = 2,800 gp
+    expect(ledger.urbanServiceRevenueGp + ledger.urbanTaxRevenueGp + ledger.tradeRevenueGp).toBeCloseTo(
+      2800,
+      6,
+    );
+    expect(ledger.totalRevenueGp).toBeCloseTo(40300, 6);
+
+    // Trade cap verification: a Class III town (1,000 fam -> normal RR p. 352 trade 1.5 gp/fam = 1,500 gp) is capped at 1 gp/fam (1,000 gp)
+    const bigTown: SettlementRecord = {
+      ...raknarTown,
+      id: 'stl-bigtown',
+      name: 'Frontier Market',
+      urbanFamilies: 1000,
+      marketClassOverride: 'III',
+    };
+    const transEconBig = computeDomainEconomies({
+      domains: [raknarDomain],
+      territories,
+      settlements: [bigTown],
+      features: [],
+      hexLayers: layers,
+      baseConfig: BASE_GRID,
+      calibration: CALIBRATION,
+      demographicRules: createDefaultDemographicRules(),
+    }).get(raknarDomain.id)!;
+    expect(transEconBig.tradeRevenueGp).toBe(1000);
+    expect(transEconBig.includedSettlements[0].effectiveTradeRateGp).toBe(1);
+    expect(transEconBig.includedSettlements[0].transitionalTradeCapped).toBe(true);
+
+    const regularSame = { ...raknarDomain, domainType: 'regular' as const };
+    const regEconBig = computeDomainEconomies({
+      domains: [regularSame],
+      territories,
+      settlements: [bigTown],
+      features: [],
+      hexLayers: layers,
+      baseConfig: BASE_GRID,
+      calibration: CALIBRATION,
+      demographicRules: createDefaultDemographicRules(),
+    }).get(regularSame.id)!;
+    expect(regEconBig.tradeRevenueGp).toBe(1500);
+    expect(regEconBig.includedSettlements[0].transitionalTradeCapped).toBeUndefined();
+
+    // Ordinary vassal domain under a Transitional overlord does NOT suffer -2 morale penalty (RR p. 354)
+    const ordVassal = sanitizeDomainRecord(
+      {
+        id: 'dom-ord-vas',
+        name: 'Civilized Barony',
+        domainType: 'regular',
+        classification: 'civilized',
+        liegeDomainId: raknarDomain.id,
+      },
+      '#3e78b2',
+    );
+    const net = computeFeudalRealmNetwork({
+      domains: [raknarDomain, ordVassal],
+      rulers: [],
+      directMetricsByDomainId: new Map(),
+    });
+    expect(net.byDomainId.get(ordVassal.id)!.hasBarbarianOverlord).toBe(false);
+    const ordMorale = evaluateDomainBaseMorale({
+      domain: ordVassal,
+      ruler: null,
+      liegeDomain: raknarDomain,
+      hasBarbarianOverlord: net.byDomainId.get(ordVassal.id)!.hasBarbarianOverlord,
+      monthlyDomainIncomeGp: 0,
+      totalStrongholdValueGp: 30_000,
+      minimumStrongholdValueGp: 30_000,
+      garrisonRateGp: 2,
+      freedomMoraleMod: 0,
+    });
+    expect(ordMorale.clanholdOverlordMod).toBe(0);
+  });
+
+  it('implements ACKS II RR pp. 355–358 Senatorial Republics (seat tables, faction majority, +1 morale, 0 non-henchman loyalty, and In Dispute suspension)', () => {
+    // RR p. 356 Size of the Senate & Characteristics (Auran Empire example: 600 seats, L14 ruler -> min L7)
+    expect(getRecommendedSenateBounds(3000)).toMatchObject({ minSeats: 4, maxSeats: 15 });
+    expect(getRecommendedSenateBounds(25000)).toMatchObject({ minSeats: 4, maxSeats: 50 });
+    expect(getRecommendedSenateBounds(100000)).toMatchObject({ minSeats: 16, maxSeats: 225 });
+    expect(getRecommendedSenateBounds(500000)).toMatchObject({ minSeats: 51, maxSeats: 1500 });
+    expect(getRecommendedSenateBounds(2000000)).toMatchObject({ minSeats: 225, maxSeats: 6000 });
+
+    const auranChar = getSenateCharacteristics(600, 14);
+    expect(auranChar.minSenatorLevel).toBe(7);
+    expect(auranChar.leadingSenatorsDice).toBe('3d6+2');
+    expect(auranChar.influenceVotesDice).toBe('2d10×5');
+
+    // Faction majority (>50% Ruling Faction vs plurality Leading Faction) & minor seats
+    const senateCfg = {
+      ...createDefaultDomainSenateConfig('Auran Republic'),
+      enabled: true,
+      totalSeats: 20,
+      inDispute: false,
+      factions: [
+        { id: 'fac-opt', name: 'Optimates', alignment: 'lawful' as const, agenda: '', color: '#3e78b2' },
+        { id: 'fac-pop', name: 'Populares', alignment: 'neutral' as const, agenda: '', color: '#c94c4c' },
+      ],
+      leadingSenators: [
+        { id: 'sen-1', name: 'Valerian', factionId: 'fac-opt', influenceVotes: 7, policyObjectives: '', notes: '' },
+        { id: 'sen-2', name: 'Tiberius', factionId: 'fac-opt', influenceVotes: 4, policyObjectives: '', notes: '' },
+        { id: 'sen-3', name: 'Cassius', factionId: 'fac-pop', influenceVotes: 5, policyObjectives: '', notes: '' },
+      ],
+    };
+    const summaryMaj = evaluateSenateSummary(senateCfg, 10000, 9);
+    expect(summaryMaj.leadingSenatorVotes).toBe(16);
+    expect(summaryMaj.independentMinorSeats).toBe(4);
+    expect(summaryMaj.rulingFactionId).toBe('fac-opt'); // 11 / 20 > 50%
+    expect(summaryMaj.leadingFactionId).toBeNull();
+    expect(summaryMaj.benefitsActive).toBe(true);
+
+    // Lower Optimates to 9/20 -> Leading Faction (plurality), no Ruling Faction
+    const summaryPlur = evaluateSenateSummary(
+      {
+        ...senateCfg,
+        leadingSenators: [
+          { id: 'sen-1', name: 'Valerian', factionId: 'fac-opt', influenceVotes: 5, policyObjectives: '', notes: '' },
+          { id: 'sen-2', name: 'Tiberius', factionId: 'fac-opt', influenceVotes: 4, policyObjectives: '', notes: '' },
+          { id: 'sen-3', name: 'Cassius', factionId: 'fac-pop', influenceVotes: 5, policyObjectives: '', notes: '' },
+        ],
+      },
+      10000,
+      9,
+    );
+    expect(summaryPlur.rulingFactionId).toBeNull();
+    expect(summaryPlur.leadingFactionId).toBe('fac-opt');
+
+    // Realm propagation: Sovereign Republic -> Non-Henchman Vassal & Distant Non-Henchman Vassal
+    const consul = createDefaultRulerRecord('rlr-consul', 'Consul Marcus');
+    consul.charisma = 10; // CHA 0 so loyalty math is pure
+    consul.level = 10;
+
+    const republic = sanitizeDomainRecord(
+      {
+        id: 'dom-rep',
+        name: 'Republic of Arrat',
+        classification: 'civilized',
+        rulerId: consul.id,
+        senate: senateCfg,
+      },
+      '#3e78b2',
+    );
+    const localVassal = sanitizeDomainRecord(
+      {
+        id: 'dom-vas-local',
+        name: 'Local Province',
+        classification: 'civilized',
+        liegeDomainId: republic.id,
+        vassalageRelationship: 'non_henchman',
+      },
+      '#4e9a63',
+    );
+    const distantVassal = sanitizeDomainRecord(
+      {
+        id: 'dom-vas-dist',
+        name: 'Frontier Province',
+        classification: 'civilized',
+        liegeDomainId: republic.id,
+        vassalageRelationship: 'distant_non_henchman',
+      },
+      '#c94c4c',
+    );
+
+    const activeNet = computeFeudalRealmNetwork({
+      domains: [republic, localVassal, distantVassal],
+      rulers: [consul],
+      directMetricsByDomainId: new Map(),
+    });
+    const repNode = activeNet.byDomainId.get(republic.id)!;
+    const localNode = activeNet.byDomainId.get(localVassal.id)!;
+    const distNode = activeNet.byDomainId.get(distantVassal.id)!;
+
+    expect(repNode.senatorialBenefitsActive).toBe(true);
+    expect(localNode.senatorialHostDomainId).toBe(republic.id);
+    expect(localNode.senatorialBenefitsActive).toBe(true);
+    // RR p. 355: Non-henchman base loyalty 0 instead of -2; distant -2 instead of -4
+    expect(localNode.vassalLoyalty!.senateLoyaltyMod).toBe(2);
+    expect(localNode.vassalLoyalty!.effectiveLoyalty).toBe(0);
+    expect(distNode.vassalLoyalty!.senateLoyaltyMod).toBe(2);
+    expect(distNode.vassalLoyalty!.effectiveLoyalty).toBe(-2);
+
+    // RR p. 355: Permanent +1 Base Domain Morale on every domain in the realm
+    const vassalMoraleActive = evaluateDomainBaseMorale({
+      domain: localVassal,
+      ruler: null,
+      liegeDomain: republic,
+      inActiveSenatorialRealm: localNode.senatorialBenefitsActive,
+      monthlyDomainIncomeGp: 0,
+      totalStrongholdValueGp: 30_000,
+      minimumStrongholdValueGp: 30_000,
+      garrisonRateGp: 2,
+      freedomMoraleMod: 0,
+    });
+    expect(vassalMoraleActive.senateMoraleMod).toBe(1);
+    expect(vassalMoraleActive.totalBaseMorale).toBe(1);
+
+    // RR p. 358: In Dispute suspends ALL benefits (+0 morale, -2 / -4 base loyalty)
+    const disputedRepublic = {
+      ...republic,
+      senate: { ...senateCfg, inDispute: true },
+    };
+    const disputedNet = computeFeudalRealmNetwork({
+      domains: [disputedRepublic, localVassal, distantVassal],
+      rulers: [consul],
+      directMetricsByDomainId: new Map(),
+    });
+    expect(disputedNet.byDomainId.get(republic.id)!.senatorialBenefitsActive).toBe(false);
+    expect(disputedNet.byDomainId.get(localVassal.id)!.senatorialBenefitsActive).toBe(false);
+    expect(disputedNet.byDomainId.get(localVassal.id)!.vassalLoyalty!.senateLoyaltyMod).toBe(0);
+    expect(disputedNet.byDomainId.get(localVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(-2);
+    expect(disputedNet.byDomainId.get(distantVassal.id)!.vassalLoyalty!.effectiveLoyalty).toBe(-4);
+
+    const vassalMoraleDisputed = evaluateDomainBaseMorale({
+      domain: localVassal,
+      ruler: null,
+      liegeDomain: disputedRepublic,
+      inActiveSenatorialRealm: disputedNet.byDomainId.get(localVassal.id)!.senatorialBenefitsActive,
+      monthlyDomainIncomeGp: 0,
+      totalStrongholdValueGp: 30_000,
+      minimumStrongholdValueGp: 30_000,
+      garrisonRateGp: 2,
+      freedomMoraleMod: 0,
+    });
+    expect(vassalMoraleDisputed.senateMoraleMod).toBe(0);
+    expect(vassalMoraleDisputed.totalBaseMorale).toBe(0);
   });
 });

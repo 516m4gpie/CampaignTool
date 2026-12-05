@@ -1436,9 +1436,21 @@ export function App() {
         pushHistoryState(prev, {
           ...prev.present,
           rulers: prev.present.rulers.filter((r) => r.id !== id),
-          domains: prev.present.domains.map((d) =>
-            d.rulerId === id ? { ...d, rulerId: null } : d,
-          ),
+          domains: prev.present.domains.map((d) => {
+            let next = d.rulerId === id ? { ...d, rulerId: null } : d;
+            if (next.senate?.leadingSenators.some((s) => s.rulerId === id)) {
+              next = {
+                ...next,
+                senate: {
+                  ...next.senate,
+                  leadingSenators: next.senate.leadingSenators.map((s) =>
+                    s.rulerId === id ? { ...s, rulerId: null } : s,
+                  ),
+                },
+              };
+            }
+            return next;
+          }),
         }),
       );
       setActiveRulerId((curr) => (curr === id ? null : curr));
@@ -3779,6 +3791,7 @@ export function App() {
             rulers={rulers}
             realmNetwork={feudalRealmNetwork}
             politicsRules={politicsRules}
+            currentCampaignYear={campaignClock.currentDate.year}
             domainSummaries={domainSummaries}
             domainDemographics={domainDemographics}
             domainEconomies={domainEconomies}
