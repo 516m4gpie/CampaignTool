@@ -773,6 +773,7 @@ export function splitWholeDemographicsToHalves(
     secularSerfdom: negSecularSerfdom,
     churchSerfdom: negChurchSerfdom,
     raceComposition: cloneRace(),
+    ...(whole.pinnedInDomainBrush ? { pinnedInDomainBrush: true } : {}),
   };
 
   const positive: RuralDemographicProfile = {
@@ -783,6 +784,7 @@ export function splitWholeDemographicsToHalves(
     secularSerfdom: posSecularSerfdom,
     churchSerfdom: posChurchSerfdom,
     raceComposition: cloneRace(),
+    ...(whole.pinnedInDomainBrush ? { pinnedInDomainBrush: true } : {}),
   };
 
   return { axis, negative, positive };
@@ -816,6 +818,9 @@ export function mergeHalfDemographicsIntoWhole(
         ]);
 
   const churchSharePct = ruralFamilies > 0 ? (churchFamilies / ruralFamilies) * 100 : 0;
+  const bothPinned =
+    Boolean(halfOverrides.negative.pinnedInDomainBrush) &&
+    Boolean(halfOverrides.positive.pinnedInDomainBrush);
 
   return {
     ruralFamilies,
@@ -825,6 +830,7 @@ export function mergeHalfDemographicsIntoWhole(
     secularSerfdom,
     churchSerfdom,
     raceComposition,
+    ...(bothPinned ? { pinnedInDomainBrush: true } : {}),
   };
 }
 
@@ -1490,7 +1496,7 @@ export function buildDemographicAtoms(
  * `(resolution, coord)`, properly scaling inherited parent `minerFamilies` and
  * `maxRuralFamiliesOverride` when no direct HexRecord exists at `resolution`.
  */
-function resolveHexRecordForCap(
+export function resolveHexRecordForCap(
   coord: AxialCoord,
   resolution: HexResolutionMiles,
   hexLayers: MultiscaleHexLayers,

@@ -511,6 +511,7 @@ function sanitizeRuralProfile(raw: unknown): RuralDemographicProfile {
     secularSerfdom: sanitizeSerfdomCounts(obj.secularSerfdom, approxSecular),
     churchSerfdom: sanitizeSerfdomCounts(obj.churchSerfdom, approxChurch),
     raceComposition: sanitizeRaceComposition(obj.raceComposition) ?? createDefaultRaceComposition(),
+    ...(obj.pinnedInDomainBrush === true ? { pinnedInDomainBrush: true } : {}),
   };
 }
 
@@ -767,6 +768,7 @@ function sanitizeSettlements(
       ...(selfPaidLiturgies ? { selfPaidLiturgies } : {}),
       ...(monopolyRatePerFamilyGp > 0 ? { monopolyRatePerFamilyGp } : {}),
       ...(monopolyNotes.trim().length > 0 ? { monopolyNotes } : {}),
+      ...(obj.pinnedInDomainBrush === true ? { pinnedInDomainBrush: true } : {}),
       tags: Array.isArray(obj.tags)
         ? normalizeTags(obj.tags.filter((t): t is string => typeof t === 'string'))
         : [],

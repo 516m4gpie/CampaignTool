@@ -211,6 +211,11 @@ export interface RuralDemographicProfile {
   churchSerfdom: SerfdomCounts;
   /** Racial composition of rural families (shares summing to 100%). */
   raceComposition: RaceComposition;
+  /**
+   * Optional GM lock protecting this hex/half-hex from Domain Big-Brush bulk redistribution
+   * when "Keep pinned fixed" is enabled (omitted/false by default).
+   */
+  pinnedInDomainBrush?: boolean;
 }
 
 export interface HalfHexDemographicsOverride {
@@ -270,6 +275,7 @@ export function createDefaultHexDemographics(
 
 export function isRuralProfileEmpty(profile: RuralDemographicProfile | null | undefined): boolean {
   if (!profile) return true;
+  if (profile.pinnedInDomainBrush) return false;
   const hasNonFullSerf =
     profile.secularSerfdom.two_thirds_serf > 0 ||
     profile.secularSerfdom.one_third_serf > 0 ||

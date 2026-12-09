@@ -382,6 +382,20 @@ export function SettlementEditorCard({
         />
       </label>
 
+      <label className="toggle-row" htmlFor={`stl-pin-brush-${settlement.id}`}>
+        <span>Pin urban pop from domain big-brush</span>
+        <input
+          id={`stl-pin-brush-${settlement.id}`}
+          type="checkbox"
+          checked={Boolean(settlement.pinnedInDomainBrush)}
+          onChange={(e) =>
+            onUpdate(settlement.id, {
+              pinnedInDomainBrush: e.target.checked ? true : undefined,
+            })
+          }
+        />
+      </label>
+
       <div className="field-block">
         <label htmlFor={`stl-shval-${settlement.id}`}>
           Stronghold value (gp)

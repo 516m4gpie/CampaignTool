@@ -1,0 +1,1555 @@
+import {
+  createDefaultHexRecord,
+  hexKey,
+  parseHexKey,
+  type HexRecord,
+  type HexResolutionMiles,
+  type MultiscaleHexLayers,
+} from '../campaign/hexData';
+import {
+  SETTLEMENT_TYPE_BY_ID,
+  type SettlementRecord,
+  type SettlementTypeId,
+} from '../campaign/worldEntities';
+import {
+  getHexVertices,
+  hexToImagePoint,
+  type HexGridConfig,
+  type ScaleCalibration,
+} from '../geometry/hexGrid';
+import { gridConfigForResolution } from '../geometry/multiscale';
+import {
+  boxesOverlap,
+  clipConvexPolygon,
+  getHexPartPolygon,
+  type HexHalfSide,
+  type HexSplitAxis,
+} from '../geometry/polygonIntersection';
+import {
+  formatHexPartLabel,
+  getSettlementDirectDomain,
+  getTerritoryPiecePolygon,
+  type DomainRecord,
+  type DomainTerritoryPiece,
+} from '../politics/domains';
+import {
+  DEFAULT_DEMOGRAPHIC_RULES,
+  createDefaultHexDemographics,
+  createDefaultRuralProfile,
+  type DemographicRulesConfig,
+  type HexDemographics,
+  type RoundingMode,
+  type RuralDemographicProfile,
+  type SerfdomCounts,
+} from './demographicTypes';
+import {
+  applyRoundingMode,
+  buildDisjointCarvingAtResolution,
+  computeHexCarryingCapacity,
+  computeUncarvedAreaPx2,
+  makePolyEntry,
+  mergeHalfDemographicsIntoWhole,
+  normalizeRaceComposition,
+  normalizeSerfdomCounts,
+  resolveChurchSplit,
+  resolveHexRecordForCap,
+  sampleInheritedDemographicsForHex,
+  splitWholeDemographicsToHalves,
+  type InheritedDemographicsSample,
+  type PolyEntry,
+} from './demographics';
+import {
+  DEFAULT_MINING_RULES,
+  type MineRecord,
+  type MiningRulesConfig,
+} from './miningTypes';
+
+// ---------------------------------------------------------------------------
+// Domain-Level "Big Brush" Population & Church-Share Editing
+// ---------------------------------------------------------------------------
+
+export type DomainBigBrushRuralMode =
+  | 'carrying_capacity'
+  | 'scale_existing'
+  | 'fill_empty';
+
+export type DomainBigBrushUrbanMode = 'priority_by_tier' | 'scale_existing';
+
+export interface DomainBigBrushRequest {
+  domainId: string;
+  /** Whether to redefine rural families across the domain's hexes. */
+  applyRural: boolean;
+  /** Target total rural peasant families across the domain. */
+  targetRuralFamilies: number;
+  /** Distribution strategy for rural families across editable hexes/half-hexes. */
+  ruralMode: DomainBigBrushRuralMode;
+  /** Whether to redefine church land share (%) across the domain's hexes. */
+  applyChurchPct: boolean;
+  /** Target overall church land share percentage in [0, 100]. */
+  targetChurchPct: number;
+  /** Whether to redefine urban families across the domain's direct settlements. */
+  applyUrban: boolean;
+  /** Target total urban families across the domain's direct settlements. */
+  targetUrbanFamilies: number;
+  /** Distribution strategy for urban families across editable settlements. */
+  urbanMode: DomainBigBrushUrbanMode;
+  /** When true, pinned hexes/half-hexes and pinned settlements stay fixed. */
+  respectPinned: boolean;
+  /**
+   * Optional per-slot pin overrides (slotId -> pinned boolean) layered on top of
+   * stored `RuralDemographicProfile.pinnedInDomainBrush` and persisted on Apply.
+   */
+  slotPinOverrides?: Readonly<Record<string, boolean>>;
+  /**
+   * Optional per-settlement pin overrides (settlementId -> pinned boolean) layered on top of
+   * stored `SettlementRecord.pinnedInDomainBrush` and persisted on Apply.
+   */
+  settlementPinOverrides?: Readonly<Record<string, boolean>>;
+}
+
+export interface PlannedRuralSlot {
+  slotId: string;
+  resolution: HexResolutionMiles;
+  key: string;
+  q: number;
+  r: number;
+  halfSide: 'whole' | HexHalfSide;
+  splitAxis: HexSplitAxis | null;
+  partLabel: string;
+  uncarvedFraction: number;
+  carryingCapacity: number;
+  currentRawRural: number;
+  plannedRawRural: number;
+  currentEffectiveRural: number;
+  plannedEffectiveRural: number;
+  currentEffectiveChurch: number;
+  plannedEffectiveChurch: number;
+  currentChurchPct: number;
+  plannedChurchPct: number;
+  /** Exact target churchSharePct to store when church % is being overridden (null if unchanged). */
+  assignedChurchSharePct: number | null;
+  storedPinned: boolean;
+  isPinned: boolean;
+  isRuralFixed: boolean;
+  isChurchFixed: boolean;
+  exceedsCap: boolean;
+  changed: boolean;
+  /** Internal baseline seeded demographics for fine pieces lacking direct demographics. */
+  seededDemo: HexDemographics | null;
+}
+
+export interface PlannedSettlementAllocation {
+  settlementId: string;
+  name: string;
+  settlementType: SettlementTypeId;
+  typeLabel: string;
+  minFamilies: number;
+  defaultFamilies: number;
+  maxFamilies: number | null;
+  isFreeCity: boolean;
+  currentUrbanFamilies: number;
+  plannedUrbanFamilies: number;
+  storedPinned: boolean;
+  isPinned: boolean;
+  belowMin: boolean;
+  aboveMax: boolean;
+  changed: boolean;
+}
+
+export interface DomainBigBrushPlan {
+  domainId: string;
+  request: DomainBigBrushRequest;
+  ruralSlots: PlannedRuralSlot[];
+  settlements: PlannedSettlementAllocation[];
+  currentRuralTotal: number;
+  plannedRuralTotal: number;
+  currentChurchFamilies: number;
+  plannedChurchFamilies: number;
+  currentChurchSharePct: number;
+  plannedChurchSharePct: number;
+  ruralCarryingCapacityTotal: number;
+  currentUrbanTotal: number;
+  plannedUrbanTotal: number;
+  pinnedRuralSlotCount: number;
+  pinnedSettlementCount: number;
+  changedRuralSlotCount: number;
+  changedSettlementCount: number;
+  hasAnyChanges: boolean;
+  warnings: string[];
+}
+
+export interface DomainBigBrushApplyResult {
+  hexLayers: MultiscaleHexLayers;
+  settlements: SettlementRecord[];
+  plan: DomainBigBrushPlan;
+}
+
+// ---------------------------------------------------------------------------
+// Internal Utilities
+// ---------------------------------------------------------------------------
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+function roundTo(value: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+/**
+ * Deterministic largest-remainder integer allocation summing to exactly `total`.
+ * Ties break deterministically by original item index.
+ */
+export function allocateIntegersProportionally(
+  total: number,
+  weights: readonly number[],
+): number[] {
+  const n = weights.length;
+  if (n === 0) return [];
+  const target = Math.max(0, Math.round(total));
+  if (target === 0) return new Array<number>(n).fill(0);
+
+  const safeWeights = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
+  let sumWeights = safeWeights.reduce((acc, w) => acc + w, 0);
+  const effectiveWeights = sumWeights > 0 ? safeWeights : new Array<number>(n).fill(1);
+  if (sumWeights <= 0) sumWeights = n;
+
+  const entries = effectiveWeights.map((w, idx) => {
+    const exact = (w / sumWeights) * target;
+    const base = Math.floor(exact);
+    return { idx, base, frac: exact - base };
+  });
+
+  let rem = target - entries.reduce((acc, e) => acc + e.base, 0);
+  entries.sort((a, b) => {
+    if (Math.abs(b.frac - a.frac) > 1e-12) return b.frac - a.frac;
+    return a.idx - b.idx;
+  });
+
+  for (let i = 0; i < rem && i < entries.length; i++) {
+    entries[i].base += 1;
+  }
+
+  const out = new Array<number>(n).fill(0);
+  for (const e of entries) {
+    out[e.idx] = e.base;
+  }
+  return out;
+}
+
+function scaleSerfdomCountsExact(counts: SerfdomCounts, desired: number): SerfdomCounts {
+  const target = Math.max(0, Math.round(desired));
+  if (target <= 0) {
+    return { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 };
+  }
+  const keys = ['full_serf', 'two_thirds_serf', 'one_third_serf', 'freeholder'] as const;
+  const sum = keys.reduce((acc, k) => acc + Math.max(0, counts[k]), 0);
+  if (sum <= 0) {
+    return { full_serf: target, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 };
+  }
+  const alloc = allocateIntegersProportionally(
+    target,
+    keys.map((k) => Math.max(0, counts[k])),
+  );
+  return {
+    full_serf: alloc[0],
+    two_thirds_serf: alloc[1],
+    one_third_serf: alloc[2],
+    freeholder: alloc[3],
+  };
+}
+
+function buildHexDemographicsFromInheritedSample(
+  sample: InheritedDemographicsSample,
+  resolution: HexResolutionMiles,
+): HexDemographics {
+  const ruralInt = Math.max(0, Math.round(sample.ruralFamilies));
+  const churchInt = Math.min(ruralInt, Math.max(0, Math.round(sample.churchFamilies)));
+  const secularInt = Math.max(0, ruralInt - churchInt);
+  const churchSharePct = ruralInt > 0 ? Math.round((churchInt / ruralInt) * 1000) / 10 : 0;
+  return {
+    whole: {
+      ruralFamilies: ruralInt,
+      churchMode: churchInt > 0 ? 'families' : 'percent',
+      churchSharePct,
+      churchFamilies: churchInt,
+      secularSerfdom: normalizeSerfdomCounts(sample.secularSerfdom, secularInt),
+      churchSerfdom: normalizeSerfdomCounts(sample.churchSerfdom, churchInt),
+      raceComposition: normalizeRaceComposition(sample.raceComposition),
+    },
+    halfOverrides: null,
+    classificationOverride: null,
+    minerFamilies: 0,
+    maxRuralFamiliesOverride: null,
+    ...(resolution < 6 ? { explicitOverride: true } : {}),
+  };
+}
+
+/**
+ * Resizes a RuralDemographicProfile to `nextRuralFamilies` and/or overrides its
+ * `churchSharePct`, preserving serfdom ratios, racial mix, and exact integer conservation.
+ */
+function transformRuralProfile(params: {
+  profile: RuralDemographicProfile;
+  nextRuralFamilies: number;
+  overrideChurchPct: number | null;
+  roundingMode: RoundingMode;
+  nextPinned: boolean;
+}): RuralDemographicProfile {
+  const { profile, overrideChurchPct, roundingMode, nextPinned } = params;
+  const nextRural = Math.max(0, Math.round(params.nextRuralFamilies));
+  const raceNorm = normalizeRaceComposition(profile.raceComposition);
+
+  const pinField = nextPinned ? { pinnedInDomainBrush: true as const } : {};
+
+  if (overrideChurchPct !== null) {
+    const pct = roundTo(clamp(overrideChurchPct, 0, 100), 2);
+    const nextChurch = clamp(applyRoundingMode((nextRural * pct) / 100, roundingMode), 0, nextRural);
+    const nextSecular = nextRural - nextChurch;
+    return {
+      ruralFamilies: nextRural,
+      churchMode: 'percent',
+      churchSharePct: pct,
+      churchFamilies: nextChurch,
+      secularSerfdom: scaleSerfdomCountsExact(profile.secularSerfdom, nextSecular),
+      churchSerfdom: scaleSerfdomCountsExact(profile.churchSerfdom, nextChurch),
+      raceComposition: raceNorm,
+      ...pinField,
+    };
+  }
+
+  // Keep existing church split mode/ratio while resizing ruralFamilies
+  const oldTotal = Math.max(0, Math.round(profile.ruralFamilies));
+  if (nextRural === 0) {
+    return {
+      ruralFamilies: 0,
+      churchMode: profile.churchMode,
+      churchSharePct: profile.churchMode === 'percent' ? clamp(profile.churchSharePct, 0, 100) : 0,
+      churchFamilies: 0,
+      secularSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
+      churchSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
+      raceComposition: raceNorm,
+      ...pinField,
+    };
+  }
+
+  let nextChurch: number;
+  let nextChurchPct: number;
+  if (profile.churchMode === 'percent') {
+    nextChurchPct = clamp(profile.churchSharePct, 0, 100);
+    nextChurch = clamp(
+      applyRoundingMode((nextRural * nextChurchPct) / 100, roundingMode),
+      0,
+      nextRural,
+    );
+  } else {
+    const ratio = oldTotal > 0 ? clamp(profile.churchFamilies / oldTotal, 0, 1) : 0;
+    nextChurch = clamp(applyRoundingMode(nextRural * ratio, roundingMode), 0, nextRural);
+    nextChurchPct = roundTo((nextChurch / nextRural) * 100, 2);
+  }
+  const nextSecular = nextRural - nextChurch;
+
+  return {
+    ruralFamilies: nextRural,
+    churchMode: profile.churchMode,
+    churchSharePct: nextChurchPct,
+    churchFamilies: nextChurch,
+    secularSerfdom: scaleSerfdomCountsExact(profile.secularSerfdom, nextSecular),
+    churchSerfdom: scaleSerfdomCountsExact(profile.churchSerfdom, nextChurch),
+    raceComposition: raceNorm,
+    ...pinField,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Priority-List Urban Family Distribution
+// ---------------------------------------------------------------------------
+
+export interface UrbanDistributionResult {
+  allocations: PlannedSettlementAllocation[];
+  currentTotal: number;
+  plannedTotal: number;
+  warnings: string[];
+}
+
+/**
+ * Distributes a domain's target urban families across its direct settlements using
+ * a priority list ordered by required settlement tier size (`minFamilies` descending:
+ * Metropolis -> Large City -> City -> Small City -> Large Town -> Small Town ->
+ * Large Village -> Village -> Small Village -> Hamlet).
+ *
+ * - Pass 1 satisfies each unpinned settlement's required `minFamilies` in priority order.
+ * - Pass 2a distributes remaining surplus proportionally up to each tier's `defaultFamilies`.
+ * - Pass 2b water-fills remaining surplus proportionally up to each tier's `maxFamilies`
+ *   (unbounded Metropolises absorb remaining surplus without forcing smaller tiers over cap).
+ * - Pass 3 assigns any overflow above all bounded tier caps to the highest-priority tier
+ *   and emits an explicit inspectable warning.
+ * - `settlementType` is never mutated; pinned settlements stay fixed when `respectPinned` is true.
+ */
+export function distributeUrbanFamiliesByPriority(params: {
+  settlements: readonly SettlementRecord[];
+  targetUrbanFamilies: number;
+  mode: DomainBigBrushUrbanMode;
+  applyUrban: boolean;
+  respectPinned: boolean;
+  settlementPinOverrides?: Readonly<Record<string, boolean>>;
+}): UrbanDistributionResult {
+  const {
+    settlements,
+    mode,
+    applyUrban,
+    respectPinned,
+    settlementPinOverrides = {},
+  } = params;
+  const target = Math.max(0, Math.round(Number.isFinite(params.targetUrbanFamilies) ? params.targetUrbanFamilies : 0));
+  const warnings: string[] = [];
+
+  if (settlements.length === 0) {
+    if (applyUrban && target > 0) {
+      warnings.push(
+        'This domain has no direct settlements; place or assign a settlement before distributing urban families.',
+      );
+    }
+    return { allocations: [], currentTotal: 0, plannedTotal: 0, warnings };
+  }
+
+  // Sort strictly by required tier size DESC (Metropolis -> Hamlet), then default DESC,
+  // then current urbanFamilies DESC, then stable ID ASC.
+  const sorted = settlements.slice().sort((a, b) => {
+    const metaA = SETTLEMENT_TYPE_BY_ID[a.settlementType];
+    const metaB = SETTLEMENT_TYPE_BY_ID[b.settlementType];
+    if (metaB.minFamilies !== metaA.minFamilies) return metaB.minFamilies - metaA.minFamilies;
+    if (metaB.defaultFamilies !== metaA.defaultFamilies) {
+      return metaB.defaultFamilies - metaA.defaultFamilies;
+    }
+    if (b.urbanFamilies !== a.urbanFamilies) return b.urbanFamilies - a.urbanFamilies;
+    return a.id.localeCompare(b.id);
+  });
+
+  interface Entry {
+    settlement: SettlementRecord;
+    meta: (typeof SETTLEMENT_TYPE_BY_ID)[SettlementTypeId];
+    current: number;
+    planned: number;
+    storedPinned: boolean;
+    isPinned: boolean;
+    isFixed: boolean;
+  }
+
+  const entries: Entry[] = sorted.map((s) => {
+    const meta = SETTLEMENT_TYPE_BY_ID[s.settlementType];
+    const current = Number.isFinite(s.urbanFamilies) ? Math.max(0, Math.floor(s.urbanFamilies)) : 0;
+    const storedPinned = s.pinnedInDomainBrush === true;
+    const isPinned =
+      s.id in settlementPinOverrides ? Boolean(settlementPinOverrides[s.id]) : storedPinned;
+    return {
+      settlement: s,
+      meta,
+      current,
+      planned: current,
+      storedPinned,
+      isPinned,
+      isFixed: !applyUrban || (respectPinned && isPinned),
+    };
+  });
+
+  const currentTotal = entries.reduce((acc, e) => acc + e.current, 0);
+
+  if (applyUrban) {
+    const fixedEntries = entries.filter((e) => e.isFixed);
+    const editable = entries.filter((e) => !e.isFixed);
+    const fixedSum = fixedEntries.reduce((acc, e) => acc + e.current, 0);
+
+    if (editable.length === 0) {
+      if (fixedSum !== target) {
+        warnings.push(
+          `All ${entries.length} settlement(s) are pinned (${fixedSum.toLocaleString()} fam); unpin a settlement or disable "Keep pinned fixed" to reach ${target.toLocaleString()}.`,
+        );
+      }
+    } else if (fixedSum > target) {
+      for (const e of editable) e.planned = 0;
+      warnings.push(
+        `Pinned settlements already total ${fixedSum.toLocaleString()} urban fam, exceeding target ${target.toLocaleString()}; unpinned settlements set to 0.`,
+      );
+    } else {
+      let rem = target - fixedSum;
+      const existingEditableSum = editable.reduce((acc, e) => acc + e.current, 0);
+      const usedScaleExisting = mode === 'scale_existing' && existingEditableSum > 0;
+
+      if (usedScaleExisting) {
+        const scaled = allocateIntegersProportionally(
+          rem,
+          editable.map((e) => e.current),
+        );
+        for (let i = 0; i < editable.length; i++) {
+          editable[i].planned = scaled[i];
+        }
+      } else {
+        // Priority-list allocator by required tier population size
+        for (const e of editable) e.planned = 0;
+
+        // Pass 1: Satisfy required tier minimums in strict priority order
+        for (const e of editable) {
+          if (rem <= 0) break;
+          const grant = Math.min(rem, e.meta.minFamilies);
+          e.planned += grant;
+          rem -= grant;
+        }
+
+        // Pass 2a: Fill proportionally from minFamilies up to defaultFamilies
+        if (rem > 0) {
+          const toDefaults = editable.map((e) => Math.max(0, e.meta.defaultFamilies - e.planned));
+          const sumToDefaults = toDefaults.reduce((acc, v) => acc + v, 0);
+          if (sumToDefaults > 0) {
+            if (rem >= sumToDefaults) {
+              for (let i = 0; i < editable.length; i++) {
+                editable[i].planned += toDefaults[i];
+              }
+              rem -= sumToDefaults;
+            } else {
+              const adds = allocateIntegersProportionally(rem, toDefaults);
+              for (let i = 0; i < editable.length; i++) {
+                editable[i].planned += adds[i];
+              }
+              rem = 0;
+            }
+          }
+        }
+
+        // Pass 2b: Water-fill remaining surplus up to each tier's maxFamilies cap
+        let guard = 0;
+        while (rem > 0 && guard <= editable.length + 2) {
+          guard += 1;
+          const active = editable.filter(
+            (e) => e.meta.maxFamilies === null || e.planned < e.meta.maxFamilies,
+          );
+          if (active.length === 0) break;
+
+          const hasUnbounded = active.some((e) => e.meta.maxFamilies === null);
+          if (!hasUnbounded) {
+            const headrooms = active.map((e) => Math.max(0, (e.meta.maxFamilies ?? 0) - e.planned));
+            const totalHeadroom = headrooms.reduce((acc, v) => acc + v, 0);
+            if (totalHeadroom <= 0) break;
+            if (rem >= totalHeadroom) {
+              for (let i = 0; i < active.length; i++) {
+                active[i].planned += headrooms[i];
+              }
+              rem -= totalHeadroom;
+              break;
+            }
+            const adds = allocateIntegersProportionally(rem, headrooms);
+            for (let i = 0; i < active.length; i++) {
+              active[i].planned += adds[i];
+            }
+            rem = 0;
+            break;
+          }
+
+          // Mixed bounded + unbounded (e.g. Metropolis + Cities/Towns)
+          const weights = active.map((e) =>
+            e.meta.maxFamilies !== null
+              ? Math.max(1, e.meta.maxFamilies - e.planned)
+              : Math.max(e.meta.defaultFamilies, 5000),
+          );
+          const adds = allocateIntegersProportionally(rem, weights);
+          let leftover = 0;
+          for (let i = 0; i < active.length; i++) {
+            const e = active[i];
+            if (e.meta.maxFamilies !== null) {
+              const room = Math.max(0, e.meta.maxFamilies - e.planned);
+              if (adds[i] > room) {
+                e.planned += room;
+                leftover += adds[i] - room;
+              } else {
+                e.planned += adds[i];
+              }
+            } else {
+              e.planned += adds[i];
+            }
+          }
+          if (leftover === rem) break;
+          rem = leftover;
+        }
+
+        // Pass 3: Overflow above all bounded tier caps -> assign to highest-priority tier
+        if (rem > 0) {
+          const capSum =
+            fixedSum + editable.reduce((acc, e) => acc + (e.meta.maxFamilies ?? e.planned), 0);
+          const topMin = Math.max(...editable.map((e) => e.meta.minFamilies));
+          const topTier = editable.filter((e) => e.meta.minFamilies === topMin);
+          const overflowAdds = allocateIntegersProportionally(
+            rem,
+            topTier.map((e) => Math.max(1, e.meta.defaultFamilies)),
+          );
+          for (let i = 0; i < topTier.length; i++) {
+            topTier[i].planned += overflowAdds[i];
+          }
+          const topNames = topTier.map((e) => `${e.settlement.name} (${e.meta.label})`).join(', ');
+          warnings.push(
+            `Urban total (${target.toLocaleString()} fam) exceeds combined settlement tier caps (${capSum.toLocaleString()} fam); +${rem.toLocaleString()} overflow assigned to highest-priority tier (${topNames}).`,
+          );
+          rem = 0;
+        }
+      }
+
+      // Inspectable tier underflow / overflow notices
+      for (const e of editable) {
+        if (e.planned < e.meta.minFamilies) {
+          warnings.push(
+            `${e.settlement.name} (${e.meta.label}) receives ${e.planned.toLocaleString()} / ${e.meta.minFamilies.toLocaleString()} required min fam.`,
+          );
+        } else if (
+          usedScaleExisting &&
+          e.meta.maxFamilies !== null &&
+          e.planned > e.meta.maxFamilies
+        ) {
+          warnings.push(
+            `${e.settlement.name} (${e.meta.label}) exceeds tier max (${e.planned.toLocaleString()} / ${e.meta.maxFamilies.toLocaleString()} fam).`,
+          );
+        }
+      }
+    }
+  }
+
+  const allocations: PlannedSettlementAllocation[] = entries.map((e) => ({
+    settlementId: e.settlement.id,
+    name: e.settlement.name,
+    settlementType: e.settlement.settlementType,
+    typeLabel: e.meta.label,
+    minFamilies: e.meta.minFamilies,
+    defaultFamilies: e.meta.defaultFamilies,
+    maxFamilies: e.meta.maxFamilies,
+    isFreeCity: Boolean(e.settlement.isFreeCity),
+    currentUrbanFamilies: e.current,
+    plannedUrbanFamilies: e.planned,
+    storedPinned: e.storedPinned,
+    isPinned: e.isPinned,
+    belowMin: e.planned < e.meta.minFamilies,
+    aboveMax: e.meta.maxFamilies !== null && e.planned > e.meta.maxFamilies,
+    changed: e.planned !== e.current || e.isPinned !== e.storedPinned,
+  }));
+
+  const plannedTotal = allocations.reduce((acc, a) => acc + a.plannedUrbanFamilies, 0);
+
+  return {
+    allocations,
+    currentTotal,
+    plannedTotal,
+    warnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Full Domain Big-Brush Planner (Rural + Church % + Urban)
+// ---------------------------------------------------------------------------
+
+export function planDomainBigBrush(params: {
+  request: DomainBigBrushRequest;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  settlements: readonly SettlementRecord[];
+  hexLayers: MultiscaleHexLayers;
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  demographicRules?: DemographicRulesConfig;
+  mines?: readonly MineRecord[];
+  miningRules?: MiningRulesConfig;
+}): DomainBigBrushPlan {
+  const {
+    request,
+    domains,
+    territories,
+    settlements,
+    hexLayers,
+    baseConfig,
+    calibration,
+    demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
+    mines = [],
+    miningRules = DEFAULT_MINING_RULES,
+  } = params;
+
+  const {
+    domainId,
+    applyRural,
+    ruralMode,
+    applyChurchPct,
+    applyUrban,
+    urbanMode,
+    respectPinned,
+    slotPinOverrides = {},
+    settlementPinOverrides = {},
+  } = request;
+
+  const targetRural = Math.max(
+    0,
+    Math.round(Number.isFinite(request.targetRuralFamilies) ? request.targetRuralFamilies : 0),
+  );
+  const targetChurchPct = roundTo(clamp(request.targetChurchPct, 0, 100), 2);
+  const targetUrban = Math.max(
+    0,
+    Math.round(Number.isFinite(request.targetUrbanFamilies) ? request.targetUrbanFamilies : 0),
+  );
+
+  const roundingMode = demographicRules.churchRoundingMode;
+  const warnings: string[] = [];
+
+  const origLayerFor = (res: HexResolutionMiles): Record<string, HexRecord> =>
+    res === 6 ? hexLayers.hexes6mi : res === 3 ? hexLayers.hexes3mi : hexLayers.hexes1mi;
+
+  // Build exact disjoint carving polygons across all resolutions (matches computeDomainDemographics)
+  const demoKeys3 = new Set(
+    Object.entries(hexLayers.hexes3mi)
+      .filter(([, r]) => r?.demographics != null)
+      .map(([k]) => k),
+  );
+  const demoKeys1 = new Set(
+    Object.entries(hexLayers.hexes1mi)
+      .filter(([, r]) => r?.demographics != null)
+      .map(([k]) => k),
+  );
+  const terrPolysForRes = (res: HexResolutionMiles) => {
+    const out: Array<PolyEntry & { piece: DomainTerritoryPiece }> = [];
+    for (const p of territories) {
+      if (p.resolution !== res) continue;
+      const entry = makePolyEntry(getTerritoryPiecePolygon(p, baseConfig, calibration));
+      if (entry) out.push({ ...entry, piece: p });
+    }
+    return out;
+  };
+  const carve3For6 = buildDisjointCarvingAtResolution(
+    3,
+    demoKeys3,
+    terrPolysForRes(3),
+    baseConfig,
+    calibration,
+  );
+  const carve1ForCoarse = buildDisjointCarvingAtResolution(
+    1,
+    demoKeys1,
+    terrPolysForRes(1),
+    baseConfig,
+    calibration,
+  );
+
+  // Detect when this domain owns both halves of the same split hex
+  const domainPieces = territories.filter((p) => p.domainId === domainId);
+  const ownedSidesByCell = new Map<string, { axis: HexSplitAxis; sides: Set<HexHalfSide> }>();
+  for (const piece of domainPieces) {
+    if (piece.part.kind !== 'half') continue;
+    const cellId = `${piece.resolution}:${hexKey({ q: piece.q, r: piece.r })}`;
+    const existing = ownedSidesByCell.get(cellId);
+    if (existing && existing.axis === piece.part.axis) {
+      existing.sides.add(piece.part.side);
+    } else if (!existing) {
+      ownedSidesByCell.set(cellId, {
+        axis: piece.part.axis,
+        sides: new Set([piece.part.side]),
+      });
+    }
+  }
+
+  const seededCache = new Map<string, HexDemographics | null>();
+  const getSeededDemo = (
+    res: HexResolutionMiles,
+    q: number,
+    r: number,
+    key: string,
+  ): HexDemographics | null => {
+    const cacheKey = `${res}:${key}`;
+    if (seededCache.has(cacheKey)) return seededCache.get(cacheKey) ?? null;
+    if (res === 6) {
+      seededCache.set(cacheKey, null);
+      return null;
+    }
+    const sample = sampleInheritedDemographicsForHex(
+      { q, r },
+      res,
+      hexLayers,
+      baseConfig,
+      calibration,
+      roundingMode,
+    );
+    const built = sample ? buildHexDemographicsFromInheritedSample(sample, res) : null;
+    seededCache.set(cacheKey, built);
+    return built;
+  };
+
+  const computeSlotUncarvedFraction = (piece: DomainTerritoryPiece): number => {
+    if (piece.resolution === 1) return 1;
+    const carve3 = piece.resolution === 6 ? carve3For6 : [];
+    const carve1 = carve1ForCoarse;
+    if (carve3.length === 0 && carve1.length === 0) return 1;
+    const poly = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
+    if (!poly || poly.areaPx2 <= 1e-6) return 0;
+    const uncarved = computeUncarvedAreaPx2(poly, carve3, carve1);
+    return clamp(uncarved / poly.areaPx2, 0, 1);
+  };
+
+  const computeWholeCellUncarvedFraction = (
+    res: HexResolutionMiles,
+    q: number,
+    r: number,
+  ): number => {
+    if (res === 1) return 1;
+    const carve3 = res === 6 ? carve3For6 : [];
+    const carve1 = carve1ForCoarse;
+    if (carve3.length === 0 && carve1.length === 0) return 1;
+    const cfg = gridConfigForResolution(baseConfig, res);
+    const poly = makePolyEntry(getHexVertices({ q, r }, cfg, calibration));
+    if (!poly || poly.areaPx2 <= 1e-6) return 0;
+    const uncarved = computeUncarvedAreaPx2(poly, carve3, carve1);
+    return clamp(uncarved / poly.areaPx2, 0, 1);
+  };
+
+  interface WorkingSlot {
+    slotId: string;
+    resolution: HexResolutionMiles;
+    key: string;
+    q: number;
+    r: number;
+    halfSide: 'whole' | HexHalfSide;
+    splitAxis: HexSplitAxis | null;
+    partLabel: string;
+    uncarvedFraction: number;
+    areaWeight: number;
+    carryingCapacity: number;
+    currentProfile: RuralDemographicProfile;
+    currentRawRural: number;
+    currentEffectiveRural: number;
+    currentEffectiveChurch: number;
+    currentChurchPct: number;
+    plannedRawRural: number;
+    plannedEffectiveRural: number;
+    plannedChurchPct: number;
+    plannedEffectiveChurch: number;
+    storedPinned: boolean;
+    isPinned: boolean;
+    isRuralFixed: boolean;
+    isChurchFixed: boolean;
+    seededDemo: HexDemographics | null;
+  }
+
+  const workingSlots: WorkingSlot[] = [];
+  const seenSlots = new Set<string>();
+
+  for (const piece of domainPieces) {
+    const key = hexKey({ q: piece.q, r: piece.r });
+    const layer = origLayerFor(piece.resolution);
+    const existingRec = layer[key];
+    const hexRecordForCap = resolveHexRecordForCap(
+      { q: piece.q, r: piece.r },
+      piece.resolution,
+      hexLayers,
+      baseConfig,
+      calibration,
+    );
+    const directDemo = existingRec?.demographics ?? null;
+    const seededDemo = directDemo ? null : getSeededDemo(piece.resolution, piece.q, piece.r, key);
+    const effectiveDemo = directDemo ?? seededDemo;
+
+    const cellId = `${piece.resolution}:${key}`;
+    const ownedHalves = ownedSidesByCell.get(cellId);
+    const ownsBothHalves =
+      piece.part.kind === 'half' &&
+      ownedHalves != null &&
+      ownedHalves.axis === piece.part.axis &&
+      ownedHalves.sides.size >= 2;
+
+    const useHalfSlot =
+      piece.part.kind === 'half' && (!ownsBothHalves || effectiveDemo?.halfOverrides != null);
+
+    const halfSide: 'whole' | HexHalfSide = useHalfSlot && piece.part.kind === 'half' ? piece.part.side : 'whole';
+    const splitAxis: HexSplitAxis | null = useHalfSlot && piece.part.kind === 'half' ? piece.part.axis : null;
+    const slotId = `${piece.resolution}:${key}:${halfSide}`;
+    if (seenSlots.has(slotId)) continue;
+    seenSlots.add(slotId);
+
+    const uncarvedFraction =
+      halfSide === 'whole'
+        ? computeWholeCellUncarvedFraction(piece.resolution, piece.q, piece.r)
+        : computeSlotUncarvedFraction(piece);
+    if (uncarvedFraction <= 1e-6) continue;
+
+    let currentProfile: RuralDemographicProfile;
+    if (halfSide === 'whole') {
+      currentProfile = effectiveDemo ? effectiveDemo.whole : createDefaultRuralProfile(0);
+    } else if (effectiveDemo?.halfOverrides && effectiveDemo.halfOverrides.axis === splitAxis) {
+      currentProfile = effectiveDemo.halfOverrides[halfSide];
+    } else if (effectiveDemo && splitAxis) {
+      currentProfile = splitWholeDemographicsToHalves(
+        effectiveDemo.whole,
+        splitAxis,
+        roundingMode,
+      )[halfSide];
+    } else {
+      currentProfile = createDefaultRuralProfile(0);
+    }
+
+    // For split half-hexes without a hex-level classification/max override, evaluate the
+    // owning domain's own classification (matching buildCapacityAtoms) rather than averaging
+    // with the complementary half's domain/unowned classification.
+    const capTerritories: readonly DomainTerritoryPiece[] =
+      halfSide !== 'whole' &&
+      hexRecordForCap.demographics?.classificationOverride == null &&
+      hexRecordForCap.demographics?.maxRuralFamiliesOverride == null
+        ? [{ ...piece, part: { kind: 'full' } }]
+        : territories;
+
+    const capInfo = computeHexCarryingCapacity({
+      coord: { q: piece.q, r: piece.r },
+      resolution: piece.resolution,
+      hexRecord: hexRecordForCap,
+      hexLayers,
+      domains,
+      territories: capTerritories,
+      baseConfig,
+      calibration,
+      rules: demographicRules,
+      mines,
+      miningRules,
+    });
+    const halfAreaFactor = halfSide === 'whole' ? 1 : 0.5;
+    const resAreaFactor = piece.resolution === 6 ? 1 : piece.resolution === 3 ? 0.25 : 1 / 36;
+    const carryingCapacity =
+      capInfo.effectiveMaxRuralFamilies * halfAreaFactor * uncarvedFraction;
+
+    const splitNow = resolveChurchSplit(currentProfile, roundingMode);
+    const currentRawRural = splitNow.ruralFamilies;
+    const currentEffectiveRural = currentRawRural * uncarvedFraction;
+    const currentEffectiveChurch = splitNow.churchFamilies * uncarvedFraction;
+    const currentChurchPct =
+      currentRawRural > 0
+        ? roundTo(splitNow.effectiveChurchSharePct, 2)
+        : currentProfile.churchMode === 'percent'
+          ? roundTo(clamp(currentProfile.churchSharePct, 0, 100), 2)
+          : 0;
+
+    const storedPinned = currentProfile.pinnedInDomainBrush === true;
+    const isPinned =
+      slotId in slotPinOverrides ? Boolean(slotPinOverrides[slotId]) : storedPinned;
+
+    const isRuralFixed =
+      !applyRural ||
+      (respectPinned && isPinned) ||
+      (ruralMode === 'fill_empty' && currentEffectiveRural > 1e-6);
+    const isChurchFixed = !applyChurchPct || (respectPinned && isPinned);
+
+    const partLabel =
+      halfSide === 'whole' || !splitAxis
+        ? `${piece.resolution}-mi`
+        : `${piece.resolution}-mi · ${formatHexPartLabel({ kind: 'half', axis: splitAxis, side: halfSide })}`;
+
+    workingSlots.push({
+      slotId,
+      resolution: piece.resolution,
+      key,
+      q: piece.q,
+      r: piece.r,
+      halfSide,
+      splitAxis,
+      partLabel,
+      uncarvedFraction,
+      areaWeight: resAreaFactor * halfAreaFactor * uncarvedFraction,
+      carryingCapacity,
+      currentProfile,
+      currentRawRural,
+      currentEffectiveRural,
+      currentEffectiveChurch,
+      currentChurchPct,
+      plannedRawRural: currentRawRural,
+      plannedEffectiveRural: currentEffectiveRural,
+      plannedChurchPct: currentChurchPct,
+      plannedEffectiveChurch: currentEffectiveChurch,
+      storedPinned,
+      isPinned,
+      isRuralFixed,
+      isChurchFixed,
+      seededDemo,
+    });
+  }
+
+  // Deterministic display & allocation order: resolution DESC (6 -> 3 -> 1), q ASC, r ASC, halfSide ASC
+  workingSlots.sort((a, b) => {
+    if (b.resolution !== a.resolution) return b.resolution - a.resolution;
+    if (a.q !== b.q) return a.q - b.q;
+    if (a.r !== b.r) return a.r - b.r;
+    return a.halfSide.localeCompare(b.halfSide);
+  });
+
+  // --- Step A: Distribute Rural Families ---
+  if (applyRural) {
+    if (workingSlots.length === 0) {
+      if (targetRural > 0) {
+        warnings.push(
+          'This domain owns no uncarved territory hexes; assign hexes before distributing rural families.',
+        );
+      }
+    } else {
+      const fixedRuralSlots = workingSlots.filter((s) => s.isRuralFixed);
+      const editableRuralSlots = workingSlots.filter((s) => !s.isRuralFixed);
+      const fixedRuralSum = fixedRuralSlots.reduce((acc, s) => acc + s.currentEffectiveRural, 0);
+
+      if (editableRuralSlots.length === 0) {
+        if (Math.abs(fixedRuralSum - targetRural) > 0.5) {
+          warnings.push(
+            ruralMode === 'fill_empty'
+              ? `All ${workingSlots.length} hex(es) already hold rural families (${Math.round(fixedRuralSum).toLocaleString()} fam); switch to "By carrying capacity" or "Scale existing" to redefine them.`
+              : `All ${workingSlots.length} hex(es) are pinned (${Math.round(fixedRuralSum).toLocaleString()} fam); unpin a hex or disable "Keep pinned fixed" to redefine rural totals.`,
+          );
+        }
+      } else if (fixedRuralSum > targetRural + 1e-6) {
+        for (const s of editableRuralSlots) {
+          s.plannedRawRural = 0;
+          s.plannedEffectiveRural = 0;
+        }
+        warnings.push(
+          `Fixed/pinned hexes already hold ${Math.round(fixedRuralSum).toLocaleString()} rural fam (above target ${targetRural.toLocaleString()}); remaining editable hexes set to 0.`,
+        );
+      } else {
+        const remainingBudget = Math.max(0, Math.round(targetRural - fixedRuralSum));
+        let weights: number[];
+        if (ruralMode === 'scale_existing') {
+          const existingSum = editableRuralSlots.reduce(
+            (acc, s) => acc + s.currentEffectiveRural,
+            0,
+          );
+          if (existingSum > 1e-6) {
+            weights = editableRuralSlots.map((s) => s.currentEffectiveRural);
+          } else {
+            const capSum = editableRuralSlots.reduce((acc, s) => acc + s.carryingCapacity, 0);
+            weights =
+              capSum > 1e-6
+                ? editableRuralSlots.map((s) => s.carryingCapacity)
+                : editableRuralSlots.map((s) => s.areaWeight);
+          }
+        } else {
+          const capSum = editableRuralSlots.reduce((acc, s) => acc + s.carryingCapacity, 0);
+          weights =
+            capSum > 1e-6
+              ? editableRuralSlots.map((s) => s.carryingCapacity)
+              : editableRuralSlots.map((s) => s.areaWeight);
+        }
+
+        const effectiveAllocs = allocateIntegersProportionally(remainingBudget, weights);
+        for (let i = 0; i < editableRuralSlots.length; i++) {
+          const slot = editableRuralSlots[i];
+          const desiredEffective = effectiveAllocs[i];
+          const rawStorage =
+            slot.uncarvedFraction < 1 - 1e-6
+              ? Math.max(0, Math.round(desiredEffective / slot.uncarvedFraction))
+              : desiredEffective;
+          slot.plannedRawRural = rawStorage;
+          slot.plannedEffectiveRural = rawStorage * slot.uncarvedFraction;
+        }
+      }
+    }
+  }
+
+  // --- Step B: Distribute Church Property % ---
+  let unpinnedChurchTargetPct: number | null = null;
+  if (applyChurchPct) {
+    if (workingSlots.length === 0) {
+      warnings.push(
+        'This domain owns no uncarved territory hexes; assign hexes before setting church property %.',
+      );
+    } else {
+      const fixedChurchSlots = workingSlots.filter((s) => s.isChurchFixed);
+      const editableChurchSlots = workingSlots.filter((s) => !s.isChurchFixed);
+
+      if (editableChurchSlots.length === 0) {
+        warnings.push(
+          `All ${workingSlots.length} hex(es) are pinned; unpin hexes or disable "Keep pinned fixed" to update church property %.`,
+        );
+      } else {
+        // Compute post-rural church families on fixed slots first
+        const totalPostRural = workingSlots.reduce((acc, s) => acc + s.plannedEffectiveRural, 0);
+        const fixedPostChurch = fixedChurchSlots.reduce((acc, s) => {
+          const tmp = transformRuralProfile({
+            profile: s.currentProfile,
+            nextRuralFamilies: s.plannedRawRural,
+            overrideChurchPct: null,
+            roundingMode,
+            nextPinned: s.isPinned,
+          });
+          const sp = resolveChurchSplit(tmp, roundingMode);
+          return acc + sp.churchFamilies * s.uncarvedFraction;
+        }, 0);
+        const editablePostRural = editableChurchSlots.reduce(
+          (acc, s) => acc + s.plannedEffectiveRural,
+          0,
+        );
+
+        if (fixedChurchSlots.length === 0 || totalPostRural <= 1e-6 || editablePostRural <= 1e-6) {
+          unpinnedChurchTargetPct = targetChurchPct;
+          if (fixedChurchSlots.length > 0 && editablePostRural <= 1e-6 && totalPostRural > 1e-6) {
+            const actualPct = (fixedPostChurch / totalPostRural) * 100;
+            if (Math.abs(actualPct - targetChurchPct) > 0.2) {
+              warnings.push(
+                `Unpinned hexes have 0 rural families; overall church share remains ${actualPct.toFixed(1)}% from pinned hexes.`,
+              );
+            }
+          }
+        } else {
+          const desiredTotalChurch = (targetChurchPct / 100) * totalPostRural;
+          const neededEditableChurch = desiredTotalChurch - fixedPostChurch;
+          if (neededEditableChurch < -1e-6) {
+            unpinnedChurchTargetPct = 0;
+            const minAchievablePct = (fixedPostChurch / totalPostRural) * 100;
+            warnings.push(
+              `Pinned hexes alone hold ${Math.round(fixedPostChurch).toLocaleString()} church fam (${minAchievablePct.toFixed(1)}% of domain), above target ${targetChurchPct.toFixed(1)}%; unpinned hexes set to 0%.`,
+            );
+          } else if (neededEditableChurch > editablePostRural + 1e-6) {
+            unpinnedChurchTargetPct = 100;
+            const maxAchievablePct =
+              ((fixedPostChurch + editablePostRural) / totalPostRural) * 100;
+            warnings.push(
+              `Pinned hexes cap overall church share at ${maxAchievablePct.toFixed(1)}% (below target ${targetChurchPct.toFixed(1)}%); unpinned hexes set to 100%.`,
+            );
+          } else {
+            unpinnedChurchTargetPct = roundTo(
+              clamp((neededEditableChurch / editablePostRural) * 100, 0, 100),
+              2,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Finalize planned church & profile metrics for every slot
+  const ruralSlots: PlannedRuralSlot[] = workingSlots.map((slot) => {
+    const overridePct = !slot.isChurchFixed ? unpinnedChurchTargetPct : null;
+    const nextProf = transformRuralProfile({
+      profile: slot.currentProfile,
+      nextRuralFamilies: slot.plannedRawRural,
+      overrideChurchPct: overridePct,
+      roundingMode,
+      nextPinned: slot.isPinned,
+    });
+    const nextSplit = resolveChurchSplit(nextProf, roundingMode);
+    const plannedEffectiveChurch = nextSplit.churchFamilies * slot.uncarvedFraction;
+    const plannedChurchPct =
+      nextSplit.ruralFamilies > 0
+        ? roundTo(nextSplit.effectiveChurchSharePct, 2)
+        : nextProf.churchMode === 'percent'
+          ? roundTo(clamp(nextProf.churchSharePct, 0, 100), 2)
+          : 0;
+
+    const exceedsCap = slot.plannedEffectiveRural > slot.carryingCapacity + 0.5;
+    const churchPctChanged =
+      overridePct !== null &&
+      (slot.currentProfile.churchMode !== 'percent' ||
+        Math.abs(slot.currentProfile.churchSharePct - overridePct) > 1e-4);
+    const changed =
+      slot.plannedRawRural !== slot.currentRawRural ||
+      churchPctChanged ||
+      slot.isPinned !== slot.storedPinned;
+
+    return {
+      slotId: slot.slotId,
+      resolution: slot.resolution,
+      key: slot.key,
+      q: slot.q,
+      r: slot.r,
+      halfSide: slot.halfSide,
+      splitAxis: slot.splitAxis,
+      partLabel: slot.partLabel,
+      uncarvedFraction: slot.uncarvedFraction,
+      carryingCapacity: slot.carryingCapacity,
+      currentRawRural: slot.currentRawRural,
+      plannedRawRural: slot.plannedRawRural,
+      currentEffectiveRural: slot.currentEffectiveRural,
+      plannedEffectiveRural: slot.plannedEffectiveRural,
+      currentEffectiveChurch: slot.currentEffectiveChurch,
+      plannedEffectiveChurch,
+      currentChurchPct: slot.currentChurchPct,
+      plannedChurchPct,
+      assignedChurchSharePct: overridePct,
+      storedPinned: slot.storedPinned,
+      isPinned: slot.isPinned,
+      isRuralFixed: slot.isRuralFixed,
+      isChurchFixed: slot.isChurchFixed,
+      exceedsCap,
+      changed,
+      seededDemo: slot.seededDemo,
+    };
+  });
+
+  const currentRuralTotal = ruralSlots.reduce((acc, s) => acc + s.currentEffectiveRural, 0);
+  const plannedRuralTotal = ruralSlots.reduce((acc, s) => acc + s.plannedEffectiveRural, 0);
+  const currentChurchFamilies = ruralSlots.reduce((acc, s) => acc + s.currentEffectiveChurch, 0);
+  const plannedChurchFamilies = ruralSlots.reduce((acc, s) => acc + s.plannedEffectiveChurch, 0);
+  const ruralCarryingCapacityTotal = ruralSlots.reduce((acc, s) => acc + s.carryingCapacity, 0);
+
+  const currentChurchSharePct =
+    currentRuralTotal > 1e-6 ? (currentChurchFamilies / currentRuralTotal) * 100 : 0;
+  const plannedChurchSharePct =
+    plannedRuralTotal > 1e-6
+      ? (plannedChurchFamilies / plannedRuralTotal) * 100
+      : applyChurchPct && ruralSlots.some((s) => !s.isChurchFixed)
+        ? (unpinnedChurchTargetPct ?? targetChurchPct)
+        : currentChurchSharePct;
+
+  if (applyRural && plannedRuralTotal > ruralCarryingCapacityTotal + 0.5 && ruralSlots.length > 0) {
+    warnings.push(
+      `Planned rural families (${Math.round(plannedRuralTotal).toLocaleString()}) exceed domain carrying capacity (${Math.round(ruralCarryingCapacityTotal).toLocaleString()} fam).`,
+    );
+  }
+
+  // --- Step C: Direct Settlements & Urban Distribution ---
+  const validDomainIds = new Set(domains.map((d) => d.id));
+  const domainSettlements = settlements.filter((s) => {
+    const { domainId: ownerId } = getSettlementDirectDomain(
+      s,
+      territories,
+      validDomainIds,
+      baseConfig,
+      calibration,
+    );
+    return ownerId === domainId;
+  });
+
+  const urbanResult = distributeUrbanFamiliesByPriority({
+    settlements: domainSettlements,
+    targetUrbanFamilies: targetUrban,
+    mode: urbanMode,
+    applyUrban,
+    respectPinned,
+    settlementPinOverrides,
+  });
+  warnings.push(...urbanResult.warnings);
+
+  const changedRuralSlotCount = ruralSlots.filter((s) => s.changed).length;
+  const changedSettlementCount = urbanResult.allocations.filter((s) => s.changed).length;
+
+  return {
+    domainId,
+    request: {
+      ...request,
+      targetRuralFamilies: targetRural,
+      targetChurchPct,
+      targetUrbanFamilies: targetUrban,
+    },
+    ruralSlots,
+    settlements: urbanResult.allocations,
+    currentRuralTotal,
+    plannedRuralTotal,
+    currentChurchFamilies,
+    plannedChurchFamilies,
+    currentChurchSharePct,
+    plannedChurchSharePct,
+    ruralCarryingCapacityTotal,
+    currentUrbanTotal: urbanResult.currentTotal,
+    plannedUrbanTotal: urbanResult.plannedTotal,
+    pinnedRuralSlotCount: ruralSlots.filter((s) => s.isPinned).length,
+    pinnedSettlementCount: urbanResult.allocations.filter((s) => s.isPinned).length,
+    changedRuralSlotCount,
+    changedSettlementCount,
+    hasAnyChanges: changedRuralSlotCount > 0 || changedSettlementCount > 0,
+    warnings,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Atomic Multiscale-Safe Application of a Domain Big-Brush Plan
+// ---------------------------------------------------------------------------
+
+/**
+ * Applies a Domain Big-Brush request to `hexLayers` and `settlements` with full
+ * multiscale and split-hex conservation:
+ * - Freezes baseline inherited demographics on overlapping foreign finer (`3-mi`/`1-mi`)
+ *   territory pieces before mutating coarser hexes so foreign enclaves never change.
+ * - Materializes `halfOverrides` via `splitWholeDemographicsToHalves` when editing
+ *   half of a split hex so the complementary half stays untouched.
+ * - Sets `explicitOverride: true` on `3-mi`/`1-mi` owned hexes.
+ * - Updates direct settlements' `urbanFamilies` and persisted pin flags cleanly.
+ */
+export function applyDomainBigBrush(params: {
+  request: DomainBigBrushRequest;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  settlements: readonly SettlementRecord[];
+  hexLayers: MultiscaleHexLayers;
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  demographicRules?: DemographicRulesConfig;
+  mines?: readonly MineRecord[];
+  miningRules?: MiningRulesConfig;
+}): DomainBigBrushApplyResult {
+  const {
+    request,
+    domains,
+    territories,
+    settlements,
+    hexLayers,
+    baseConfig,
+    calibration,
+    demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
+    mines = [],
+    miningRules = DEFAULT_MINING_RULES,
+  } = params;
+
+  const plan = planDomainBigBrush({
+    request,
+    domains,
+    territories,
+    settlements,
+    hexLayers,
+    baseConfig,
+    calibration,
+    demographicRules,
+    mines,
+    miningRules,
+  });
+
+  if (!plan.hasAnyChanges) {
+    return {
+      hexLayers,
+      settlements: settlements.slice(),
+      plan,
+    };
+  }
+
+  const roundingMode = demographicRules.churchRoundingMode;
+  const next6 = { ...hexLayers.hexes6mi };
+  const next3 = { ...hexLayers.hexes3mi };
+  const next1 = { ...hexLayers.hexes1mi };
+  const layerFor = (res: HexResolutionMiles): Record<string, HexRecord> =>
+    res === 6 ? next6 : res === 3 ? next3 : next1;
+
+  const changedRuralSlots = plan.ruralSlots.filter((s) => s.changed);
+
+  // 1. Identify overlapping un-materialized finer enclaves belonging to OTHER domains
+  //    and snapshot their pre-edit inherited baseline BEFORE mutating coarser hexes.
+  interface PendingForeignFineFreeze {
+    resolution: HexResolutionMiles;
+    key: string;
+    q: number;
+    r: number;
+    /** When non-null, ONLY this single half of the fine cell is owned by a foreign fine piece. */
+    loneForeignHalf: { axis: HexSplitAxis; side: HexHalfSide } | null;
+    preEditSample: InheritedDemographicsSample | null;
+  }
+  const pendingFreezes: PendingForeignFineFreeze[] = [];
+
+  if (changedRuralSlots.length > 0) {
+    const modifiedCoarsePolys: Array<{ res: HexResolutionMiles; poly: PolyEntry }> = [];
+    for (const slot of changedRuralSlots) {
+      if (slot.resolution === 1) continue;
+      const cfg = gridConfigForResolution(baseConfig, slot.resolution);
+      const coord = { q: slot.q, r: slot.r };
+      const fullVerts = getHexVertices(coord, cfg, calibration);
+      const polyVerts =
+        slot.halfSide === 'whole' || !slot.splitAxis
+          ? fullVerts
+          : getHexPartPolygon(fullVerts, hexToImagePoint(coord, cfg, calibration), {
+              kind: 'half',
+              axis: slot.splitAxis,
+              side: slot.halfSide,
+            });
+      const entry = makePolyEntry(polyVerts);
+      if (entry) modifiedCoarsePolys.push({ res: slot.resolution, poly: entry });
+    }
+
+    if (modifiedCoarsePolys.length > 0) {
+      // Index all fine-layer territory pieces by cell so we know if a foreign half-hex is lone
+      const finePiecesByCell = new Map<string, DomainTerritoryPiece[]>();
+      for (const p of territories) {
+        if (p.resolution === 6) continue;
+        const cId = `${p.resolution}:${hexKey({ q: p.q, r: p.r })}`;
+        const list = finePiecesByCell.get(cId);
+        if (list) list.push(p);
+        else finePiecesByCell.set(cId, [p]);
+      }
+
+      const seenFreezeCells = new Set<string>();
+      for (const piece of territories) {
+        if (piece.domainId === request.domainId || piece.resolution === 6) continue;
+        const pKey = hexKey({ q: piece.q, r: piece.r });
+        const fId = `${piece.resolution}:${pKey}`;
+        if (seenFreezeCells.has(fId)) continue;
+        const fineLayer = layerFor(piece.resolution);
+        if (fineLayer[pKey]?.demographics != null) continue;
+
+        const pPoly = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
+        if (!pPoly) continue;
+        const overlapsModifiedCoarse = modifiedCoarsePolys.some((mc) => {
+          if (mc.res <= piece.resolution) return false;
+          if (!boxesOverlap(mc.poly.box, pPoly.box)) return false;
+          const clipped = makePolyEntry(clipConvexPolygon(mc.poly.polygon, pPoly.polygon));
+          return clipped !== null && clipped.areaPx2 > 1e-6;
+        });
+        if (!overlapsModifiedCoarse) continue;
+
+        seenFreezeCells.add(fId);
+        const cellPieces = finePiecesByCell.get(fId) ?? [piece];
+        const isLoneForeignHalf =
+          cellPieces.length === 1 && cellPieces[0].part.kind === 'half';
+        const preEditSample = sampleInheritedDemographicsForHex(
+          { q: piece.q, r: piece.r },
+          piece.resolution,
+          hexLayers,
+          baseConfig,
+          calibration,
+          roundingMode,
+        );
+
+        pendingFreezes.push({
+          resolution: piece.resolution,
+          key: pKey,
+          q: piece.q,
+          r: piece.r,
+          loneForeignHalf:
+            isLoneForeignHalf && piece.part.kind === 'half'
+              ? { axis: piece.part.axis, side: piece.part.side }
+              : null,
+          preEditSample,
+        });
+      }
+    }
+  }
+
+  // 2. Write every changed rural slot (whole or half-hex) cleanly
+  for (const slot of changedRuralSlots) {
+    const layer = layerFor(slot.resolution);
+    const coord = parseHexKey(slot.key) ?? { q: slot.q, r: slot.r };
+    const existingRec = layer[slot.key] ?? createDefaultHexRecord(coord);
+    const baseDemo: HexDemographics =
+      existingRec.demographics ??
+      slot.seededDemo ??
+      createDefaultHexDemographics(0, { explicitOverride: slot.resolution < 6 });
+
+    const overrideChurchPct = slot.assignedChurchSharePct;
+
+    if (slot.halfSide === 'whole') {
+      const nextWhole = transformRuralProfile({
+        profile: baseDemo.whole,
+        nextRuralFamilies: slot.plannedRawRural,
+        overrideChurchPct,
+        roundingMode,
+        nextPinned: slot.isPinned,
+      });
+      layer[slot.key] = {
+        ...existingRec,
+        demographics: {
+          ...baseDemo,
+          whole: nextWhole,
+          halfOverrides: null,
+          ...(slot.resolution < 6 ? { explicitOverride: true } : {}),
+        },
+      };
+    } else {
+      const axis = slot.splitAxis ?? baseDemo.halfOverrides?.axis ?? 'vertical';
+      const existingHalves =
+        baseDemo.halfOverrides && baseDemo.halfOverrides.axis === axis
+          ? baseDemo.halfOverrides
+          : splitWholeDemographicsToHalves(baseDemo.whole, axis, roundingMode);
+      const nextSideProf = transformRuralProfile({
+        profile: existingHalves[slot.halfSide],
+        nextRuralFamilies: slot.plannedRawRural,
+        overrideChurchPct,
+        roundingMode,
+        nextPinned: slot.isPinned,
+      });
+      const nextHalf = {
+        ...existingHalves,
+        [slot.halfSide]: nextSideProf,
+      };
+      layer[slot.key] = {
+        ...existingRec,
+        demographics: {
+          ...baseDemo,
+          whole: mergeHalfDemographicsIntoWhole(nextHalf, roundingMode),
+          halfOverrides: nextHalf,
+          ...(slot.resolution < 6 ? { explicitOverride: true } : {}),
+        },
+      };
+    }
+  }
+
+  // 2b. Materialize frozen baselines on overlapping foreign finer enclaves now that
+  //     coarser edits are written:
+  //     - Whole foreign enclaves (including previously 0-family cells) lock at preEditSample
+  //       (or explicit 0) so inspector/overlays/demographics never inherit the new coarse rate.
+  //     - Lone foreign half-hexes preserve their frozen preEditSample on the foreign half while
+  //       mirroring the post-edit coarse sample on the complementary half so the edited domain's
+  //       complementary half conserves its new population & church share.
+  if (pendingFreezes.length > 0) {
+    const postCoarseLayers: MultiscaleHexLayers = {
+      hexes6mi: next6,
+      hexes3mi: next3,
+      hexes1mi: next1,
+    };
+    for (const freeze of pendingFreezes) {
+      const fineLayer = layerFor(freeze.resolution);
+      if (fineLayer[freeze.key]?.demographics != null) continue;
+      const existingRec =
+        fineLayer[freeze.key] ?? createDefaultHexRecord({ q: freeze.q, r: freeze.r });
+      const preDemo = freeze.preEditSample
+        ? buildHexDemographicsFromInheritedSample(freeze.preEditSample, freeze.resolution)
+        : createDefaultHexDemographics(0, { explicitOverride: true });
+
+      if (!freeze.loneForeignHalf) {
+        fineLayer[freeze.key] = {
+          ...existingRec,
+          demographics: preDemo,
+        };
+      } else {
+        const { axis, side } = freeze.loneForeignHalf;
+        const oppositeSide: HexHalfSide = side === 'negative' ? 'positive' : 'negative';
+        const preHalves = splitWholeDemographicsToHalves(preDemo.whole, axis, roundingMode);
+        const postSample = sampleInheritedDemographicsForHex(
+          { q: freeze.q, r: freeze.r },
+          freeze.resolution,
+          postCoarseLayers,
+          baseConfig,
+          calibration,
+          roundingMode,
+        );
+        const postDemo = postSample
+          ? buildHexDemographicsFromInheritedSample(postSample, freeze.resolution)
+          : createDefaultHexDemographics(0, { explicitOverride: true });
+        const postHalves = splitWholeDemographicsToHalves(postDemo.whole, axis, roundingMode);
+        const combinedHalves =
+          side === 'negative'
+            ? { axis, negative: preHalves.negative, positive: postHalves.positive }
+            : { axis, negative: postHalves.negative, positive: preHalves.positive };
+        fineLayer[freeze.key] = {
+          ...existingRec,
+          demographics: {
+            ...preDemo,
+            whole: mergeHalfDemographicsIntoWhole(combinedHalves, roundingMode),
+            halfOverrides: combinedHalves,
+            explicitOverride: true,
+          },
+        };
+        void oppositeSide;
+      }
+    }
+  }
+
+  // 3. Apply changed settlement urban allocations & pins
+  const settlementById = new Map(plan.settlements.map((s) => [s.settlementId, s]));
+  const nextSettlements = settlements.map((s) => {
+    const planned = settlementById.get(s.id);
+    if (!planned || !planned.changed) return s;
+    const next: SettlementRecord = {
+      ...s,
+      urbanFamilies: planned.plannedUrbanFamilies,
+    };
+    if (planned.isPinned) {
+      next.pinnedInDomainBrush = true;
+    } else {
+      delete next.pinnedInDomainBrush;
+    }
+    return next;
+  });
+
+  return {
+    hexLayers: { hexes6mi: next6, hexes3mi: next3, hexes1mi: next1 },
+    settlements: nextSettlements,
+    plan,
+  };
+}

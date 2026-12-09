@@ -946,6 +946,23 @@ function RuralProfileEditor({
             ))}
           </div>
         )}
+        <label className="checkbox-row" style={{ marginTop: 4 }}>
+          <input
+            id={`${idPrefix}-pin-domain-brush`}
+            type="checkbox"
+            checked={Boolean(profile.pinnedInDomainBrush)}
+            onChange={(e) => {
+              const next: RuralDemographicProfile = { ...profile };
+              if (e.target.checked) {
+                next.pinnedInDomainBrush = true;
+              } else {
+                delete next.pinnedInDomainBrush;
+              }
+              onChange(next);
+            }}
+          />
+          <span>Pin hex from domain big-brush edits</span>
+        </label>
       </div>
 
       {/* Ecclesiastical Estate / Church Land Share (RULES.md §3.7) */}

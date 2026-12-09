@@ -336,6 +336,11 @@ export interface SettlementRecord {
   monopolyRatePerFamilyGp?: number;
   /** Optional GM notes describing monopolies, charters, or urban fiscal arrangements. */
   monopolyNotes?: string;
+  /**
+   * Optional GM lock protecting this settlement's urbanFamilies from Domain Big-Brush
+   * bulk redistribution when "Keep pinned fixed" is enabled (omitted/false by default).
+   */
+  pinnedInDomainBrush?: boolean;
   tags: string[];
   notes: string;
 }

@@ -53,13 +53,21 @@ import {
 } from '../simulation/demographicTypes';
 import { formatRaceMixShort } from '../simulation/demographics';
 import type { DomainFiscalLedger } from '../simulation/economyTypes';
-import { DEFAULT_MINING_RULES, type MiningRulesConfig } from '../simulation/miningTypes';
+import type { DomainBigBrushRequest } from '../simulation/domainBigBrush';
+import {
+  DEFAULT_MINING_RULES,
+  type MineRecord,
+  type MiningRulesConfig,
+} from '../simulation/miningTypes';
 import {
   MORALE_LEVEL_CATALOG,
   clampMoraleScore,
   getMoraleLevelMeta,
 } from '../simulation/moraleSimulation';
+import type { MultiscaleHexLayers } from '../campaign/hexData';
+import type { HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
 import { DemographicRulesSection } from './DemographicControls';
+import { DomainBigBrushControls } from './DomainBigBrushControls';
 import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
 import { MiningRulesSection } from './MiningControls';
@@ -82,6 +90,10 @@ interface DomainsPanelProps {
   demographicRules: DemographicRulesConfig;
   miningRules?: MiningRulesConfig;
   settlements: readonly SettlementRecord[];
+  hexLayers?: MultiscaleHexLayers;
+  baseConfig?: HexGridConfig;
+  calibration?: ScaleCalibration;
+  mines?: readonly MineRecord[];
   activeDomainId: string | null;
   domainBrushShape: DomainBrushShape;
   autoEnableUncivilizedDomains: boolean;
@@ -101,6 +113,7 @@ interface DomainsPanelProps {
   onFocusDomain: (id: string) => void;
   onSelectDomainHexes: (id: string) => void;
   onAssignSelectedHexesToDomain: (id: string) => void;
+  onApplyDomainBigBrush?: (request: DomainBigBrushRequest) => void;
   onChangeDomainBrushShape: (shape: DomainBrushShape) => void;
   onToggleAutoEnableUncivilized: (enabled: boolean) => void;
   onToggleShowDomainBorders: (show: boolean) => void;
@@ -132,6 +145,10 @@ export function DomainsPanel({
   demographicRules,
   miningRules = DEFAULT_MINING_RULES,
   settlements,
+  hexLayers,
+  baseConfig,
+  calibration,
+  mines = [],
   activeDomainId,
   domainBrushShape,
   autoEnableUncivilizedDomains,
@@ -146,6 +163,7 @@ export function DomainsPanel({
   onFocusDomain,
   onSelectDomainHexes,
   onAssignSelectedHexesToDomain,
+  onApplyDomainBigBrush,
   onChangeDomainBrushShape,
   onToggleAutoEnableUncivilized,
   onToggleShowDomainBorders,
@@ -168,6 +186,7 @@ export function DomainsPanel({
   const [tagDraft, setTagDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [allowTypeOverride, setAllowTypeOverride] = useState(false);
+  const [showBigBrush, setShowBigBrush] = useState(false);
 
   useEffect(() => {
     setNewColor(pickNextDomainColor(domains));
@@ -655,21 +674,54 @@ export function DomainsPanel({
               <section id="domain-demographics-section" className="control-section">
                 <div className="section-title-row">
                   <h3 className="section-heading">Demographics &amp; Freedom</h3>
-                  <span
-                    id="domain-freedom-badge"
-                    className={`domain-pill ${
-                      activeDemo.freedomMorale.moraleModifier === 2
-                        ? 'domain-pill--enabled'
-                        : activeDemo.freedomMorale.moraleModifier === 1
-                          ? 'domain-pill--mixed'
-                          : 'domain-pill--disabled'
-                    }`}
-                  >
-                    {activeDemo.freedomMorale.moraleModifier === null
-                      ? 'Morale: N/A'
-                      : `Freedom +${activeDemo.freedomMorale.moraleModifier}`}
-                  </span>
+                  <div className="section-header-badges">
+                    {hexLayers && baseConfig && calibration && onApplyDomainBigBrush && (
+                      <button
+                        id="toggle-domain-big-brush-btn"
+                        type="button"
+                        className={`btn btn-xs${showBigBrush ? ' btn-toggled' : ''}`}
+                        aria-expanded={showBigBrush}
+                        onClick={() => setShowBigBrush((prev) => !prev)}
+                        title="Edit overall rural pops, urban pops, and church property % across the whole domain"
+                      >
+                        {showBigBrush ? 'Hide Big Brush' : 'Edit Domain Pops'}
+                      </button>
+                    )}
+                    <span
+                      id="domain-freedom-badge"
+                      className={`domain-pill ${
+                        activeDemo.freedomMorale.moraleModifier === 2
+                          ? 'domain-pill--enabled'
+                          : activeDemo.freedomMorale.moraleModifier === 1
+                            ? 'domain-pill--mixed'
+                            : 'domain-pill--disabled'
+                      }`}
+                    >
+                      {activeDemo.freedomMorale.moraleModifier === null
+                        ? 'Morale: N/A'
+                        : `Freedom +${activeDemo.freedomMorale.moraleModifier}`}
+                    </span>
+                  </div>
                 </div>
+
+                {showBigBrush && hexLayers && baseConfig && calibration && onApplyDomainBigBrush && (
+                  <DomainBigBrushControls
+                    key={activeDomain.id}
+                    domain={activeDomain}
+                    activeDemo={activeDemo}
+                    domains={domains}
+                    territories={territories}
+                    settlements={settlements}
+                    hexLayers={hexLayers}
+                    baseConfig={baseConfig}
+                    calibration={calibration}
+                    demographicRules={demographicRules}
+                    mines={mines}
+                    miningRules={miningRules}
+                    onApplyBigBrush={onApplyDomainBigBrush}
+                    onFocusEntity={onFocusEntity}
+                  />
+                )}
 
                 {activeDemo.warnings.length > 0 && (
                   <div className="demo-warning-box" role="alert">
@@ -683,7 +735,7 @@ export function DomainsPanel({
                   <div className="summary-dl-row">
                     <dt>Rural Families</dt>
                     <dd id="domain-demo-rural">
-                      {Math.round(activeDemo.ruralFamilies * 10) / 10}
+                      {(Math.round(activeDemo.ruralFamilies * 10) / 10).toLocaleString()}
                     </dd>
                   </div>
                   {activeDemo.minerFamilies > 0 && (

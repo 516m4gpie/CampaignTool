@@ -150,6 +150,10 @@ import {
   type DemographicRulesConfig,
 } from './simulation/demographics';
 import {
+  applyDomainBigBrush,
+  type DomainBigBrushRequest,
+} from './simulation/domainBigBrush';
+import {
   computeDomainEconomies,
   createDefaultDomainFiscalSettings,
   evaluateHexOverlayEconomyFast,
@@ -2472,6 +2476,76 @@ export function App() {
     [withCampaignAutoEvent],
   );
 
+  const handleApplyDomainBigBrush = useCallback(
+    (request: DomainBigBrushRequest) => {
+      const domName =
+        worldPresentRef.current.domains.find((d) => d.id === request.domainId)?.name ??
+        request.domainId;
+
+      setWorldHistory((prev) => {
+        const domain = prev.present.domains.find((d) => d.id === request.domainId);
+        if (!domain) return prev;
+        const result = applyDomainBigBrush({
+          request,
+          domains: prev.present.domains,
+          territories: prev.present.domainTerritories,
+          settlements: prev.present.settlements,
+          hexLayers: prev.present.hexLayers,
+          baseConfig: hexGridConfig,
+          calibration,
+          demographicRules: prev.present.demographicRules,
+          mines: prev.present.mines,
+          miningRules: prev.present.miningRules,
+        });
+        if (!result.plan.hasAnyChanges) return prev;
+
+        const bits: string[] = [];
+        if (request.applyRural) {
+          bits.push(
+            `Rural ${Math.round(result.plan.currentRuralTotal).toLocaleString()} → ${Math.round(result.plan.plannedRuralTotal).toLocaleString()} fam`,
+          );
+        }
+        if (request.applyChurchPct) {
+          bits.push(
+            `Church ${result.plan.currentChurchSharePct.toFixed(1)}% → ${result.plan.plannedChurchSharePct.toFixed(1)}%`,
+          );
+        }
+        if (request.applyUrban) {
+          bits.push(
+            `Urban ${result.plan.currentUrbanTotal.toLocaleString()} → ${result.plan.plannedUrbanTotal.toLocaleString()} fam`,
+          );
+        }
+        if (bits.length === 0) {
+          bits.push('Updated big-brush pin locks');
+        }
+
+        return pushHistoryState(prev, {
+          ...prev.present,
+          hexLayers: result.hexLayers,
+          settlements: result.settlements,
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'demographics',
+            title: `Domain big-brush edit for ${domain.name}`,
+            details: bits.join(' · '),
+            domainId: domain.id,
+            coalesceKey: `domain-big-brush:${domain.id}`,
+          }),
+        });
+      });
+
+      const parts: string[] = [];
+      if (request.applyRural) parts.push(`rural ${request.targetRuralFamilies.toLocaleString()}`);
+      if (request.applyChurchPct) parts.push(`church ${request.targetChurchPct}%`);
+      if (request.applyUrban) parts.push(`urban ${request.targetUrbanFamilies.toLocaleString()}`);
+      setStatusToast(
+        parts.length > 0
+          ? `Applied domain big-brush to ${domName} (${parts.join(', ')}).`
+          : `Updated big-brush pins for ${domName}.`,
+      );
+    },
+    [hexGridConfig, calibration, withCampaignAutoEvent],
+  );
+
   const reconcileHalfDemographicsWithTerritories = useCallback(
     (
       layers: CampaignWorldState['hexLayers'],
@@ -3949,6 +4023,10 @@ export function App() {
             demographicRules={demographicRules}
             miningRules={miningRules}
             settlements={settlements}
+            hexLayers={hexLayers}
+            baseConfig={hexGridConfig}
+            calibration={calibration}
+            mines={mines}
             activeDomainId={activeDomainId}
             domainBrushShape={domainBrushShape}
             autoEnableUncivilizedDomains={autoEnableUncivilizedDomains}
@@ -3963,6 +4041,7 @@ export function App() {
             onFocusDomain={handleFocusDomain}
             onSelectDomainHexes={handleSelectDomainHexes}
             onAssignSelectedHexesToDomain={handleAssignSelectedHexesToDomain}
+            onApplyDomainBigBrush={handleApplyDomainBigBrush}
             onChangeDomainBrushShape={setDomainBrushShape}
             onToggleAutoEnableUncivilized={setAutoEnableUncivilizedDomains}
             onToggleShowDomainBorders={setShowDomainBorders}
