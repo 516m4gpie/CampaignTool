@@ -4,17 +4,31 @@ import type { SettlementRecord } from '../campaign/worldEntities';
 import type { HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
 import type { WorldEntityRef } from '../map/canvasRenderer';
 import type { DomainRecord, DomainTerritoryPiece } from '../politics/domains';
-import type {
-  DemographicRulesConfig,
-  DomainDemographicSummary,
+import {
+  SERFDOM_CATALOG,
+  createDefaultRaceComposition,
+  type DemographicRulesConfig,
+  type DomainDemographicSummary,
+  type RaceComposition,
+  type SerfdomCategory,
 } from '../simulation/demographicTypes';
 import {
+  formatRaceMixShort,
+  normalizeRaceComposition,
+} from '../simulation/demographics';
+import {
+  normalizeSerfdomShares,
   planDomainBigBrush,
+  serfdomSharesFromCounts,
+  type DomainBigBrushRaceScope,
   type DomainBigBrushRequest,
   type DomainBigBrushRuralMode,
+  type DomainBigBrushSerfdomScope,
   type DomainBigBrushUrbanMode,
+  type SerfdomShares,
 } from '../simulation/domainBigBrush';
 import type { MineRecord, MiningRulesConfig } from '../simulation/miningTypes';
+import { RaceMixEditor } from './DemographicControls';
 
 export interface DomainBigBrushControlsProps {
   domain: DomainRecord;
@@ -34,6 +48,10 @@ export interface DomainBigBrushControlsProps {
 
 const CHURCH_PCT_PRESETS = [0, 10, 20, 25, 33] as const;
 
+function formatMoraleShort(mod: number | null): string {
+  return mod === null ? 'N/A' : `+${mod}`;
+}
+
 export function DomainBigBrushControls({
   domain,
   activeDemo,
@@ -52,6 +70,14 @@ export function DomainBigBrushControls({
   const roundedCurrentRural = Math.round(activeDemo.ruralFamilies);
   const roundedCurrentChurchPct = Math.round(activeDemo.churchSharePct * 10) / 10;
   const roundedCurrentUrban = Math.round(activeDemo.urbanFamilies);
+  const liveSerfdomShares = useMemo(
+    () => serfdomSharesFromCounts(activeDemo.pooledSerfdom),
+    [activeDemo.pooledSerfdom],
+  );
+  const liveRaceComposition = useMemo(
+    () => normalizeRaceComposition(activeDemo.totalRaceComposition ?? createDefaultRaceComposition()),
+    [activeDemo.totalRaceComposition],
+  );
 
   const [applyRural, setApplyRural] = useState(false);
   const [targetRural, setTargetRural] = useState<number>(roundedCurrentRural);
@@ -66,25 +92,19 @@ export function DomainBigBrushControls({
   const [targetUrban, setTargetUrban] = useState<number>(roundedCurrentUrban);
   const [urbanMode, setUrbanMode] = useState<DomainBigBrushUrbanMode>('priority_by_tier');
 
+  const [applySerfdom, setApplySerfdom] = useState(false);
+  const [targetSerfdomShares, setTargetSerfdomShares] = useState<SerfdomShares>(liveSerfdomShares);
+  const [serfdomScope, setSerfdomScope] = useState<DomainBigBrushSerfdomScope>('both');
+
+  const [applyRaceComposition, setApplyRaceComposition] = useState(false);
+  const [targetRaceComposition, setTargetRaceComposition] =
+    useState<RaceComposition>(liveRaceComposition);
+  const [raceScope, setRaceScope] = useState<DomainBigBrushRaceScope>('rural_and_urban');
+
   const [respectPinned, setRespectPinned] = useState(true);
   const [slotPinOverrides, setSlotPinOverrides] = useState<Record<string, boolean>>({});
   const [settlementPinOverrides, setSettlementPinOverrides] = useState<Record<string, boolean>>({});
   const [showBreakdown, setShowBreakdown] = useState(false);
-
-  // Reset drafts whenever the selected domain changes
-  useEffect(() => {
-    setApplyRural(false);
-    setTargetRural(Math.round(activeDemo.ruralFamilies));
-    setRuralMode(activeDemo.ruralFamilies > 0 ? 'scale_existing' : 'carrying_capacity');
-    setApplyChurchPct(false);
-    setTargetChurchPct(Math.round(activeDemo.churchSharePct * 10) / 10);
-    setApplyUrban(false);
-    setTargetUrban(Math.round(activeDemo.urbanFamilies));
-    setUrbanMode('priority_by_tier');
-    setRespectPinned(true);
-    setSlotPinOverrides({});
-    setSettlementPinOverrides({});
-  }, [domain.id]);
 
   // Keep unchecked draft inputs synced with live domain totals (e.g. after Undo/Apply/Hex edit)
   useEffect(() => {
@@ -99,6 +119,14 @@ export function DomainBigBrushControls({
     if (!applyUrban) setTargetUrban(roundedCurrentUrban);
   }, [applyUrban, roundedCurrentUrban]);
 
+  useEffect(() => {
+    if (!applySerfdom) setTargetSerfdomShares(liveSerfdomShares);
+  }, [applySerfdom, liveSerfdomShares]);
+
+  useEffect(() => {
+    if (!applyRaceComposition) setTargetRaceComposition(liveRaceComposition);
+  }, [applyRaceComposition, liveRaceComposition]);
+
   const request: DomainBigBrushRequest = useMemo(
     () => ({
       domainId: domain.id,
@@ -110,6 +138,12 @@ export function DomainBigBrushControls({
       applyUrban,
       targetUrbanFamilies: targetUrban,
       urbanMode,
+      applySerfdom,
+      targetSerfdomShares,
+      serfdomScope,
+      applyRaceComposition,
+      targetRaceComposition,
+      raceScope,
       respectPinned,
       slotPinOverrides,
       settlementPinOverrides,
@@ -124,6 +158,12 @@ export function DomainBigBrushControls({
       applyUrban,
       targetUrban,
       urbanMode,
+      applySerfdom,
+      targetSerfdomShares,
+      serfdomScope,
+      applyRaceComposition,
+      targetRaceComposition,
+      raceScope,
       respectPinned,
       slotPinOverrides,
       settlementPinOverrides,
@@ -160,7 +200,51 @@ export function DomainBigBrushControls({
 
   const hasTerritorySlots = plan.ruralSlots.length > 0;
   const hasSettlements = plan.settlements.length > 0;
+  const hasAnyTargets = hasTerritorySlots || hasSettlements;
   const totalPinnedCount = plan.pinnedRuralSlotCount + plan.pinnedSettlementCount;
+
+  const handleSerfdomPctChange = (cat: SerfdomCategory, raw: string) => {
+    const parsed = Number.parseFloat(raw);
+    const clampedPct = Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0;
+    const remPct = Math.max(0, 100 - clampedPct);
+    const others: SerfdomShares = {
+      full_serf: cat === 'full_serf' ? 0 : targetSerfdomShares.full_serf,
+      two_thirds_serf: cat === 'two_thirds_serf' ? 0 : targetSerfdomShares.two_thirds_serf,
+      one_third_serf: cat === 'one_third_serf' ? 0 : targetSerfdomShares.one_third_serf,
+      freeholder: cat === 'freeholder' ? 0 : targetSerfdomShares.freeholder,
+    };
+    const othersSum =
+      others.full_serf + others.two_thirds_serf + others.one_third_serf + others.freeholder;
+
+    let next: SerfdomShares;
+    if (othersSum <= 1e-6) {
+      const fallback: SerfdomCategory = cat === 'full_serf' ? 'freeholder' : 'full_serf';
+      next = {
+        full_serf: 0,
+        two_thirds_serf: 0,
+        one_third_serf: 0,
+        freeholder: 0,
+        [cat]: clampedPct,
+        [fallback]: remPct,
+      };
+    } else {
+      next = {
+        full_serf: cat === 'full_serf' ? clampedPct : (others.full_serf / othersSum) * remPct,
+        two_thirds_serf:
+          cat === 'two_thirds_serf' ? clampedPct : (others.two_thirds_serf / othersSum) * remPct,
+        one_third_serf:
+          cat === 'one_third_serf' ? clampedPct : (others.one_third_serf / othersSum) * remPct,
+        freeholder: cat === 'freeholder' ? clampedPct : (others.freeholder / othersSum) * remPct,
+      };
+    }
+    setTargetSerfdomShares(normalizeSerfdomShares(next));
+    setApplySerfdom(true);
+  };
+
+  const applySerfdomPreset = (shares: Partial<SerfdomShares>) => {
+    setTargetSerfdomShares(normalizeSerfdomShares(shares));
+    setApplySerfdom(true);
+  };
 
   const handleReset = () => {
     setApplyRural(false);
@@ -171,6 +255,12 @@ export function DomainBigBrushControls({
     setApplyUrban(false);
     setTargetUrban(roundedCurrentUrban);
     setUrbanMode('priority_by_tier');
+    setApplySerfdom(false);
+    setTargetSerfdomShares(liveSerfdomShares);
+    setSerfdomScope('both');
+    setApplyRaceComposition(false);
+    setTargetRaceComposition(liveRaceComposition);
+    setRaceScope('rural_and_urban');
     setSlotPinOverrides({});
     setSettlementPinOverrides({});
   };
@@ -181,6 +271,8 @@ export function DomainBigBrushControls({
     setApplyRural(false);
     setApplyChurchPct(false);
     setApplyUrban(false);
+    setApplySerfdom(false);
+    setApplyRaceComposition(false);
     setSlotPinOverrides({});
     setSettlementPinOverrides({});
   };
@@ -199,11 +291,28 @@ export function DomainBigBrushControls({
     }));
   };
 
+  const racePreviewFamilies =
+    raceScope === 'rural_only'
+      ? Math.round(plan.plannedRuralTotal)
+      : raceScope === 'urban_only'
+        ? Math.round(plan.plannedUrbanTotal)
+        : Math.round(plan.plannedRuralTotal + plan.plannedUrbanTotal);
+
+  const anyDraftActive =
+    applyRural ||
+    applyChurchPct ||
+    applyUrban ||
+    applySerfdom ||
+    applyRaceComposition ||
+    Object.keys(slotPinOverrides).length > 0 ||
+    Object.keys(settlementPinOverrides).length > 0;
+
   return (
     <div id="domain-big-brush-panel" className="big-brush-box">
       <p className="field-hint big-brush-intro">
-        Edit domain-wide totals to automatically redefine individual hexes and settlements.
-        Pinned items stay untouched when &ldquo;Keep pinned fixed&rdquo; is checked.
+        Edit domain-wide totals, serfdom mix, and racial composition to automatically redefine
+        individual hexes and settlements. Pinned items stay untouched when &ldquo;Keep pinned
+        fixed&rdquo; is checked.
       </p>
 
       {/* 1. Rural Families */}
@@ -283,46 +392,44 @@ export function DomainBigBrushControls({
         </label>
 
         {hasTerritorySlots && (
-          <>
-            <div className="input-inline">
-              <input
-                id="big-brush-church-input"
-                type="number"
-                min={0}
-                max={100}
-                step={1}
-                className="num-input"
-                value={targetChurchPct}
-                onChange={(e) => {
-                  const parsed = Number.parseFloat(e.target.value);
-                  setTargetChurchPct(
-                    Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0,
-                  );
-                  setApplyChurchPct(true);
-                }}
-              />
-              <span className="muted-inline">%</span>
-              <div className="preset-chip-row">
-                {CHURCH_PCT_PRESETS.map((pct) => (
-                  <button
-                    key={pct}
-                    type="button"
-                    className={`btn btn-xxs${
-                      applyChurchPct && Math.abs(targetChurchPct - pct) < 0.05
-                        ? ' btn-toggled'
-                        : ''
-                    }`}
-                    onClick={() => {
-                      setTargetChurchPct(pct);
-                      setApplyChurchPct(true);
-                    }}
-                  >
-                    {pct}%
-                  </button>
-                ))}
-              </div>
+          <div className="input-inline">
+            <input
+              id="big-brush-church-input"
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              className="num-input"
+              value={targetChurchPct}
+              onChange={(e) => {
+                const parsed = Number.parseFloat(e.target.value);
+                setTargetChurchPct(
+                  Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0,
+                );
+                setApplyChurchPct(true);
+              }}
+            />
+            <span className="muted-inline">%</span>
+            <div className="preset-chip-row">
+              {CHURCH_PCT_PRESETS.map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  className={`btn btn-xxs${
+                    applyChurchPct && Math.abs(targetChurchPct - pct) < 0.05
+                      ? ' btn-toggled'
+                      : ''
+                  }`}
+                  onClick={() => {
+                    setTargetChurchPct(pct);
+                    setApplyChurchPct(true);
+                  }}
+                >
+                  {pct}%
+                </button>
+              ))}
             </div>
-          </>
+          </div>
         )}
       </div>
 
@@ -391,6 +498,161 @@ export function DomainBigBrushControls({
         )}
       </div>
 
+      {/* 4. Peasant Serfdom Mix */}
+      <div className="big-brush-group">
+        <div className="field-label-row">
+          <label className="checkbox-row big-brush-toggle">
+            <input
+              id="big-brush-apply-serfdom"
+              type="checkbox"
+              checked={applySerfdom}
+              disabled={!hasTerritorySlots}
+              onChange={(e) => setApplySerfdom(e.target.checked)}
+            />
+            <span>
+              <strong>Peasant Serfdom Mix</strong>
+            </span>
+          </label>
+          {hasTerritorySlots && (
+            <select
+              id="big-brush-serfdom-scope"
+              className="select-input big-brush-inline-select"
+              aria-label="Serfdom target peasant pool"
+              value={serfdomScope}
+              onChange={(e) => {
+                setSerfdomScope(e.target.value as DomainBigBrushSerfdomScope);
+                setApplySerfdom(true);
+              }}
+            >
+              <option value="both">Secular &amp; church</option>
+              <option value="secular_only">Secular only</option>
+              <option value="church_only">Church only</option>
+            </select>
+          )}
+        </div>
+
+        {hasTerritorySlots && (
+          <>
+            <div className="stacked-bar" aria-label="Target serfdom shares">
+              {SERFDOM_CATALOG.map((cat) => {
+                const pct = targetSerfdomShares[cat.id];
+                if (pct <= 0) return null;
+                return (
+                  <span
+                    key={cat.id}
+                    className="stacked-bar-seg"
+                    style={{ width: `${pct}%`, backgroundColor: cat.color }}
+                    title={`${cat.label}: ${pct.toFixed(1)}%`}
+                  />
+                );
+              })}
+            </div>
+
+            <div className="preset-chip-row">
+              <button
+                id="big-brush-serfdom-preset-full"
+                type="button"
+                className="btn btn-xxs"
+                onClick={() => applySerfdomPreset({ full_serf: 100 })}
+              >
+                100% Full
+              </button>
+              <button
+                id="big-brush-serfdom-preset-half"
+                type="button"
+                className="btn btn-xxs"
+                onClick={() => applySerfdomPreset({ full_serf: 50, freeholder: 50 })}
+              >
+                50/50 Full/Free
+              </button>
+              <button
+                id="big-brush-serfdom-preset-third"
+                type="button"
+                className="btn btn-xxs"
+                onClick={() => applySerfdomPreset({ one_third_serf: 100 })}
+              >
+                100% 1/3
+              </button>
+              <button
+                id="big-brush-serfdom-preset-free"
+                type="button"
+                className="btn btn-xxs"
+                onClick={() => applySerfdomPreset({ freeholder: 100 })}
+              >
+                100% Free
+              </button>
+            </div>
+
+            <div className="big-brush-serfdom-grid">
+              {SERFDOM_CATALOG.map((cat) => (
+                <div key={cat.id} className="field-stack">
+                  <label className="field-label" htmlFor={`big-brush-serf-${cat.id}`}>
+                    {cat.shortLabel} %
+                  </label>
+                  <input
+                    id={`big-brush-serf-${cat.id}`}
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={5}
+                    className="num-input num-input--xs"
+                    value={Math.round(targetSerfdomShares[cat.id] * 10) / 10}
+                    onChange={(e) => handleSerfdomPctChange(cat.id, e.target.value)}
+                  />
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* 5. Racial Composition */}
+      <div className="big-brush-group">
+        <div className="field-label-row">
+          <label className="checkbox-row big-brush-toggle">
+            <input
+              id="big-brush-apply-race"
+              type="checkbox"
+              checked={applyRaceComposition}
+              disabled={!hasAnyTargets}
+              onChange={(e) => setApplyRaceComposition(e.target.checked)}
+            />
+            <span>
+              <strong>Racial Composition</strong>
+            </span>
+          </label>
+          {hasAnyTargets && (
+            <select
+              id="big-brush-race-scope"
+              className="select-input big-brush-inline-select"
+              aria-label="Racial composition target scope"
+              value={raceScope}
+              onChange={(e) => {
+                setRaceScope(e.target.value as DomainBigBrushRaceScope);
+                setApplyRaceComposition(true);
+              }}
+            >
+              <option value="rural_and_urban">Rural &amp; urban</option>
+              <option value="rural_only">Rural hexes only</option>
+              <option value="urban_only">Settlements only</option>
+            </select>
+          )}
+        </div>
+
+        {hasAnyTargets && (
+          <RaceMixEditor
+            idPrefix="big-brush-race"
+            composition={targetRaceComposition}
+            totalFamilies={racePreviewFamilies > 0 ? racePreviewFamilies : undefined}
+            compact
+            onChange={(nextRace) => {
+              setTargetRaceComposition(nextRace);
+              setApplyRaceComposition(true);
+            }}
+          />
+        )}
+      </div>
+
       {/* Pinned Preservation Option */}
       <label className="checkbox-row">
         <input
@@ -430,6 +692,27 @@ export function DomainBigBrushControls({
             </strong>
           </div>
         )}
+        {(applySerfdom ||
+          plan.currentFreedomMorale.moraleModifier !== plan.plannedFreedomMorale.moraleModifier) && (
+          <div className="revenue-summary-row">
+            <span>Freedom morale</span>
+            <strong id="big-brush-preview-freedom" className="mono-value">
+              {formatMoraleShort(plan.currentFreedomMorale.moraleModifier)} &rarr;{' '}
+              {formatMoraleShort(plan.plannedFreedomMorale.moraleModifier)}
+              {plan.plannedFreedomMorale.averageFreedom !== null
+                ? ` (${(plan.plannedFreedomMorale.averageFreedom * 100).toFixed(1)}%)`
+                : ''}
+            </strong>
+          </div>
+        )}
+        {applyRaceComposition && (
+          <div className="revenue-summary-row">
+            <span>Racial mix</span>
+            <strong id="big-brush-preview-race" className="mono-value">
+              {formatRaceMixShort(plan.plannedRaceComposition)}
+            </strong>
+          </div>
+        )}
       </div>
 
       {plan.warnings.length > 0 && (
@@ -441,7 +724,7 @@ export function DomainBigBrushControls({
       )}
 
       {/* Expandable Per-Settlement & Per-Hex Breakdown with Pin Toggles */}
-      {(hasSettlements || hasTerritorySlots) && (
+      {hasAnyTargets && (
         <div>
           <button
             id="toggle-big-brush-breakdown-btn"
@@ -500,7 +783,7 @@ export function DomainBigBrushControls({
                             title={
                               s.isPinned
                                 ? 'Unpin settlement for domain big-brush'
-                                : 'Pin settlement so domain big-brush keeps its population fixed'
+                                : 'Pin settlement so domain big-brush keeps its population & race fixed'
                             }
                           >
                             {s.isPinned ? 'Pinned' : 'Pin'}
@@ -548,7 +831,7 @@ export function DomainBigBrushControls({
                             title={
                               slot.isPinned
                                 ? 'Unpin hex for domain big-brush'
-                                : 'Pin hex so domain big-brush keeps its population & church % fixed'
+                                : 'Pin hex so domain big-brush keeps its rural profile fixed'
                             }
                           >
                             {slot.isPinned ? 'Pinned' : 'Pin'}
@@ -586,13 +869,7 @@ export function DomainBigBrushControls({
           id="reset-domain-big-brush-btn"
           type="button"
           className="btn btn-xs"
-          disabled={
-            !applyRural &&
-            !applyChurchPct &&
-            !applyUrban &&
-            Object.keys(slotPinOverrides).length === 0 &&
-            Object.keys(settlementPinOverrides).length === 0
-          }
+          disabled={!anyDraftActive}
           onClick={handleReset}
         >
           Reset

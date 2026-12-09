@@ -34,26 +34,38 @@ import {
 } from '../politics/domains';
 import {
   DEFAULT_DEMOGRAPHIC_RULES,
+  SERFDOM_CATEGORIES,
   createDefaultHexDemographics,
+  createDefaultRaceComposition,
   createDefaultRuralProfile,
+  createZeroSerfdomCounts,
+  isDefaultHumanRaceComposition,
   type DemographicRulesConfig,
+  type FreedomMoraleBreakdown,
   type HexDemographics,
+  type RaceComposition,
   type RoundingMode,
   type RuralDemographicProfile,
+  type SerfdomCategory,
   type SerfdomCounts,
 } from './demographicTypes';
 import {
+  addSerfdomCounts,
   applyRoundingMode,
   buildDisjointCarvingAtResolution,
+  computeFreedomMorale,
   computeHexCarryingCapacity,
   computeUncarvedAreaPx2,
   makePolyEntry,
   mergeHalfDemographicsIntoWhole,
+  mergeWeightedRaceCompositions,
   normalizeRaceComposition,
   normalizeSerfdomCounts,
   resolveChurchSplit,
   resolveHexRecordForCap,
   sampleInheritedDemographicsForHex,
+  scaleSerfdomCounts,
+  serfdomCountsFromShares,
   splitWholeDemographicsToHalves,
   type InheritedDemographicsSample,
   type PolyEntry,
@@ -65,7 +77,7 @@ import {
 } from './miningTypes';
 
 // ---------------------------------------------------------------------------
-// Domain-Level "Big Brush" Population & Church-Share Editing
+// Domain-Level "Big Brush" Population, Church-Share, Serfdom & Racial Editing
 // ---------------------------------------------------------------------------
 
 export type DomainBigBrushRuralMode =
@@ -74,6 +86,19 @@ export type DomainBigBrushRuralMode =
   | 'fill_empty';
 
 export type DomainBigBrushUrbanMode = 'priority_by_tier' | 'scale_existing';
+
+export type DomainBigBrushSerfdomScope = 'both' | 'secular_only' | 'church_only';
+
+export type DomainBigBrushRaceScope = 'rural_and_urban' | 'rural_only' | 'urban_only';
+
+export type SerfdomShares = Record<SerfdomCategory, number>;
+
+export const DEFAULT_SERFDOM_SHARES: Readonly<SerfdomShares> = {
+  full_serf: 100,
+  two_thirds_serf: 0,
+  one_third_serf: 0,
+  freeholder: 0,
+};
 
 export interface DomainBigBrushRequest {
   domainId: string;
@@ -93,6 +118,18 @@ export interface DomainBigBrushRequest {
   targetUrbanFamilies: number;
   /** Distribution strategy for urban families across editable settlements. */
   urbanMode: DomainBigBrushUrbanMode;
+  /** Whether to redefine peasant serfdom category shares across unpinned hexes (default false). */
+  applySerfdom?: boolean;
+  /** Target 4-category serfdom shares (normalized to 100%). */
+  targetSerfdomShares?: Partial<SerfdomShares>;
+  /** Which peasant pools receive the serfdom mix ('both' | 'secular_only' | 'church_only'; default 'both'). */
+  serfdomScope?: DomainBigBrushSerfdomScope;
+  /** Whether to redefine racial/ancestry composition across unpinned hexes and/or settlements (default false). */
+  applyRaceComposition?: boolean;
+  /** Target racial/ancestry composition (normalized to 100%). */
+  targetRaceComposition?: Partial<RaceComposition>;
+  /** Which entities receive the racial composition ('rural_and_urban' | 'rural_only' | 'urban_only'; default 'rural_and_urban'). */
+  raceScope?: DomainBigBrushRaceScope;
   /** When true, pinned hexes/half-hexes and pinned settlements stay fixed. */
   respectPinned: boolean;
   /**
@@ -128,6 +165,12 @@ export interface PlannedRuralSlot {
   plannedChurchPct: number;
   /** Exact target churchSharePct to store when church % is being overridden (null if unchanged). */
   assignedChurchSharePct: number | null;
+  /** Exact target serfdom shares to apply to this slot (null if unchanged). */
+  assignedSerfdomShares: SerfdomShares | null;
+  /** Scope for serfdom override on this slot. */
+  assignedSerfdomScope: DomainBigBrushSerfdomScope;
+  /** Exact target racial composition to apply to this slot (null if unchanged). */
+  assignedRaceComposition: RaceComposition | null;
   storedPinned: boolean;
   isPinned: boolean;
   isRuralFixed: boolean;
@@ -149,6 +192,8 @@ export interface PlannedSettlementAllocation {
   isFreeCity: boolean;
   currentUrbanFamilies: number;
   plannedUrbanFamilies: number;
+  /** Exact target racial composition to apply to this settlement (null if unchanged). */
+  assignedRaceComposition: RaceComposition | null;
   storedPinned: boolean;
   isPinned: boolean;
   belowMin: boolean;
@@ -170,6 +215,10 @@ export interface DomainBigBrushPlan {
   ruralCarryingCapacityTotal: number;
   currentUrbanTotal: number;
   plannedUrbanTotal: number;
+  currentFreedomMorale: FreedomMoraleBreakdown;
+  plannedFreedomMorale: FreedomMoraleBreakdown;
+  currentRaceComposition: RaceComposition;
+  plannedRaceComposition: RaceComposition;
   pinnedRuralSlotCount: number;
   pinnedSettlementCount: number;
   changedRuralSlotCount: number;
@@ -288,21 +337,132 @@ function buildHexDemographicsFromInheritedSample(
 }
 
 /**
+ * Normalizes arbitrary non-negative 4-category serfdom shares to exact sum === 100
+ * (defaulting to 100% Full Serf if all inputs are zero/invalid).
+ */
+export function normalizeSerfdomShares(
+  raw: Partial<SerfdomShares> | null | undefined,
+): SerfdomShares {
+  if (!raw) return { ...DEFAULT_SERFDOM_SHARES };
+  const cleaned: SerfdomShares = {
+    full_serf: Number.isFinite(raw.full_serf) ? Math.max(0, raw.full_serf!) : 0,
+    two_thirds_serf: Number.isFinite(raw.two_thirds_serf) ? Math.max(0, raw.two_thirds_serf!) : 0,
+    one_third_serf: Number.isFinite(raw.one_third_serf) ? Math.max(0, raw.one_third_serf!) : 0,
+    freeholder: Number.isFinite(raw.freeholder) ? Math.max(0, raw.freeholder!) : 0,
+  };
+  const sum =
+    cleaned.full_serf + cleaned.two_thirds_serf + cleaned.one_third_serf + cleaned.freeholder;
+  if (sum <= 1e-9) return { ...DEFAULT_SERFDOM_SHARES };
+  const scaled: SerfdomShares = {
+    full_serf: roundTo((cleaned.full_serf / sum) * 100, 2),
+    two_thirds_serf: roundTo((cleaned.two_thirds_serf / sum) * 100, 2),
+    one_third_serf: roundTo((cleaned.one_third_serf / sum) * 100, 2),
+    freeholder: roundTo((cleaned.freeholder / sum) * 100, 2),
+  };
+  const scaledSum =
+    scaled.full_serf + scaled.two_thirds_serf + scaled.one_third_serf + scaled.freeholder;
+  const diff = roundTo(100 - scaledSum, 2);
+  if (Math.abs(diff) > 1e-6) {
+    let bestCat: SerfdomCategory = 'full_serf';
+    for (const cat of SERFDOM_CATEGORIES) {
+      if (scaled[cat] > scaled[bestCat]) bestCat = cat;
+    }
+    scaled[bestCat] = roundTo(Math.max(0, scaled[bestCat] + diff), 2);
+  }
+  return scaled;
+}
+
+/**
+ * Converts a SerfdomCounts vector into normalized percentage shares summing to 100
+ * (defaulting to 100% Full Serf when total is 0).
+ */
+export function serfdomSharesFromCounts(
+  counts: Partial<SerfdomCounts> | null | undefined,
+): SerfdomShares {
+  return normalizeSerfdomShares(counts);
+}
+
+function equalSerfdomCounts(a: SerfdomCounts, b: SerfdomCounts): boolean {
+  return (
+    a.full_serf === b.full_serf &&
+    a.two_thirds_serf === b.two_thirds_serf &&
+    a.one_third_serf === b.one_third_serf &&
+    a.freeholder === b.freeholder
+  );
+}
+
+function equalRaceCompositions(
+  a: RaceComposition | null | undefined,
+  b: RaceComposition | null | undefined,
+): boolean {
+  const na = normalizeRaceComposition(a ?? createDefaultRaceComposition());
+  const nb = normalizeRaceComposition(b ?? createDefaultRaceComposition());
+  if (
+    Math.abs(na.humans - nb.humans) > 1e-4 ||
+    Math.abs(na.elves - nb.elves) > 1e-4 ||
+    Math.abs(na.dwarves - nb.dwarves) > 1e-4 ||
+    Math.abs(na.halflings - nb.halflings) > 1e-4
+  ) {
+    return false;
+  }
+  const oa = (na.other ?? []).filter((o) => o.pct > 1e-4).sort((x, y) => x.id.localeCompare(y.id));
+  const ob = (nb.other ?? []).filter((o) => o.pct > 1e-4).sort((x, y) => x.id.localeCompare(y.id));
+  if (oa.length !== ob.length) return false;
+  for (let i = 0; i < oa.length; i++) {
+    if (
+      oa[i].id !== ob[i].id ||
+      oa[i].label !== ob[i].label ||
+      Math.abs(oa[i].pct - ob[i].pct) > 1e-4
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Resizes a RuralDemographicProfile to `nextRuralFamilies` and/or overrides its
- * `churchSharePct`, preserving serfdom ratios, racial mix, and exact integer conservation.
+ * `churchSharePct`, `serfdomShares`, and `raceComposition`, preserving exact integer conservation.
  */
 function transformRuralProfile(params: {
   profile: RuralDemographicProfile;
   nextRuralFamilies: number;
   overrideChurchPct: number | null;
+  overrideSerfdomShares?: SerfdomShares | null;
+  serfdomScope?: DomainBigBrushSerfdomScope;
+  overrideRaceComposition?: RaceComposition | null;
   roundingMode: RoundingMode;
   nextPinned: boolean;
 }): RuralDemographicProfile {
-  const { profile, overrideChurchPct, roundingMode, nextPinned } = params;
+  const {
+    profile,
+    overrideChurchPct,
+    overrideSerfdomShares = null,
+    serfdomScope = 'both',
+    overrideRaceComposition = null,
+    roundingMode,
+    nextPinned,
+  } = params;
   const nextRural = Math.max(0, Math.round(params.nextRuralFamilies));
-  const raceNorm = normalizeRaceComposition(profile.raceComposition);
+  const raceNorm = overrideRaceComposition
+    ? normalizeRaceComposition(overrideRaceComposition)
+    : normalizeRaceComposition(profile.raceComposition);
 
   const pinField = nextPinned ? { pinnedInDomainBrush: true as const } : {};
+
+  const computeSecularSerfdom = (targetSecular: number): SerfdomCounts => {
+    if (overrideSerfdomShares && (serfdomScope === 'both' || serfdomScope === 'secular_only')) {
+      return serfdomCountsFromShares(overrideSerfdomShares, targetSecular);
+    }
+    return scaleSerfdomCountsExact(profile.secularSerfdom, targetSecular);
+  };
+
+  const computeChurchSerfdom = (targetChurch: number): SerfdomCounts => {
+    if (overrideSerfdomShares && (serfdomScope === 'both' || serfdomScope === 'church_only')) {
+      return serfdomCountsFromShares(overrideSerfdomShares, targetChurch);
+    }
+    return scaleSerfdomCountsExact(profile.churchSerfdom, targetChurch);
+  };
 
   if (overrideChurchPct !== null) {
     const pct = roundTo(clamp(overrideChurchPct, 0, 100), 2);
@@ -313,8 +473,8 @@ function transformRuralProfile(params: {
       churchMode: 'percent',
       churchSharePct: pct,
       churchFamilies: nextChurch,
-      secularSerfdom: scaleSerfdomCountsExact(profile.secularSerfdom, nextSecular),
-      churchSerfdom: scaleSerfdomCountsExact(profile.churchSerfdom, nextChurch),
+      secularSerfdom: computeSecularSerfdom(nextSecular),
+      churchSerfdom: computeChurchSerfdom(nextChurch),
       raceComposition: raceNorm,
       ...pinField,
     };
@@ -356,8 +516,8 @@ function transformRuralProfile(params: {
     churchMode: profile.churchMode,
     churchSharePct: nextChurchPct,
     churchFamilies: nextChurch,
-    secularSerfdom: scaleSerfdomCountsExact(profile.secularSerfdom, nextSecular),
-    churchSerfdom: scaleSerfdomCountsExact(profile.churchSerfdom, nextChurch),
+    secularSerfdom: computeSecularSerfdom(nextSecular),
+    churchSerfdom: computeChurchSerfdom(nextChurch),
     raceComposition: raceNorm,
     ...pinField,
   };
@@ -624,6 +784,7 @@ export function distributeUrbanFamiliesByPriority(params: {
     isFreeCity: Boolean(e.settlement.isFreeCity),
     currentUrbanFamilies: e.current,
     plannedUrbanFamilies: e.planned,
+    assignedRaceComposition: null,
     storedPinned: e.storedPinned,
     isPinned: e.isPinned,
     belowMin: e.planned < e.meta.minFamilies,
@@ -642,7 +803,7 @@ export function distributeUrbanFamiliesByPriority(params: {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Full Domain Big-Brush Planner (Rural + Church % + Urban)
+// 2. Full Domain Big-Brush Planner (Rural + Church % + Urban + Serfdom + Races)
 // ---------------------------------------------------------------------------
 
 export function planDomainBigBrush(params: {
@@ -681,6 +842,20 @@ export function planDomainBigBrush(params: {
     slotPinOverrides = {},
     settlementPinOverrides = {},
   } = request;
+
+  const applySerfdom = Boolean(request.applySerfdom);
+  const serfdomScope: DomainBigBrushSerfdomScope = request.serfdomScope ?? 'both';
+  const normalizedTargetSerfdomShares = normalizeSerfdomShares(request.targetSerfdomShares);
+
+  const applyRaceComposition = Boolean(request.applyRaceComposition);
+  const raceScope: DomainBigBrushRaceScope = request.raceScope ?? 'rural_and_urban';
+  const normalizedTargetRace = normalizeRaceComposition(
+    request.targetRaceComposition ?? createDefaultRaceComposition(),
+  );
+  const applyRuralRace =
+    applyRaceComposition && (raceScope === 'rural_and_urban' || raceScope === 'rural_only');
+  const applyUrbanRace =
+    applyRaceComposition && (raceScope === 'rural_and_urban' || raceScope === 'urban_only');
 
   const targetRural = Math.max(
     0,
@@ -1118,13 +1293,51 @@ export function planDomainBigBrush(params: {
     }
   }
 
-  // Finalize planned church & profile metrics for every slot
+  // Warnings when serfdom or rural race targets have no editable territory slots
+  if (applySerfdom) {
+    if (workingSlots.length === 0) {
+      warnings.push(
+        'This domain owns no uncarved territory hexes; assign hexes before setting peasant serfdom mix.',
+      );
+    } else if (workingSlots.every((s) => respectPinned && s.isPinned)) {
+      warnings.push(
+        `All ${workingSlots.length} hex(es) are pinned; unpin hexes or disable "Keep pinned fixed" to update serfdom mix.`,
+      );
+    }
+  }
+  if (applyRuralRace) {
+    if (workingSlots.length === 0 && raceScope === 'rural_only') {
+      warnings.push(
+        'This domain owns no uncarved territory hexes; assign hexes before setting rural racial composition.',
+      );
+    } else if (workingSlots.length > 0 && workingSlots.every((s) => respectPinned && s.isPinned)) {
+      warnings.push(
+        `All ${workingSlots.length} hex(es) are pinned; unpin hexes or disable "Keep pinned fixed" to update rural racial composition.`,
+      );
+    }
+  }
+
+  let currentPooledSerfdom = createZeroSerfdomCounts();
+  let plannedPooledSerfdom = createZeroSerfdomCounts();
+  const currentRaceEntries: Array<{ weight: number; composition: RaceComposition | null | undefined }> = [];
+  const plannedRaceEntries: Array<{ weight: number; composition: RaceComposition | null | undefined }> = [];
+
+  // Finalize planned church, serfdom, race & profile metrics for every slot
   const ruralSlots: PlannedRuralSlot[] = workingSlots.map((slot) => {
+    const isSlotPinnedFixed = respectPinned && slot.isPinned;
     const overridePct = !slot.isChurchFixed ? unpinnedChurchTargetPct : null;
+    const overrideSerfdomShares =
+      applySerfdom && !isSlotPinnedFixed ? normalizedTargetSerfdomShares : null;
+    const overrideRace = applyRuralRace && !isSlotPinnedFixed ? normalizedTargetRace : null;
+
+    const currentSplit = resolveChurchSplit(slot.currentProfile, roundingMode);
     const nextProf = transformRuralProfile({
       profile: slot.currentProfile,
       nextRuralFamilies: slot.plannedRawRural,
       overrideChurchPct: overridePct,
+      overrideSerfdomShares,
+      serfdomScope,
+      overrideRaceComposition: overrideRace,
       roundingMode,
       nextPinned: slot.isPinned,
     });
@@ -1137,14 +1350,44 @@ export function planDomainBigBrush(params: {
           ? roundTo(clamp(nextProf.churchSharePct, 0, 100), 2)
           : 0;
 
+    currentPooledSerfdom = addSerfdomCounts(
+      currentPooledSerfdom,
+      scaleSerfdomCounts(currentSplit.pooledSerfdom, slot.uncarvedFraction),
+    );
+    plannedPooledSerfdom = addSerfdomCounts(
+      plannedPooledSerfdom,
+      scaleSerfdomCounts(nextSplit.pooledSerfdom, slot.uncarvedFraction),
+    );
+    if (slot.currentEffectiveRural > 0) {
+      currentRaceEntries.push({
+        weight: slot.currentEffectiveRural,
+        composition: slot.currentProfile.raceComposition,
+      });
+    }
+    if (slot.plannedEffectiveRural > 0) {
+      plannedRaceEntries.push({
+        weight: slot.plannedEffectiveRural,
+        composition: nextProf.raceComposition,
+      });
+    }
+
     const exceedsCap = slot.plannedEffectiveRural > slot.carryingCapacity + 0.5;
     const churchPctChanged =
       overridePct !== null &&
       (slot.currentProfile.churchMode !== 'percent' ||
         Math.abs(slot.currentProfile.churchSharePct - overridePct) > 1e-4);
+    const serfdomChanged =
+      !equalSerfdomCounts(currentSplit.secularSerfdom, nextSplit.secularSerfdom) ||
+      !equalSerfdomCounts(currentSplit.churchSerfdom, nextSplit.churchSerfdom);
+    const raceChanged = !equalRaceCompositions(
+      slot.currentProfile.raceComposition,
+      nextProf.raceComposition,
+    );
     const changed =
       slot.plannedRawRural !== slot.currentRawRural ||
       churchPctChanged ||
+      serfdomChanged ||
+      raceChanged ||
       slot.isPinned !== slot.storedPinned;
 
     return {
@@ -1167,6 +1410,9 @@ export function planDomainBigBrush(params: {
       currentChurchPct: slot.currentChurchPct,
       plannedChurchPct,
       assignedChurchSharePct: overridePct,
+      assignedSerfdomShares: overrideSerfdomShares,
+      assignedSerfdomScope: serfdomScope,
+      assignedRaceComposition: overrideRace,
       storedPinned: slot.storedPinned,
       isPinned: slot.isPinned,
       isRuralFixed: slot.isRuralFixed,
@@ -1198,7 +1444,7 @@ export function planDomainBigBrush(params: {
     );
   }
 
-  // --- Step C: Direct Settlements & Urban Distribution ---
+  // --- Step C: Direct Settlements, Urban Distribution & Urban Racial Composition ---
   const validDomainIds = new Set(domains.map((d) => d.id));
   const domainSettlements = settlements.filter((s) => {
     const { domainId: ownerId } = getSettlementDirectDomain(
@@ -1210,6 +1456,7 @@ export function planDomainBigBrush(params: {
     );
     return ownerId === domainId;
   });
+  const domainSettlementById = new Map(domainSettlements.map((s) => [s.id, s]));
 
   const urbanResult = distributeUrbanFamiliesByPriority({
     settlements: domainSettlements,
@@ -1221,8 +1468,68 @@ export function planDomainBigBrush(params: {
   });
   warnings.push(...urbanResult.warnings);
 
+  if (applyUrbanRace) {
+    if (domainSettlements.length === 0 && raceScope === 'urban_only') {
+      warnings.push(
+        'This domain has no direct settlements; place or assign a settlement before setting urban racial composition.',
+      );
+    } else if (
+      domainSettlements.length > 0 &&
+      urbanResult.allocations.every((a) => respectPinned && a.isPinned)
+    ) {
+      warnings.push(
+        `All ${domainSettlements.length} settlement(s) are pinned; unpin a settlement or disable "Keep pinned fixed" to update urban racial composition.`,
+      );
+    }
+  }
+
+  const finalSettlementAllocations: PlannedSettlementAllocation[] = urbanResult.allocations.map(
+    (alloc) => {
+      const stl = domainSettlementById.get(alloc.settlementId);
+      const currentStlRace = stl?.raceComposition ?? null;
+      const canEditRace = applyUrbanRace && !(respectPinned && alloc.isPinned);
+      const assignedRace = canEditRace ? normalizedTargetRace : null;
+      const effectivePlannedRace = assignedRace ?? currentStlRace;
+
+      if (alloc.currentUrbanFamilies > 0) {
+        currentRaceEntries.push({
+          weight: alloc.currentUrbanFamilies,
+          composition: currentStlRace,
+        });
+      }
+      if (alloc.plannedUrbanFamilies > 0) {
+        plannedRaceEntries.push({
+          weight: alloc.plannedUrbanFamilies,
+          composition: effectivePlannedRace,
+        });
+      }
+
+      const raceChanged =
+        assignedRace !== null && !equalRaceCompositions(currentStlRace, assignedRace);
+
+      return {
+        ...alloc,
+        assignedRaceComposition: assignedRace,
+        changed: alloc.changed || raceChanged,
+      };
+    },
+  );
+
+  const currentFreedomMorale = computeFreedomMorale(currentPooledSerfdom);
+  const plannedFreedomMorale = computeFreedomMorale(plannedPooledSerfdom);
+  const currentRaceComposition =
+    currentRaceEntries.length > 0
+      ? mergeWeightedRaceCompositions(currentRaceEntries)
+      : createDefaultRaceComposition();
+  const plannedRaceComposition =
+    plannedRaceEntries.length > 0
+      ? mergeWeightedRaceCompositions(plannedRaceEntries)
+      : applyRaceComposition
+        ? normalizedTargetRace
+        : currentRaceComposition;
+
   const changedRuralSlotCount = ruralSlots.filter((s) => s.changed).length;
-  const changedSettlementCount = urbanResult.allocations.filter((s) => s.changed).length;
+  const changedSettlementCount = finalSettlementAllocations.filter((s) => s.changed).length;
 
   return {
     domainId,
@@ -1231,9 +1538,15 @@ export function planDomainBigBrush(params: {
       targetRuralFamilies: targetRural,
       targetChurchPct,
       targetUrbanFamilies: targetUrban,
+      applySerfdom,
+      targetSerfdomShares: normalizedTargetSerfdomShares,
+      serfdomScope,
+      applyRaceComposition,
+      targetRaceComposition: normalizedTargetRace,
+      raceScope,
     },
     ruralSlots,
-    settlements: urbanResult.allocations,
+    settlements: finalSettlementAllocations,
     currentRuralTotal,
     plannedRuralTotal,
     currentChurchFamilies,
@@ -1243,8 +1556,12 @@ export function planDomainBigBrush(params: {
     ruralCarryingCapacityTotal,
     currentUrbanTotal: urbanResult.currentTotal,
     plannedUrbanTotal: urbanResult.plannedTotal,
+    currentFreedomMorale,
+    plannedFreedomMorale,
+    currentRaceComposition,
+    plannedRaceComposition,
     pinnedRuralSlotCount: ruralSlots.filter((s) => s.isPinned).length,
-    pinnedSettlementCount: urbanResult.allocations.filter((s) => s.isPinned).length,
+    pinnedSettlementCount: finalSettlementAllocations.filter((s) => s.isPinned).length,
     changedRuralSlotCount,
     changedSettlementCount,
     hasAnyChanges: changedRuralSlotCount > 0 || changedSettlementCount > 0,
@@ -1422,12 +1739,18 @@ export function applyDomainBigBrush(params: {
       createDefaultHexDemographics(0, { explicitOverride: slot.resolution < 6 });
 
     const overrideChurchPct = slot.assignedChurchSharePct;
+    const overrideSerfdomShares = slot.assignedSerfdomShares;
+    const serfdomScope = slot.assignedSerfdomScope;
+    const overrideRaceComposition = slot.assignedRaceComposition;
 
     if (slot.halfSide === 'whole') {
       const nextWhole = transformRuralProfile({
         profile: baseDemo.whole,
         nextRuralFamilies: slot.plannedRawRural,
         overrideChurchPct,
+        overrideSerfdomShares,
+        serfdomScope,
+        overrideRaceComposition,
         roundingMode,
         nextPinned: slot.isPinned,
       });
@@ -1450,6 +1773,9 @@ export function applyDomainBigBrush(params: {
         profile: existingHalves[slot.halfSide],
         nextRuralFamilies: slot.plannedRawRural,
         overrideChurchPct,
+        overrideSerfdomShares,
+        serfdomScope,
+        overrideRaceComposition,
         roundingMode,
         nextPinned: slot.isPinned,
       });
@@ -1498,7 +1824,6 @@ export function applyDomainBigBrush(params: {
         };
       } else {
         const { axis, side } = freeze.loneForeignHalf;
-        const oppositeSide: HexHalfSide = side === 'negative' ? 'positive' : 'negative';
         const preHalves = splitWholeDemographicsToHalves(preDemo.whole, axis, roundingMode);
         const postSample = sampleInheritedDemographicsForHex(
           { q: freeze.q, r: freeze.r },
@@ -1525,12 +1850,11 @@ export function applyDomainBigBrush(params: {
             explicitOverride: true,
           },
         };
-        void oppositeSide;
       }
     }
   }
 
-  // 3. Apply changed settlement urban allocations & pins
+  // 3. Apply changed settlement urban allocations, racial compositions & pins
   const settlementById = new Map(plan.settlements.map((s) => [s.settlementId, s]));
   const nextSettlements = settlements.map((s) => {
     const planned = settlementById.get(s.id);
@@ -1539,6 +1863,11 @@ export function applyDomainBigBrush(params: {
       ...s,
       urbanFamilies: planned.plannedUrbanFamilies,
     };
+    if (planned.assignedRaceComposition !== null) {
+      next.raceComposition = isDefaultHumanRaceComposition(planned.assignedRaceComposition)
+        ? null
+        : normalizeRaceComposition(planned.assignedRaceComposition);
+    }
     if (planned.isPinned) {
       next.pinnedInDomainBrush = true;
     } else {

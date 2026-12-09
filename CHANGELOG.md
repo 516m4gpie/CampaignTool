@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.4 — 2026-12-09 (Domain Big Brush: Peasant Serfdom Mix & Racial Composition)
+
+- **Domain-Level Serfdom Mix & Racial Composition (`src/simulation/domainBigBrush.ts`, `src/components/DomainBigBrushControls.tsx`, `src/App.tsx`, `src/index.css`):**
+  - Extended `DomainBigBrushRequest`, `planDomainBigBrush`, and `applyDomainBigBrush` with optional **Peasant Serfdom Mix** (`applySerfdom`, 4-category normalized `targetSerfdomShares`, scope `'both' | 'secular_only' | 'church_only'`) and **Racial Composition** (`applyRaceComposition`, `targetRaceComposition`, scope `'rural_and_urban' | 'rural_only' | 'urban_only'`), computing live pooled `currentFreedomMorale` / `plannedFreedomMorale` and weighted `currentRaceComposition` / `plannedRaceComposition` while respecting per-hex/per-half/per-settlement `pinnedInDomainBrush` locks and split-hex/multiscale isolation.
+  - Added **Peasant Serfdom Mix** controls (scope selector, stacked color bar, `100% Full` / `50/50 Full/Free` / `100% 1/3` / `100% Free` presets, and auto-balancing 4-category `%` inputs) and **Racial Composition** controls (scope selector + reused compact `RaceMixEditor`) inside `DomainBigBrushControls.tsx`, plus Campaign Mode chronicle details & toast summary in `App.tsx`.
+  - Resetting settlement racial composition to `100% Humans` cleanly clears `SettlementRecord.raceComposition` to `null` (matching `campaignFile.ts`), while non-human shares automatically flow into the `RULES.md` §3.6 urban racial diversity trade bonus and Fiscal Ledger.
+- **Verification (`tests/domainBigBrush.test.ts` + live browser E2E):** Added 3 deterministic tests covering `both`/`church_only`/`secular_only` serfdom scopes, `rural_and_urban`/`rural_only`/`urban_only` racial scopes, pin locks, and split-hex isolation (`21/21` test files, `165/165` tests passing, clean `tsc --noEmit && vite build`, live browser E2E verified with `0` console/page errors).
+
 ## 0.15.3 — 2026-12-09 (Domain-Level "Big Brush" Population & Church-Share Editing)
 
 - **Pure Domain Big-Brush Planning & Application Engine (`src/simulation/domainBigBrush.ts`, `src/simulation/demographics.ts`, `src/simulation/demographicTypes.ts`, `src/campaign/worldEntities.ts`, `src/persistence/campaignFile.ts`):**

@@ -2515,6 +2515,16 @@ export function App() {
             `Urban ${result.plan.currentUrbanTotal.toLocaleString()} → ${result.plan.plannedUrbanTotal.toLocaleString()} fam`,
           );
         }
+        if (request.applySerfdom) {
+          const prevMod = result.plan.currentFreedomMorale.moraleModifier;
+          const nextMod = result.plan.plannedFreedomMorale.moraleModifier;
+          bits.push(
+            `Serfdom (${request.serfdomScope ?? 'both'}) Freedom ${prevMod === null ? 'N/A' : `+${prevMod}`} → ${nextMod === null ? 'N/A' : `+${nextMod}`}`,
+          );
+        }
+        if (request.applyRaceComposition) {
+          bits.push(`Races (${request.raceScope ?? 'rural_and_urban'})`);
+        }
         if (bits.length === 0) {
           bits.push('Updated big-brush pin locks');
         }
@@ -2537,6 +2547,8 @@ export function App() {
       if (request.applyRural) parts.push(`rural ${request.targetRuralFamilies.toLocaleString()}`);
       if (request.applyChurchPct) parts.push(`church ${request.targetChurchPct}%`);
       if (request.applyUrban) parts.push(`urban ${request.targetUrbanFamilies.toLocaleString()}`);
+      if (request.applySerfdom) parts.push('serfdom');
+      if (request.applyRaceComposition) parts.push('races');
       setStatusToast(
         parts.length > 0
           ? `Applied domain big-brush to ${domName} (${parts.join(', ')}).`

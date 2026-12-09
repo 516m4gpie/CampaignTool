@@ -914,4 +914,300 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     expect(zeroFallback.warnings.length).toBe(1);
     expect(zeroFallback.warnings[0]).toContain('overflow');
   });
+
+  it('applies domain-wide serfdom mix across both, church_only, and secular_only scopes while respecting pins', () => {
+    const dom = sanitizeDomainRecord({ id: 'dom-1', name: 'Free Marches' }, '#5a8f69');
+    const rules = createDefaultDemographicRules();
+    const layers = createEmptyMultiscaleLayers();
+    // Pin hex (0,0) at 1000 full serfs so we verify pins stay locked
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 1000, 0, {
+      pinnedInDomainBrush: true,
+    });
+    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = makeHexWithRural(1, 0, 1000, 20);
+    layers.hexes6mi[hexKey({ q: 2, r: 0 })] = makeHexWithRural(2, 0, 1000, 20);
+
+    const territories = assignTerritoryPieces([], 'dom-1', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 2, r: 0 }, part: { kind: 'full' } },
+    ]);
+
+    // 1. Apply 50/50 Full/Free to BOTH secular & church on unpinned hexes (1,0) & (2,0)
+    const bothRes = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: false,
+        targetRuralFamilies: 3000,
+        ruralMode: 'scale_existing',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        applySerfdom: true,
+        targetSerfdomShares: { full_serf: 50, freeholder: 50 },
+        serfdomScope: 'both',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: [],
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+
+    // Pinned (0,0) remains 1000 full serfs
+    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.secularSerfdom).toEqual({
+      full_serf: 1000,
+      two_thirds_serf: 0,
+      one_third_serf: 0,
+      freeholder: 0,
+    });
+    // Unpinned (1,0) gets 400/400 secular and 100/100 church
+    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.secularSerfdom).toEqual({
+      full_serf: 400,
+      two_thirds_serf: 0,
+      one_third_serf: 0,
+      freeholder: 400,
+    });
+    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.churchSerfdom).toEqual({
+      full_serf: 100,
+      two_thirds_serf: 0,
+      one_third_serf: 0,
+      freeholder: 100,
+    });
+    // Overall pooled: 2000 full + 1000 free = 1/3 exact -> Freedom +1
+    const demoBoth = computeDomainDemographics(
+      [dom],
+      territories,
+      [],
+      bothRes.hexLayers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    ).get('dom-1')!;
+    expect(demoBoth.freedomMorale.moraleModifier).toBe(1);
+    expect(bothRes.plan.plannedFreedomMorale.moraleModifier).toBe(1);
+
+    // 2. Apply church_only = 100% Free -> secular stays 400/400, church becomes 200 free
+    const churchOnlyRes = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: false,
+        targetRuralFamilies: 3000,
+        ruralMode: 'scale_existing',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        applySerfdom: true,
+        targetSerfdomShares: { freeholder: 100 },
+        serfdomScope: 'church_only',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: [],
+      hexLayers: bothRes.hexLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(
+      churchOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.secularSerfdom,
+    ).toEqual({ full_serf: 400, two_thirds_serf: 0, one_third_serf: 0, freeholder: 400 });
+    expect(
+      churchOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.churchSerfdom,
+    ).toEqual({ full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 200 });
+
+    // 3. Apply secular_only = 100% 1/3 Serf -> church stays 200 free, secular becomes 800 one_third_serf
+    const secularOnlyRes = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: false,
+        targetRuralFamilies: 3000,
+        ruralMode: 'scale_existing',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        applySerfdom: true,
+        targetSerfdomShares: { one_third_serf: 100 },
+        serfdomScope: 'secular_only',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: [],
+      hexLayers: churchOnlyRes.hexLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(
+      secularOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.secularSerfdom,
+    ).toEqual({ full_serf: 0, two_thirds_serf: 0, one_third_serf: 800, freeholder: 0 });
+    expect(
+      secularOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.churchSerfdom,
+    ).toEqual({ full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 200 });
+  });
+
+  it('applies domain-wide racial composition across rural_and_urban, rural_only, and urban_only scopes while respecting pins', () => {
+    const dom = sanitizeDomainRecord({ id: 'dom-1', name: 'Border Duchy' }, '#3e78b2');
+    const rules = createDefaultDemographicRules();
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 1000, 0);
+    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = makeHexWithRural(1, 0, 1000, 0, {
+      pinnedInDomainBrush: true,
+    });
+
+    const territories = assignTerritoryPieces([], 'dom-1', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
+    ]);
+
+    const settlements = [
+      makeSettlement('stl-open', 'Crossroads City', 'city', 3000, { q: 0, r: 0 }),
+      makeSettlement('stl-pinned', 'Human Bastion', 'large_town', 800, {
+        q: 1,
+        r: 0,
+        pinnedInDomainBrush: true,
+      }),
+    ];
+
+    // 1. Apply 70% Humans, 20% Dwarves, 10% Elves to rural_and_urban
+    const applied = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: false,
+        targetRuralFamilies: 2000,
+        ruralMode: 'scale_existing',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 3800,
+        urbanMode: 'priority_by_tier',
+        applyRaceComposition: true,
+        targetRaceComposition: { humans: 70, dwarves: 20, elves: 10, halflings: 0 },
+        raceScope: 'rural_and_urban',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements,
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.raceComposition).toEqual({
+      humans: 70,
+      elves: 10,
+      dwarves: 20,
+      halflings: 0,
+    });
+    // Pinned hex (1,0) remains 100% Human
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.raceComposition.humans).toBe(100);
+
+    const byId = new Map(applied.settlements.map((s) => [s.id, s]));
+    expect(byId.get('stl-open')!.raceComposition).toEqual({
+      humans: 70,
+      elves: 10,
+      dwarves: 20,
+      halflings: 0,
+    });
+    // Pinned settlement remains default/unset
+    expect(byId.get('stl-pinned')!.raceComposition).toBeUndefined();
+
+    // 2. Apply urban_only back to 100% Human -> clears settlement.raceComposition to null while keeping rural hex at 70/20/10
+    const urbanReset = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: false,
+        targetRuralFamilies: 2000,
+        ruralMode: 'scale_existing',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 3800,
+        urbanMode: 'priority_by_tier',
+        applyRaceComposition: true,
+        targetRaceComposition: { humans: 100, dwarves: 0, elves: 0, halflings: 0 },
+        raceScope: 'urban_only',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: applied.settlements,
+      hexLayers: applied.hexLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    const byId2 = new Map(urbanReset.settlements.map((s) => [s.id, s]));
+    expect(byId2.get('stl-open')!.raceComposition).toBeNull();
+    expect(urbanReset.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.raceComposition.dwarves).toBe(20);
+  });
+
+  it('isolates split-hex serfdom and racial big-brush edits strictly to the owned half', () => {
+    const domA = sanitizeDomainRecord({ id: 'dom-a', name: 'Elven March' }, '#5ca977');
+    const domB = sanitizeDomainRecord({ id: 'dom-b', name: 'Human Barony' }, '#3e78b2');
+    const rules = createDefaultDemographicRules();
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 200, 0);
+
+    let terr = assignTerritoryPieces([], 'dom-a', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'negative' } },
+    ]);
+    terr = assignTerritoryPieces(terr, 'dom-b', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'positive' } },
+    ]);
+
+    const res = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-a',
+        applyRural: false,
+        targetRuralFamilies: 100,
+        ruralMode: 'scale_existing',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        applySerfdom: true,
+        targetSerfdomShares: { freeholder: 100 },
+        serfdomScope: 'both',
+        applyRaceComposition: true,
+        targetRaceComposition: { humans: 20, elves: 80, dwarves: 0, halflings: 0 },
+        raceScope: 'rural_only',
+        respectPinned: true,
+      },
+      domains: [domA, domB],
+      territories: terr,
+      settlements: [],
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+
+    const demo = computeDomainDemographics(
+      [domA, domB],
+      terr,
+      [],
+      res.hexLayers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    );
+    expect(demo.get('dom-a')!.freedomMorale.moraleModifier).toBe(2);
+    expect(demo.get('dom-a')!.totalRaceComposition.elves).toBeCloseTo(80, 1);
+    expect(demo.get('dom-b')!.freedomMorale.moraleModifier).toBe(0);
+    expect(demo.get('dom-b')!.totalRaceComposition.humans).toBeCloseTo(100, 1);
+  });
 });
