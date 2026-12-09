@@ -31,9 +31,11 @@ import {
 import {
   applyDomainBigBrush,
   applyHexRuralRedistribution,
+  applySettlementUrbanRedistribution,
   distributeUrbanFamiliesByPriority,
   planDomainBigBrush,
   planHexRuralRedistribution,
+  planSettlementUrbanRedistribution,
 } from '../src/simulation/domainBigBrush';
 import { computeDomainEconomies } from '../src/simulation/economy';
 
@@ -1788,5 +1790,113 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     );
     expect(fineDemo.get('dom-a')!.ruralFamilies).toBeCloseTo(1000, 1);
   });
+
+  it('redistributes single-settlement urban edits within a fixed domain urban total while respecting pins and neighbors', () => {
+    const domA = sanitizeDomainRecord({ id: 'dom-a', name: 'Crownland' }, '#3d7ab8');
+    const domB = sanitizeDomainRecord({ id: 'dom-b', name: 'Neighbor' }, '#b85c3d');
+    let territories = assignTerritoryPieces([], 'dom-a', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 2, r: 0 }, part: { kind: 'full' } },
+    ]);
+    territories = assignTerritoryPieces(territories, 'dom-b', [
+      { resolution: 6, coord: { q: 3, r: 0 }, part: { kind: 'full' } },
+    ]);
+
+    const settlements: SettlementRecord[] = [
+      makeSettlement('stl-city', 'Highcity', 'city', 3000, { q: 0, r: 0 }),
+      makeSettlement('stl-town1', 'Westtown', 'small_town', 800, { q: 1, r: 0 }),
+      makeSettlement('stl-town2', 'Easttown', 'small_town', 800, { q: 2, r: 0 }),
+      makeSettlement('stl-foreign', 'Othertown', 'small_town', 500, { q: 3, r: 0 }),
+    ];
+
+    // 1. Reduce Highcity 3,000 -> 2,600 with fixed domain urban total 4,600 (priority_by_tier)
+    //    -> both small towns rise from 800 -> 1,000; foreign settlement untouched; Highcity not forced pinned
+    const res1 = applySettlementUrbanRedistribution({
+      request: {
+        domainId: 'dom-a',
+        settlementId: 'stl-city',
+        targetSettlementUrbanFamilies: 2600,
+        redistributionMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [domA, domB],
+      territories,
+      settlements,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+    });
+    const byId1 = new Map(res1.settlements.map((s) => [s.id, s]));
+    expect(byId1.get('stl-city')!.urbanFamilies).toBe(2600);
+    expect(byId1.get('stl-city')!.pinnedInDomainBrush).toBeFalsy();
+    expect(byId1.get('stl-town1')!.urbanFamilies).toBe(1000);
+    expect(byId1.get('stl-town2')!.urbanFamilies).toBe(1000);
+    expect(byId1.get('stl-foreign')!.urbanFamilies).toBe(500);
+    expect(res1.redistributionPlan.fixedDomainUrbanTotal).toBe(4600);
+    expect(res1.redistributionPlan.plannedDomainUrbanTotal).toBe(4600);
+
+    // 2. Pin Westtown at 1,000 and raise Highcity to 3,200 (scale_existing)
+    //    -> Westtown stays 1,000, Easttown absorbs -600 -> 400, total stays 4,600
+    const withPinned = res1.settlements.map((s) =>
+      s.id === 'stl-town1' ? { ...s, pinnedInDomainBrush: true } : s,
+    );
+    const res2 = applySettlementUrbanRedistribution({
+      request: {
+        domainId: 'dom-a',
+        settlementId: 'stl-city',
+        targetSettlementUrbanFamilies: 3200,
+        redistributionMode: 'scale_existing',
+        respectPinned: true,
+      },
+      domains: [domA, domB],
+      territories,
+      settlements: withPinned,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+    });
+    const byId2 = new Map(res2.settlements.map((s) => [s.id, s]));
+    expect(byId2.get('stl-city')!.urbanFamilies).toBe(3200);
+    expect(byId2.get('stl-town1')!.urbanFamilies).toBe(1000);
+    expect(byId2.get('stl-town2')!.urbanFamilies).toBe(400);
+
+    // 3. Overflow check: requesting 4,000 when Westtown is pinned at 1,000 -> max = 3,600, exceedsFixedTotal = true
+    const overflowPlan = planSettlementUrbanRedistribution({
+      request: {
+        domainId: 'dom-a',
+        settlementId: 'stl-city',
+        targetSettlementUrbanFamilies: 4000,
+        redistributionMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [domA, domB],
+      territories,
+      settlements: withPinned,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+    });
+    expect(overflowPlan.canRedistribute).toBe(true);
+    expect(overflowPlan.maxSettlementUrbanToKeepFixed).toBe(3600);
+    expect(overflowPlan.exceedsFixedTotal).toBe(true);
+    expect(overflowPlan.plannedDomainUrbanTotal).toBe(5000);
+
+    // 4. Single-settlement domain reports canRedistribute = false cleanly
+    const singlePlan = planSettlementUrbanRedistribution({
+      request: {
+        domainId: 'dom-b',
+        settlementId: 'stl-foreign',
+        targetSettlementUrbanFamilies: 700,
+        redistributionMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [domA, domB],
+      territories,
+      settlements,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+    });
+    expect(singlePlan.canRedistribute).toBe(false);
+    expect(singlePlan.reason).toContain('only has one direct settlement');
+  });
 });
+
 

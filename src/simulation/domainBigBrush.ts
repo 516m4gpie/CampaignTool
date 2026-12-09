@@ -151,6 +151,13 @@ export interface DomainBigBrushRequest {
    * stored `SettlementRecord.pinnedInDomainBrush` and persisted on Apply.
    */
   settlementPinOverrides?: Readonly<Record<string, boolean>>;
+  /**
+   * Optional per-settlement direct urban family overrides (settlementId -> desired urban families).
+   * Overridden settlements are held fixed at their specified urban count during distribution so
+   * the remaining domain urban budget redistributes across other editable settlements without
+   * forcibly pinning the overridden settlement.
+   */
+  settlementUrbanOverrides?: Readonly<Record<string, number>>;
 }
 
 export interface PlannedRuralSlot {
@@ -566,6 +573,7 @@ export function distributeUrbanFamiliesByPriority(params: {
   applyUrban: boolean;
   respectPinned: boolean;
   settlementPinOverrides?: Readonly<Record<string, boolean>>;
+  settlementUrbanOverrides?: Readonly<Record<string, number>>;
 }): UrbanDistributionResult {
   const {
     settlements,
@@ -573,6 +581,7 @@ export function distributeUrbanFamiliesByPriority(params: {
     applyUrban,
     respectPinned,
     settlementPinOverrides = {},
+    settlementUrbanOverrides = {},
   } = params;
   const target = Math.max(0, Math.round(Number.isFinite(params.targetUrbanFamilies) ? params.targetUrbanFamilies : 0));
   const warnings: string[] = [];
@@ -615,14 +624,21 @@ export function distributeUrbanFamiliesByPriority(params: {
     const storedPinned = s.pinnedInDomainBrush === true;
     const isPinned =
       s.id in settlementPinOverrides ? Boolean(settlementPinOverrides[s.id]) : storedPinned;
+    const hasUrbanOverride =
+      applyUrban &&
+      Object.prototype.hasOwnProperty.call(settlementUrbanOverrides, s.id) &&
+      Number.isFinite(settlementUrbanOverrides[s.id]);
+    const initialPlanned = hasUrbanOverride
+      ? Math.max(0, Math.round(settlementUrbanOverrides[s.id]))
+      : current;
     return {
       settlement: s,
       meta,
       current,
-      planned: current,
+      planned: initialPlanned,
       storedPinned,
       isPinned,
-      isFixed: !applyUrban || (respectPinned && isPinned),
+      isFixed: !applyUrban || hasUrbanOverride || (respectPinned && isPinned),
     };
   });
 
@@ -631,7 +647,7 @@ export function distributeUrbanFamiliesByPriority(params: {
   if (applyUrban) {
     const fixedEntries = entries.filter((e) => e.isFixed);
     const editable = entries.filter((e) => !e.isFixed);
-    const fixedSum = fixedEntries.reduce((acc, e) => acc + e.current, 0);
+    const fixedSum = fixedEntries.reduce((acc, e) => acc + e.planned, 0);
 
     if (editable.length === 0) {
       if (fixedSum !== target) {
@@ -642,7 +658,7 @@ export function distributeUrbanFamiliesByPriority(params: {
     } else if (fixedSum > target) {
       for (const e of editable) e.planned = 0;
       warnings.push(
-        `Pinned settlements already total ${fixedSum.toLocaleString()} urban fam, exceeding target ${target.toLocaleString()}; unpinned settlements set to 0.`,
+        `Fixed/pinned settlements already total ${fixedSum.toLocaleString()} urban fam, exceeding target ${target.toLocaleString()}; remaining unpinned settlements set to 0.`,
       );
     } else {
       let rem = target - fixedSum;
@@ -853,6 +869,7 @@ export function planDomainBigBrush(params: {
     slotPinOverrides = {},
     slotRuralOverrides = {},
     settlementPinOverrides = {},
+    settlementUrbanOverrides = {},
   } = request;
 
   const applySerfdom = Boolean(request.applySerfdom);
@@ -1721,6 +1738,7 @@ export function planDomainBigBrush(params: {
     applyUrban,
     respectPinned,
     settlementPinOverrides,
+    settlementUrbanOverrides,
   });
   warnings.push(...urbanResult.warnings);
 
@@ -2463,4 +2481,205 @@ export function applyHexRuralRedistribution(params: {
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// 5. Single-Settlement Edit with Fixed Domain Urban Total & Redistribution
+// ---------------------------------------------------------------------------
+
+export interface SettlementUrbanRedistributionRequest {
+  domainId: string;
+  settlementId: string;
+  targetSettlementUrbanFamilies: number;
+  redistributionMode: DomainBigBrushUrbanMode;
+  respectPinned?: boolean;
+}
+
+export interface SettlementUrbanRedistributionPlan {
+  canRedistribute: boolean;
+  reason?: string;
+  settlementId: string;
+  fixedDomainUrbanTotal: number;
+  plannedDomainUrbanTotal: number;
+  currentSettlementUrbanFamilies: number;
+  targetSettlementUrbanFamilies: number;
+  maxSettlementUrbanToKeepFixed: number;
+  exceedsFixedTotal: boolean;
+  otherEditableSettlementCount: number;
+  changedSettlementCount: number;
+  hasAnyChanges: boolean;
+  allocations: PlannedSettlementAllocation[];
+  warnings: string[];
+}
+
+export interface SettlementUrbanRedistributionApplyResult {
+  settlements: SettlementRecord[];
+  redistributionPlan: SettlementUrbanRedistributionPlan;
+}
+
+/**
+ * Computes a live preview for changing a single settlement's urban families while
+ * holding the owning domain's total urban population fixed and redistributing the
+ * delta across the domain's other unpinned direct settlements.
+ */
+export function planSettlementUrbanRedistribution(params: {
+  request: SettlementUrbanRedistributionRequest;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  settlements: readonly SettlementRecord[];
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+}): SettlementUrbanRedistributionPlan {
+  const { request, domains, territories, settlements, baseConfig, calibration } = params;
+
+  const respectPinned = request.respectPinned ?? true;
+  const targetSettlementUrbanFamilies = Math.max(
+    0,
+    Math.round(
+      Number.isFinite(request.targetSettlementUrbanFamilies)
+        ? request.targetSettlementUrbanFamilies
+        : 0,
+    ),
+  );
+
+  const validDomainIds = new Set(domains.map((d) => d.id));
+  const domainSettlements = settlements.filter((s) => {
+    const { domainId: ownerId } = getSettlementDirectDomain(
+      s,
+      territories,
+      validDomainIds,
+      baseConfig,
+      calibration,
+    );
+    return ownerId === request.domainId;
+  });
+
+  const fixedDomainUrbanTotal = domainSettlements.reduce(
+    (acc, s) => acc + (Number.isFinite(s.urbanFamilies) ? Math.max(0, Math.floor(s.urbanFamilies)) : 0),
+    0,
+  );
+  const edited = domainSettlements.find((s) => s.id === request.settlementId);
+  if (!edited) {
+    return {
+      canRedistribute: false,
+      reason: 'This settlement does not belong directly to the selected domain.',
+      settlementId: request.settlementId,
+      fixedDomainUrbanTotal,
+      plannedDomainUrbanTotal: fixedDomainUrbanTotal,
+      currentSettlementUrbanFamilies: 0,
+      targetSettlementUrbanFamilies,
+      maxSettlementUrbanToKeepFixed: 0,
+      exceedsFixedTotal: false,
+      otherEditableSettlementCount: 0,
+      changedSettlementCount: 0,
+      hasAnyChanges: false,
+      allocations: [],
+      warnings: [],
+    };
+  }
+
+  const currentSettlementUrbanFamilies = Number.isFinite(edited.urbanFamilies)
+    ? Math.max(0, Math.floor(edited.urbanFamilies))
+    : 0;
+  const otherSettlements = domainSettlements.filter((s) => s.id !== request.settlementId);
+  const otherEditableSettlementCount = otherSettlements.filter(
+    (s) => !(respectPinned && s.pinnedInDomainBrush === true),
+  ).length;
+  const otherPinnedUrban = otherSettlements
+    .filter((s) => respectPinned && s.pinnedInDomainBrush === true)
+    .reduce(
+      (acc, s) =>
+        acc + (Number.isFinite(s.urbanFamilies) ? Math.max(0, Math.floor(s.urbanFamilies)) : 0),
+      0,
+    );
+  const maxSettlementUrbanToKeepFixed = Math.max(0, fixedDomainUrbanTotal - otherPinnedUrban);
+
+  if (otherEditableSettlementCount === 0) {
+    return {
+      canRedistribute: false,
+      reason:
+        otherSettlements.length === 0
+          ? 'This domain only has one direct settlement; add another settlement to redistribute urban families.'
+          : 'All other settlements in this domain are pinned; unpin another settlement to redistribute.',
+      settlementId: request.settlementId,
+      fixedDomainUrbanTotal,
+      plannedDomainUrbanTotal: fixedDomainUrbanTotal,
+      currentSettlementUrbanFamilies,
+      targetSettlementUrbanFamilies,
+      maxSettlementUrbanToKeepFixed,
+      exceedsFixedTotal: targetSettlementUrbanFamilies > maxSettlementUrbanToKeepFixed,
+      otherEditableSettlementCount: 0,
+      changedSettlementCount: 0,
+      hasAnyChanges: false,
+      allocations: [],
+      warnings: [],
+    };
+  }
+
+  const urbanResult = distributeUrbanFamiliesByPriority({
+    settlements: domainSettlements,
+    targetUrbanFamilies: fixedDomainUrbanTotal,
+    mode: request.redistributionMode,
+    applyUrban: true,
+    respectPinned,
+    settlementUrbanOverrides: { [request.settlementId]: targetSettlementUrbanFamilies },
+  });
+
+  const changedSettlementCount = urbanResult.allocations.filter((a) => a.changed).length;
+
+  return {
+    canRedistribute: true,
+    settlementId: request.settlementId,
+    fixedDomainUrbanTotal,
+    plannedDomainUrbanTotal: urbanResult.plannedTotal,
+    currentSettlementUrbanFamilies,
+    targetSettlementUrbanFamilies,
+    maxSettlementUrbanToKeepFixed,
+    exceedsFixedTotal: targetSettlementUrbanFamilies > maxSettlementUrbanToKeepFixed,
+    otherEditableSettlementCount,
+    changedSettlementCount,
+    hasAnyChanges: changedSettlementCount > 0,
+    allocations: urbanResult.allocations,
+    warnings: urbanResult.warnings,
+  };
+}
+
+/**
+ * Atomically applies a single-settlement urban edit while keeping the owning domain's
+ * urban total fixed and redistributing the remaining urban families across the domain's
+ * other unpinned direct settlements.
+ */
+export function applySettlementUrbanRedistribution(params: {
+  request: SettlementUrbanRedistributionRequest;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  settlements: readonly SettlementRecord[];
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+}): SettlementUrbanRedistributionApplyResult {
+  const { settlements } = params;
+  const redistributionPlan = planSettlementUrbanRedistribution(params);
+  if (!redistributionPlan.canRedistribute || !redistributionPlan.hasAnyChanges) {
+    return {
+      settlements: settlements.slice(),
+      redistributionPlan,
+    };
+  }
+
+  const allocById = new Map(redistributionPlan.allocations.map((a) => [a.settlementId, a]));
+  const nextSettlements = settlements.map((s) => {
+    const alloc = allocById.get(s.id);
+    if (!alloc || !alloc.changed) return s;
+    return {
+      ...s,
+      urbanFamilies: alloc.plannedUrbanFamilies,
+    };
+  });
+
+  return {
+    settlements: nextSettlements,
+    redistributionPlan,
+  };
+}
+
+
 

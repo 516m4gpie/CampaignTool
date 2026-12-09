@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.7 — 2026-12-09 (Fixed Domain Urban Total Redistribution)
+
+- **Settlement Urban Redistribution Engine (`src/simulation/domainBigBrush.ts`):**
+  - Added optional `settlementUrbanOverrides` to `DomainBigBrushRequest` and `distributeUrbanFamiliesByPriority`, plus fast O(settlements) `planSettlementUrbanRedistribution` and `applySettlementUrbanRedistribution` helpers to hold a domain's total urban families fixed while redistributing deltas across other unpinned direct settlements (`Priority by tier size` or `Scale other settlements`).
+- **UI & Undo/Chronicle Integration (`src/components/DomainBigBrushControls.tsx`, `src/components/WorldEntitiesSection.tsx`, `src/components/HexInspectorPanel.tsx`, `src/components/SettlementsPanel.tsx`, `src/App.tsx`):**
+  - Added **Fix current total (N fam) & redistribute across settlements** (`#big-brush-lock-urban-total`) inside `DomainBigBrushControls` Urban Families.
+  - Added optional **Fix `<Domain>` urban total & redistribute delta to other settlements** (`SettlementFixedDomainUrbanRedistributionBox`) inside `SettlementEditorCard` (available in both Hex Inspector and the Settlements drawer), with live preview, max-without-raising-total guard + 1-click clamp, and atomic 1-step Undo/Redo + Campaign Mode chronicle logging via `handleRedistributeSettlementUrbanWithinDomain`.
+- **Verification (`tests/domainBigBrush.test.ts` + live browser E2E):** Added unit tests covering `priority_by_tier`, `scale_existing`, pinned settlements, overflow max detection, single-settlement guard, and neighbor isolation (`22/22` test files, `179/179` tests passing, clean `tsc --noEmit && vite build`, live browser E2E verified with `0` console/page errors).
+
 ## 0.15.6 — 2026-12-09 (Domain Big Brush: Multiscale Hex-Override Sync, Uniform Mode & Fixed-Domain-Total Redistribution)
 
 - **Multiscale Hex-Override Sync in Domain Big Brush (`src/simulation/domainBigBrush.ts`, `src/components/DomainBigBrushControls.tsx`):**

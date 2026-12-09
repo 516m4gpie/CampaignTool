@@ -90,6 +90,7 @@ export function DomainBigBrushControls({
   const [targetChurchPct, setTargetChurchPct] = useState<number>(roundedCurrentChurchPct);
 
   const [applyUrban, setApplyUrban] = useState(false);
+  const [lockUrbanTotal, setLockUrbanTotal] = useState(false);
   const [targetUrban, setTargetUrban] = useState<number>(roundedCurrentUrban);
   const [urbanMode, setUrbanMode] = useState<DomainBigBrushUrbanMode>('priority_by_tier');
 
@@ -117,8 +118,8 @@ export function DomainBigBrushControls({
   }, [applyChurchPct, roundedCurrentChurchPct]);
 
   useEffect(() => {
-    if (!applyUrban) setTargetUrban(roundedCurrentUrban);
-  }, [applyUrban, roundedCurrentUrban]);
+    if (!applyUrban || lockUrbanTotal) setTargetUrban(roundedCurrentUrban);
+  }, [applyUrban, lockUrbanTotal, roundedCurrentUrban]);
 
   useEffect(() => {
     if (!applySerfdom) setTargetSerfdomShares(liveSerfdomShares);
@@ -255,6 +256,7 @@ export function DomainBigBrushControls({
     setApplyChurchPct(false);
     setTargetChurchPct(roundedCurrentChurchPct);
     setApplyUrban(false);
+    setLockUrbanTotal(false);
     setTargetUrban(roundedCurrentUrban);
     setUrbanMode('priority_by_tier');
     setApplySerfdom(false);
@@ -274,6 +276,7 @@ export function DomainBigBrushControls({
     setLockRuralTotal(false);
     setApplyChurchPct(false);
     setApplyUrban(false);
+    setLockUrbanTotal(false);
     setApplySerfdom(false);
     setApplyRaceComposition(false);
     setSlotPinOverrides({});
@@ -306,6 +309,7 @@ export function DomainBigBrushControls({
     lockRuralTotal ||
     applyChurchPct ||
     applyUrban ||
+    lockUrbanTotal ||
     applySerfdom ||
     applyRaceComposition ||
     Object.keys(slotPinOverrides).length > 0 ||
@@ -476,7 +480,11 @@ export function DomainBigBrushControls({
             type="checkbox"
             checked={applyUrban}
             disabled={!hasSettlements}
-            onChange={(e) => setApplyUrban(e.target.checked)}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setApplyUrban(checked);
+              if (!checked) setLockUrbanTotal(false);
+            }}
           />
           <span>
             <strong>Urban Families</strong>
@@ -487,44 +495,72 @@ export function DomainBigBrushControls({
         </label>
 
         {hasSettlements ? (
-          <div className="grid-two-col">
-            <div className="field-stack">
-              <label className="field-label" htmlFor="big-brush-urban-input">
-                Target urban fam
-              </label>
-              <input
-                id="big-brush-urban-input"
-                type="number"
-                min={0}
-                step={50}
-                className="num-input"
-                value={targetUrban}
-                onChange={(e) => {
-                  const parsed = Number.parseInt(e.target.value, 10);
-                  setTargetUrban(Number.isFinite(parsed) ? Math.max(0, parsed) : 0);
-                  setApplyUrban(true);
-                }}
-              />
+          <>
+            <div className="grid-two-col">
+              <div className="field-stack">
+                <label className="field-label" htmlFor="big-brush-urban-input">
+                  {lockUrbanTotal ? 'Fixed urban fam' : 'Target urban fam'}
+                </label>
+                <input
+                  id="big-brush-urban-input"
+                  type="number"
+                  min={0}
+                  step={50}
+                  className="num-input"
+                  disabled={lockUrbanTotal}
+                  value={lockUrbanTotal ? roundedCurrentUrban : targetUrban}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    setTargetUrban(Number.isFinite(parsed) ? Math.max(0, parsed) : 0);
+                    setApplyUrban(true);
+                  }}
+                />
+              </div>
+
+              <div className="field-stack">
+                <label className="field-label" htmlFor="big-brush-urban-mode">
+                  Distribution
+                </label>
+                <select
+                  id="big-brush-urban-mode"
+                  className="select-input"
+                  value={urbanMode}
+                  onChange={(e) => {
+                    setUrbanMode(e.target.value as DomainBigBrushUrbanMode);
+                    setApplyUrban(true);
+                  }}
+                >
+                  <option value="priority_by_tier">Priority by tier size</option>
+                  <option value="scale_existing">Scale existing</option>
+                </select>
+              </div>
             </div>
 
-            <div className="field-stack">
-              <label className="field-label" htmlFor="big-brush-urban-mode">
-                Distribution
+            {plan.settlements.length >= 2 && (
+              <label className="checkbox-row" style={{ marginTop: 4 }}>
+                <input
+                  id="big-brush-lock-urban-total"
+                  type="checkbox"
+                  checked={lockUrbanTotal}
+                  onChange={(e) => {
+                    const locked = e.target.checked;
+                    setLockUrbanTotal(locked);
+                    if (locked) {
+                      setTargetUrban(roundedCurrentUrban);
+                      setApplyUrban(true);
+                      if (urbanMode === 'scale_existing') {
+                        setUrbanMode('priority_by_tier');
+                      }
+                    }
+                  }}
+                />
+                <span>
+                  Fix current total ({roundedCurrentUrban.toLocaleString()} fam) &amp; redistribute
+                  across settlements
+                </span>
               </label>
-              <select
-                id="big-brush-urban-mode"
-                className="select-input"
-                value={urbanMode}
-                onChange={(e) => {
-                  setUrbanMode(e.target.value as DomainBigBrushUrbanMode);
-                  setApplyUrban(true);
-                }}
-              >
-                <option value="priority_by_tier">Priority by tier size</option>
-                <option value="scale_existing">Scale existing</option>
-              </select>
-            </div>
-          </div>
+            )}
+          </>
         ) : (
           <p className="field-hint">
             Place or assign at least one settlement in this domain to distribute urban families by

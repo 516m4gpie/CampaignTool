@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   FEATURE_CATEGORY_BY_ID,
   FEATURE_CATEGORY_CATALOG,
@@ -40,6 +40,11 @@ import {
   isDefaultHumanRaceComposition,
   type DemographicRulesConfig,
 } from '../simulation/demographicTypes';
+import {
+  planSettlementUrbanRedistribution,
+  type DomainBigBrushUrbanMode,
+  type SettlementUrbanRedistributionRequest,
+} from '../simulation/domainBigBrush';
 import { getSettlementFiscalRatesForDomain } from '../simulation/economy';
 import { RaceMixEditor } from './DemographicControls';
 import {
@@ -201,14 +206,218 @@ function SettlementCustomizeSection({
 // Single Settlement Editor Card
 // ---------------------------------------------------------------------------
 
+interface SettlementFixedDomainUrbanRedistributionBoxProps {
+  domain: DomainRecord;
+  settlement: SettlementRecord;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  allSettlements: readonly SettlementRecord[];
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  onApply: (request: SettlementUrbanRedistributionRequest) => void;
+}
+
+function SettlementFixedDomainUrbanRedistributionBox({
+  domain,
+  settlement,
+  domains,
+  territories,
+  allSettlements,
+  baseConfig,
+  calibration,
+  onApply,
+}: SettlementFixedDomainUrbanRedistributionBoxProps) {
+  const [enabled, setEnabled] = useState(false);
+  const [targetUrban, setTargetUrban] = useState<number>(settlement.urbanFamilies);
+  const [mode, setMode] = useState<DomainBigBrushUrbanMode>('priority_by_tier');
+  const [respectPinned, setRespectPinned] = useState(true);
+
+  useEffect(() => {
+    setTargetUrban(settlement.urbanFamilies);
+  }, [settlement.urbanFamilies]);
+
+  const request: SettlementUrbanRedistributionRequest = useMemo(
+    () => ({
+      domainId: domain.id,
+      settlementId: settlement.id,
+      targetSettlementUrbanFamilies: targetUrban,
+      redistributionMode: mode,
+      respectPinned,
+    }),
+    [domain.id, settlement.id, targetUrban, mode, respectPinned],
+  );
+
+  const plan = useMemo(() => {
+    if (!enabled) return null;
+    return planSettlementUrbanRedistribution({
+      request,
+      domains,
+      territories,
+      settlements: allSettlements,
+      baseConfig,
+      calibration,
+    });
+  }, [enabled, request, domains, territories, allSettlements, baseConfig, calibration]);
+
+  return (
+    <div id={`stl-fixed-domain-urban-box-${settlement.id}`} className="half-hex-inspector-box">
+      <label className="checkbox-row" htmlFor={`stl-fix-domain-urban-toggle-${settlement.id}`}>
+        <input
+          id={`stl-fix-domain-urban-toggle-${settlement.id}`}
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => {
+            const next = e.target.checked;
+            setEnabled(next);
+            if (next) setTargetUrban(settlement.urbanFamilies);
+          }}
+        />
+        <span>
+          Fix <strong>{domain.name}</strong> urban total &amp; redistribute delta to other
+          settlements
+        </span>
+      </label>
+
+      {enabled && plan && (
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {!plan.canRedistribute ? (
+            <p className="field-hint">{plan.reason}</p>
+          ) : (
+            <>
+              <div className="grid-two-col">
+                <div className="field-stack">
+                  <label
+                    className="field-label"
+                    htmlFor={`stl-redistribute-target-${settlement.id}`}
+                  >
+                    New fam for {settlement.name}
+                  </label>
+                  <input
+                    id={`stl-redistribute-target-${settlement.id}`}
+                    type="number"
+                    min={0}
+                    step={25}
+                    className="num-input"
+                    value={targetUrban}
+                    onChange={(e) => {
+                      const parsed = Number.parseInt(e.target.value, 10);
+                      setTargetUrban(Number.isFinite(parsed) ? Math.max(0, parsed) : 0);
+                    }}
+                  />
+                </div>
+
+                <div className="field-stack">
+                  <label
+                    className="field-label"
+                    htmlFor={`stl-redistribute-mode-${settlement.id}`}
+                  >
+                    Other settlements
+                  </label>
+                  <select
+                    id={`stl-redistribute-mode-${settlement.id}`}
+                    className="select-input"
+                    value={mode}
+                    onChange={(e) => setMode(e.target.value as DomainBigBrushUrbanMode)}
+                  >
+                    <option value="priority_by_tier">Priority by tier size</option>
+                    <option value="scale_existing">Scale other settlements</option>
+                  </select>
+                </div>
+              </div>
+
+              <label
+                className="checkbox-row"
+                htmlFor={`stl-redistribute-respect-pinned-${settlement.id}`}
+              >
+                <input
+                  id={`stl-redistribute-respect-pinned-${settlement.id}`}
+                  type="checkbox"
+                  checked={respectPinned}
+                  onChange={(e) => setRespectPinned(e.target.checked)}
+                />
+                <span>Keep other pinned settlements fixed</span>
+              </label>
+
+              <div id={`stl-redistribute-preview-${settlement.id}`} className="revenue-summary-box">
+                <div className="revenue-summary-row">
+                  <span>This settlement</span>
+                  <strong className="mono-value">
+                    {plan.currentSettlementUrbanFamilies.toLocaleString()} &rarr;{' '}
+                    {plan.targetSettlementUrbanFamilies.toLocaleString()} fam
+                  </strong>
+                </div>
+                <div className="revenue-summary-row">
+                  <span>{domain.name} urban total</span>
+                  <strong className="mono-value">
+                    {plan.fixedDomainUrbanTotal.toLocaleString()} &rarr;{' '}
+                    {plan.plannedDomainUrbanTotal.toLocaleString()} fam
+                  </strong>
+                </div>
+                <div className="revenue-formula">
+                  Redistributes across {plan.otherEditableSettlementCount} other editable
+                  settlement{plan.otherEditableSettlementCount === 1 ? '' : 's'}. Max without
+                  raising domain total: {plan.maxSettlementUrbanToKeepFixed.toLocaleString()} fam.
+                </div>
+              </div>
+
+              {plan.exceedsFixedTotal && (
+                <div className="demo-warning-box" role="alert">
+                  <div>
+                    &#9888; {targetUrban.toLocaleString()} fam exceeds available{' '}
+                    {plan.maxSettlementUrbanToKeepFixed.toLocaleString()} fam from other unpinned
+                    settlements.
+                  </div>
+                  <button
+                    id={`stl-redistribute-clamp-btn-${settlement.id}`}
+                    type="button"
+                    className="btn btn-xxs"
+                    style={{ marginTop: 4 }}
+                    onClick={() => setTargetUrban(plan.maxSettlementUrbanToKeepFixed)}
+                  >
+                    Set to max ({plan.maxSettlementUrbanToKeepFixed.toLocaleString()} fam)
+                  </button>
+                </div>
+              )}
+
+              {plan.warnings.length > 0 && !plan.exceedsFixedTotal && (
+                <div className="demo-warning-box" role="alert">
+                  {plan.warnings.slice(0, 3).map((w, idx) => (
+                    <div key={idx}>&#9888; {w}</div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                id={`stl-redistribute-apply-btn-${settlement.id}`}
+                type="button"
+                className="btn btn-primary btn-xs"
+                disabled={!plan.hasAnyChanges}
+                onClick={() => onApply(request)}
+              >
+                Apply &amp; Redistribute ({plan.changedSettlementCount} settlement
+                {plan.changedSettlementCount === 1 ? '' : 's'})
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export interface SettlementCardProps {
   settlement: SettlementRecord;
   isHighlighted: boolean;
   domains?: readonly DomainRecord[];
+  domainTerritories?: readonly DomainTerritoryPiece[];
+  allSettlements?: readonly SettlementRecord[];
+  hexGridConfig?: HexGridConfig;
+  calibration?: ScaleCalibration;
   owningDomain?: DomainRecord | null;
   derivedDomainName?: string | null;
   demographicRules?: DemographicRulesConfig;
   onUpdate: (id: string, patch: Partial<SettlementRecord>) => void;
+  onRedistributeUrbanWithinDomain?: (request: SettlementUrbanRedistributionRequest) => void;
   onDelete: (id: string) => void;
   onFocus: (settlement: SettlementRecord) => void;
 }
@@ -217,10 +426,15 @@ export function SettlementEditorCard({
   settlement,
   isHighlighted,
   domains = [],
+  domainTerritories,
+  allSettlements,
+  hexGridConfig,
+  calibration,
   owningDomain = null,
   derivedDomainName = null,
   demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
   onUpdate,
+  onRedistributeUrbanWithinDomain,
   onDelete,
   onFocus,
 }: SettlementCardProps) {
@@ -402,6 +616,25 @@ export function SettlementEditorCard({
           }
         />
       </label>
+
+      {effectiveOwningDomain &&
+        domainTerritories &&
+        allSettlements &&
+        hexGridConfig &&
+        calibration &&
+        onRedistributeUrbanWithinDomain && (
+          <SettlementFixedDomainUrbanRedistributionBox
+            key={`${effectiveOwningDomain.id}:${settlement.id}`}
+            domain={effectiveOwningDomain}
+            settlement={settlement}
+            domains={domains}
+            territories={domainTerritories}
+            allSettlements={allSettlements}
+            baseConfig={hexGridConfig}
+            calibration={calibration}
+            onApply={onRedistributeUrbanWithinDomain}
+          />
+        )}
 
       <div className="field-block">
         <label htmlFor={`stl-shval-${settlement.id}`}>
@@ -870,6 +1103,7 @@ export interface HexSettlementsAndFeaturesSectionProps {
   coord: AxialCoord;
   activeResolution?: HexResolutionMiles;
   hexLayers?: MultiscaleHexLayers;
+  allSettlements?: readonly SettlementRecord[];
   allFeatures?: readonly GeoFeatureRecord[];
   hexSettlements: readonly SettlementRecord[];
   hexFeatures: readonly GeoFeatureRecord[];
@@ -885,6 +1119,9 @@ export interface HexSettlementsAndFeaturesSectionProps {
   onToggleSettlementPresence: (coord: AxialCoord, present: boolean) => void;
   onAddSettlementOnHex: (coord: AxialCoord) => void;
   onUpdateSettlement: (id: string, patch: Partial<SettlementRecord>) => void;
+  onRedistributeSettlementUrbanWithinDomain?: (
+    request: SettlementUrbanRedistributionRequest,
+  ) => void;
   onDeleteSettlement: (id: string) => void;
   onAddFeatureOnHex: (
     coord: AxialCoord,
@@ -903,6 +1140,7 @@ export function HexSettlementsAndFeaturesSection({
   coord,
   activeResolution = 6,
   hexLayers,
+  allSettlements,
   allFeatures,
   hexSettlements,
   hexFeatures,
@@ -918,6 +1156,7 @@ export function HexSettlementsAndFeaturesSection({
   onToggleSettlementPresence,
   onAddSettlementOnHex,
   onUpdateSettlement,
+  onRedistributeSettlementUrbanWithinDomain,
   onDeleteSettlement,
   onAddFeatureOnHex,
   onAddGeneratedFeatures,
@@ -993,10 +1232,15 @@ export function HexSettlementsAndFeaturesSection({
                   selectedEntity?.kind === 'settlement' && selectedEntity.id === stl.id
                 }
                 domains={domains}
+                domainTerritories={domainTerritories}
+                allSettlements={allSettlements}
+                hexGridConfig={hexGridConfig}
+                calibration={calibration}
                 demographicRules={demographicRules}
                 owningDomain={resolveSettlementDomain?.(stl) ?? null}
                 derivedDomainName={resolveSettlementDomainName?.(stl) ?? null}
                 onUpdate={onUpdateSettlement}
+                onRedistributeUrbanWithinDomain={onRedistributeSettlementUrbanWithinDomain}
                 onDelete={onDeleteSettlement}
                 onFocus={(s) => onFocusEntity({ kind: 'settlement', id: s.id })}
               />

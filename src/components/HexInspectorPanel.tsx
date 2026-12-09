@@ -98,6 +98,9 @@ interface HexInspectorPanelProps {
   onRedistributeHexRuralWithinDomain?: (
     request: import('../simulation/domainBigBrush').HexRuralRedistributionRequest,
   ) => void;
+  onRedistributeSettlementUrbanWithinDomain?: (
+    request: import('../simulation/domainBigBrush').SettlementUrbanRedistributionRequest,
+  ) => void;
   onChangeDemographicRules: (next: DemographicRulesConfig) => void;
   onChangeMiningRules?: (next: MiningRulesConfig) => void;
   onAssignDomainTargets: (
@@ -185,6 +188,7 @@ export function HexInspectorPanel({
   canRedo,
   onUpdateSelectedHexes,
   onRedistributeHexRuralWithinDomain,
+  onRedistributeSettlementUrbanWithinDomain,
   onChangeDemographicRules,
   onChangeMiningRules,
   onAssignDomainTargets,
@@ -1114,6 +1118,7 @@ export function HexInspectorPanel({
                 coord={singleView.coord}
                 activeResolution={activeResolution}
                 hexLayers={hexLayers}
+                allSettlements={settlements}
                 allFeatures={features}
                 hexSettlements={singleHexSettlements}
                 hexFeatures={singleHexFeatures}
@@ -1145,6 +1150,9 @@ export function HexInspectorPanel({
                 onToggleSettlementPresence={onToggleSettlementPresence}
                 onAddSettlementOnHex={onAddSettlementOnHex}
                 onUpdateSettlement={onUpdateSettlement}
+                onRedistributeSettlementUrbanWithinDomain={
+                  onRedistributeSettlementUrbanWithinDomain
+                }
                 onDeleteSettlement={onDeleteSettlement}
                 onAddFeatureOnHex={onAddFeatureOnHex}
                 onAddGeneratedFeatures={onAddGeneratedFeatures}

@@ -44,6 +44,9 @@ interface SettlementsPanelProps {
   interactionMode: MapInteractionMode;
   isRecognizingSettlements: boolean;
   onUpdateSettlement: (id: string, patch: Partial<SettlementRecord>) => void;
+  onRedistributeSettlementUrbanWithinDomain?: (
+    request: import('../simulation/domainBigBrush').SettlementUrbanRedistributionRequest,
+  ) => void;
   onDeleteSettlement: (id: string) => void;
   onToggleShowSettlements: (show: boolean) => void;
   onRecognizeSettlements: () => void;
@@ -75,6 +78,7 @@ export function SettlementsPanel({
   interactionMode,
   isRecognizingSettlements,
   onUpdateSettlement,
+  onRedistributeSettlementUrbanWithinDomain,
   onDeleteSettlement,
   onToggleShowSettlements,
   onRecognizeSettlements,
@@ -579,10 +583,17 @@ export function SettlementsPanel({
                           settlement={s}
                           isHighlighted={isSelected}
                           domains={domains}
+                          domainTerritories={territories}
+                          allSettlements={settlements}
+                          hexGridConfig={hexGridConfig}
+                          calibration={calibration}
                           owningDomain={item.owningDomain}
                           derivedDomainName={item.derivedDomainName}
                           demographicRules={demographicRules}
                           onUpdate={onUpdateSettlement}
+                          onRedistributeUrbanWithinDomain={
+                            onRedistributeSettlementUrbanWithinDomain
+                          }
                           onDelete={onDeleteSettlement}
                           onFocus={(stl) => onFocusEntity({ kind: 'settlement', id: stl.id })}
                         />

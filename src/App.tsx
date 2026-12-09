@@ -152,8 +152,10 @@ import {
 import {
   applyDomainBigBrush,
   applyHexRuralRedistribution,
+  applySettlementUrbanRedistribution,
   type DomainBigBrushRequest,
   type HexRuralRedistributionRequest,
+  type SettlementUrbanRedistributionRequest,
 } from './simulation/domainBigBrush';
 import {
   computeDomainEconomies,
@@ -2562,7 +2564,9 @@ export function App() {
         }
         if (request.applyUrban) {
           bits.push(
-            `Urban ${result.plan.currentUrbanTotal.toLocaleString()} → ${result.plan.plannedUrbanTotal.toLocaleString()} fam`,
+            result.plan.currentUrbanTotal === result.plan.plannedUrbanTotal
+              ? `Redistributed ${result.plan.plannedUrbanTotal.toLocaleString()} urban fam (${request.urbanMode})`
+              : `Urban ${result.plan.currentUrbanTotal.toLocaleString()} → ${result.plan.plannedUrbanTotal.toLocaleString()} fam`,
           );
         }
         if (request.applySerfdom) {
@@ -2653,6 +2657,50 @@ export function App() {
 
       setStatusToast(
         `Set hex (${request.coord.q},${request.coord.r}) to ${Math.max(0, Math.round(request.targetHexRuralFamilies)).toLocaleString()} fam and redistributed remaining ${domName} rural families.`,
+      );
+    },
+    [hexGridConfig, calibration, withCampaignAutoEvent],
+  );
+
+  const handleRedistributeSettlementUrbanWithinDomain = useCallback(
+    (request: SettlementUrbanRedistributionRequest) => {
+      const domName =
+        worldPresentRef.current.domains.find((d) => d.id === request.domainId)?.name ??
+        request.domainId;
+      const stlName =
+        worldPresentRef.current.settlements.find((s) => s.id === request.settlementId)?.name ??
+        'Settlement';
+
+      setWorldHistory((prev) => {
+        const domain = prev.present.domains.find((d) => d.id === request.domainId);
+        if (!domain) return prev;
+        const result = applySettlementUrbanRedistribution({
+          request,
+          domains: prev.present.domains,
+          territories: prev.present.domainTerritories,
+          settlements: prev.present.settlements,
+          baseConfig: hexGridConfig,
+          calibration,
+        });
+        if (!result.redistributionPlan.canRedistribute || !result.redistributionPlan.hasAnyChanges) {
+          return prev;
+        }
+        const rp = result.redistributionPlan;
+        return pushHistoryState(prev, {
+          ...prev.present,
+          settlements: result.settlements,
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'demographics',
+            title: `Redistributed urban families in ${domain.name}`,
+            details: `${stlName} ${rp.currentSettlementUrbanFamilies.toLocaleString()} → ${rp.targetSettlementUrbanFamilies.toLocaleString()} fam · Domain urban ${rp.fixedDomainUrbanTotal.toLocaleString()} → ${rp.plannedDomainUrbanTotal.toLocaleString()} fam (${request.redistributionMode})`,
+            domainId: domain.id,
+            coalesceKey: `urban-redistribute:${domain.id}:${request.settlementId}`,
+          }),
+        });
+      });
+
+      setStatusToast(
+        `Set ${stlName} to ${Math.max(0, Math.round(request.targetSettlementUrbanFamilies)).toLocaleString()} urban fam and redistributed remaining ${domName} urban families.`,
       );
     },
     [hexGridConfig, calibration, withCampaignAutoEvent],
@@ -4006,6 +4054,7 @@ export function App() {
             interactionMode={interactionMode}
             isRecognizingSettlements={isRecognizingSettlements}
             onUpdateSettlement={handleUpdateSettlement}
+            onRedistributeSettlementUrbanWithinDomain={handleRedistributeSettlementUrbanWithinDomain}
             onDeleteSettlement={handleDeleteSettlement}
             onToggleShowSettlements={setShowSettlements}
             onRecognizeSettlements={() => void handleRecognizeSettlements()}
@@ -4202,6 +4251,7 @@ export function App() {
             canRedo={worldHistory.future.length > 0}
             onUpdateSelectedHexes={handleUpdateSelectedHexes}
             onRedistributeHexRuralWithinDomain={handleRedistributeHexRuralWithinDomain}
+            onRedistributeSettlementUrbanWithinDomain={handleRedistributeSettlementUrbanWithinDomain}
             onChangeDemographicRules={handleChangeDemographicRules}
             onChangeMiningRules={handleChangeMiningRules}
             onAssignDomainTargets={handleAssignDomainTargets}
