@@ -30,9 +30,12 @@ import {
 } from '../src/simulation/demographics';
 import {
   applyDomainBigBrush,
+  applyHexRuralRedistribution,
   distributeUrbanFamiliesByPriority,
   planDomainBigBrush,
+  planHexRuralRedistribution,
 } from '../src/simulation/domainBigBrush';
+import { computeDomainEconomies } from '../src/simulation/economy';
 
 function makeSettlement(
   id: string,
@@ -75,7 +78,7 @@ function makeHexWithRural(
   r: number,
   ruralFamilies: number,
   churchSharePct = 0,
-  options?: { pinnedInDomainBrush?: boolean },
+  options?: { pinnedInDomainBrush?: boolean; terrain?: HexRecord['terrain'] },
 ): HexRecord {
   const base = createDefaultHexRecord({ q, r });
   const churchFamilies = Math.round((ruralFamilies * churchSharePct) / 100);
@@ -83,7 +86,7 @@ function makeHexWithRural(
   return {
     ...base,
     civilized: true,
-    terrain: 'farmland',
+    terrain: options?.terrain ?? 'farmland',
     demographics: {
       whole: {
         ruralFamilies,
@@ -1210,4 +1213,580 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     expect(demo.get('dom-b')!.freedomMorale.moraleModifier).toBe(0);
     expect(demo.get('dom-b')!.totalRaceComposition.humans).toBeCloseTo(100, 1);
   });
+
+  it('recomputes domain demographics, economy, and big-brush current totals immediately after hex and settlement edits', () => {
+    const dom = sanitizeDomainRecord({ id: 'dom-1', name: 'Valemarch' }, '#3d7ab8');
+    const rules = createDefaultDemographicRules();
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 0, 0, { terrain: 'plains' });
+    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = makeHexWithRural(1, 0, 0, 0, { terrain: 'plains' });
+
+    const territories = assignTerritoryPieces([], 'dom-1', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
+    ]);
+    const settlements: SettlementRecord[] = [
+      makeSettlement('stl-c', 'Valecity', 'city', 0, { q: 0, r: 0 }),
+      makeSettlement('stl-v', 'Oakhurst', 'village', 0, { q: 1, r: 0 }),
+    ];
+
+    // Apply Big Brush: 2,000 rural (25% church) + 3,100 urban (3,000 city + 100 village)
+    const brushed = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: true,
+        targetRuralFamilies: 2000,
+        ruralMode: 'carrying_capacity',
+        applyChurchPct: true,
+        targetChurchPct: 25,
+        applyUrban: true,
+        targetUrbanFamilies: 3100,
+        urbanMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements,
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+
+    const econBefore = computeDomainEconomies({
+      domains: [dom],
+      territories,
+      settlements: brushed.settlements,
+      features: [],
+      hexLayers: brushed.hexLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    }).get('dom-1')!;
+
+    // Now manually edit Hex (0,0) from 1,000 -> 1,400 rural and Valecity -> 3,200 urban
+    const villageFamAfterBrush = brushed.settlements.find((s) => s.id === 'stl-v')!.urbanFamilies;
+    const expectedUrbanAfterEdit = 3200 + villageFamAfterBrush;
+    const editedLayers = {
+      ...brushed.hexLayers,
+      hexes6mi: {
+        ...brushed.hexLayers.hexes6mi,
+        [hexKey({ q: 0, r: 0 })]: makeHexWithRural(0, 0, 1400, 25, { terrain: 'plains' }),
+      },
+    };
+    const editedSettlements = brushed.settlements.map((s) =>
+      s.id === 'stl-c' ? { ...s, urbanFamilies: 3200 } : s,
+    );
+
+    const demoAfter = computeDomainDemographics(
+      [dom],
+      territories,
+      editedSettlements,
+      editedLayers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    ).get('dom-1')!;
+    expect(Math.round(demoAfter.ruralFamilies)).toBe(2400);
+    expect(demoAfter.urbanFamilies).toBe(expectedUrbanAfterEdit);
+    expect(demoAfter.churchSharePct).toBeCloseTo(25, 1);
+
+    const econAfter = computeDomainEconomies({
+      domains: [dom],
+      territories,
+      settlements: editedSettlements,
+      features: [],
+      hexLayers: editedLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    }).get('dom-1')!;
+    expect(Math.round(econAfter.ruralFamilies)).toBe(2400);
+    expect(econAfter.urbanFamilies).toBe(expectedUrbanAfterEdit);
+    expect(econAfter.ruralLandRevenueGp).toBeGreaterThan(econBefore.ruralLandRevenueGp);
+
+    const nextPlan = planDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: false,
+        targetRuralFamilies: 2400,
+        ruralMode: 'scale_existing',
+        applyChurchPct: false,
+        targetChurchPct: 25,
+        applyUrban: false,
+        targetUrbanFamilies: expectedUrbanAfterEdit,
+        urbanMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: editedSettlements,
+      hexLayers: editedLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(Math.round(nextPlan.currentRuralTotal)).toBe(2400);
+    expect(nextPlan.currentUrbanTotal).toBe(expectedUrbanAfterEdit);
+  });
+
+  it('keeps exclusive 3-mi hex demographic overrides inside a 6-mi domain synced with domain demographics and big brush', () => {
+    const dom = sanitizeDomainRecord({ id: 'dom-1', name: 'Greenvale' }, '#4a8f5c');
+    const rules = createDefaultDemographicRules();
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 1000, 10, {
+      terrain: 'plains',
+    });
+    // GM switches to 3-mi scale and directly edits center 3-mi hex (0,0) to 500 fam (no 3-mi territory piece)
+    const rec3 = createDefaultHexRecord({ q: 0, r: 0 });
+    rec3.terrain = 'plains';
+    rec3.demographics = {
+      ...createDefaultHexDemographics(500, { explicitOverride: true }),
+      whole: {
+        ...createDefaultRuralProfile(500),
+        churchMode: 'percent',
+        churchSharePct: 10,
+      },
+    };
+    layers.hexes3mi[hexKey({ q: 0, r: 0 })] = rec3;
+
+    const territories = assignTerritoryPieces([], 'dom-1', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+    ]);
+
+    // computeDomainDemographics: 0.75 * 1000 + 500 = 1,250
+    const demoBefore = computeDomainDemographics(
+      [dom],
+      territories,
+      [],
+      layers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    ).get('dom-1')!;
+    expect(demoBefore.ruralFamilies).toBeCloseTo(1250, 1);
+
+    // planDomainBigBrush MUST match 1,250 exactly and expose 3:0,0:whole as editable
+    const previewPlan = planDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: true,
+        targetRuralFamilies: 2000,
+        ruralMode: 'carrying_capacity',
+        applyChurchPct: false,
+        targetChurchPct: 10,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: [],
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(previewPlan.currentRuralTotal).toBeCloseTo(1250, 1);
+    const fineSlot = previewPlan.ruralSlots.find((s) => s.slotId === '3:0,0:whole');
+    expect(fineSlot).toBeDefined();
+    expect(fineSlot!.isReadOnlyShared).toBe(false);
+
+    // Applying Big Brush to target 2,000 must land computeDomainDemographics at 2,000 (within <= 1 quantization)
+    const applied = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: true,
+        targetRuralFamilies: 2000,
+        ruralMode: 'carrying_capacity',
+        applyChurchPct: false,
+        targetChurchPct: 10,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: [],
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    const demoAfter = computeDomainDemographics(
+      [dom],
+      territories,
+      [],
+      applied.hexLayers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    ).get('dom-1')!;
+    expect(Math.abs(demoAfter.ruralFamilies - 2000)).toBeLessThanOrEqual(1);
+
+    // Pinning the 3-mi override keeps it fixed at 500 while distributing remaining 1,500 into 6-mi (0,0)
+    const pinnedApplied = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: true,
+        targetRuralFamilies: 2000,
+        ruralMode: 'carrying_capacity',
+        applyChurchPct: false,
+        targetChurchPct: 10,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        respectPinned: true,
+        slotPinOverrides: { '3:0,0:whole': true },
+      },
+      domains: [dom],
+      territories,
+      settlements: [],
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(pinnedApplied.hexLayers.hexes3mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(500);
+    const demoPinned = computeDomainDemographics(
+      [dom],
+      territories,
+      [],
+      pinnedApplied.hexLayers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    ).get('dom-1')!;
+    expect(Math.abs(demoPinned.ruralFamilies - 2000)).toBeLessThanOrEqual(1);
+  });
+
+  it('treats straddling 3-mi demographic overrides across two 6-mi domains as read-only shared without mutating neighbors', () => {
+    const domA = sanitizeDomainRecord({ id: 'dom-a', name: 'Westmark' }, '#3d7ab8');
+    const domB = sanitizeDomainRecord({ id: 'dom-b', name: 'Eastmark' }, '#b85c3d');
+    const rules = createDefaultDemographicRules();
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 1000, 0, { terrain: 'plains' });
+    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = makeHexWithRural(1, 0, 1000, 0, { terrain: 'plains' });
+    // 3-mi hex (1,0) straddles 6-mi (0,0) and 6-mi (1,0)
+    const straddle3 = createDefaultHexRecord({ q: 1, r: 0 });
+    straddle3.terrain = 'plains';
+    straddle3.demographics = createDefaultHexDemographics(400, { explicitOverride: true });
+    layers.hexes3mi[hexKey({ q: 1, r: 0 })] = straddle3;
+
+    let territories = assignTerritoryPieces([], 'dom-a', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+    ]);
+    territories = assignTerritoryPieces(territories, 'dom-b', [
+      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
+    ]);
+
+    const demoBefore = computeDomainDemographics(
+      [domA, domB],
+      territories,
+      [],
+      layers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    );
+    const beforeA = demoBefore.get('dom-a')!.ruralFamilies;
+    const beforeB = demoBefore.get('dom-b')!.ruralFamilies;
+
+    const appliedA = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-a',
+        applyRural: true,
+        targetRuralFamilies: 1500,
+        ruralMode: 'carrying_capacity',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [domA, domB],
+      territories,
+      settlements: [],
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+
+    expect(appliedA.plan.currentRuralTotal).toBeCloseTo(beforeA, 1);
+    const sharedSlot = appliedA.plan.ruralSlots.find((s) => s.slotId === '3:1,0:whole');
+    expect(sharedSlot).toBeDefined();
+    expect(sharedSlot!.isReadOnlyShared).toBe(true);
+    expect(sharedSlot!.changed).toBe(false);
+    expect(appliedA.plan.pinnedRuralSlotCount).toBe(0);
+
+    // Straddling 3-mi hex stays untouched at 400 and Domain B stays 100% unchanged
+    expect(appliedA.hexLayers.hexes3mi[hexKey({ q: 1, r: 0 })].demographics?.whole.ruralFamilies).toBe(400);
+    const demoAfter = computeDomainDemographics(
+      [domA, domB],
+      territories,
+      [],
+      appliedA.hexLayers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    );
+    expect(Math.abs(demoAfter.get('dom-a')!.ruralFamilies - 1500)).toBeLessThanOrEqual(1);
+    expect(demoAfter.get('dom-b')!.ruralFamilies).toBeCloseTo(beforeB, 4);
+  });
+
+  it('rebalances a non-uniform carrying-capacity distribution evenly using uniform mode while keeping domain total fixed', () => {
+    const dom = sanitizeDomainRecord({ id: 'dom-1', name: 'Highridge' }, '#7d6aa8');
+    const rules = createDefaultDemographicRules();
+    const layers = createEmptyMultiscaleLayers();
+    // Civilized (cap 1400) vs Outlands (cap 340) -> carrying_capacity produces a steep skew
+    const hex0 = makeHexWithRural(0, 0, 0, 0, { terrain: 'plains' });
+    hex0.demographics!.classificationOverride = 'civilized';
+    const hex1 = makeHexWithRural(1, 0, 0, 0, { terrain: 'mountains' });
+    hex1.demographics!.classificationOverride = 'outlands';
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = hex0;
+    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = hex1;
+
+    const territories = assignTerritoryPieces([], 'dom-1', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
+    ]);
+
+    const skewed = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: true,
+        targetRuralFamilies: 1200,
+        ruralMode: 'carrying_capacity',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: [],
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    const skewedPlains =
+      skewed.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies;
+    const skewedMtns =
+      skewed.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics!.whole.ruralFamilies;
+    expect(skewedPlains).toBeGreaterThan(skewedMtns * 2);
+    expect(skewedPlains + skewedMtns).toBe(1200);
+
+    // Fix domain total at 1,200 and redistribute uniformly by hex area -> 600 / 600
+    const even = applyDomainBigBrush({
+      request: {
+        domainId: 'dom-1',
+        applyRural: true,
+        targetRuralFamilies: 1200,
+        ruralMode: 'uniform',
+        applyChurchPct: false,
+        targetChurchPct: 0,
+        applyUrban: false,
+        targetUrbanFamilies: 0,
+        urbanMode: 'priority_by_tier',
+        respectPinned: true,
+      },
+      domains: [dom],
+      territories,
+      settlements: [],
+      hexLayers: skewed.hexLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(even.plan.hasAnyChanges).toBe(true);
+    expect(even.plan.currentRuralTotal).toBe(1200);
+    expect(even.plan.plannedRuralTotal).toBe(1200);
+    expect(even.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies).toBe(600);
+    expect(even.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics!.whole.ruralFamilies).toBe(600);
+  });
+
+  it('redistributes single-hex edits within a fixed domain total across 6-mi, pinned, split half-hex, and 3-mi cells', () => {
+    const domA = sanitizeDomainRecord({ id: 'dom-a', name: 'Crownland' }, '#3d7ab8');
+    const domB = sanitizeDomainRecord({ id: 'dom-b', name: 'Borderland' }, '#b85c3d');
+    const rules = createDefaultDemographicRules();
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 1200, 10, { terrain: 'plains' });
+    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = makeHexWithRural(1, 0, 200, 10, { terrain: 'plains' });
+    layers.hexes6mi[hexKey({ q: 2, r: 0 })] = makeHexWithRural(2, 0, 200, 10, { terrain: 'plains' });
+
+    const terr3 = assignTerritoryPieces([], 'dom-a', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 2, r: 0 }, part: { kind: 'full' } },
+    ]);
+
+    // 1. Reduce Hex (0,0) from 1,200 -> 600 with fixed domain total 1,600 -> Hex (1,0) & (2,0) become 500 & 500
+    const step1 = applyHexRuralRedistribution({
+      request: {
+        domainId: 'dom-a',
+        resolution: 6,
+        coord: { q: 0, r: 0 },
+        halfSide: 'whole',
+        targetHexRuralFamilies: 600,
+        redistributionMode: 'scale_existing',
+        respectPinned: true,
+      },
+      domains: [domA],
+      territories: terr3,
+      settlements: [],
+      hexLayers: layers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(step1.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies).toBe(600);
+    expect(step1.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics!.whole.ruralFamilies).toBe(500);
+    expect(step1.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics!.whole.ruralFamilies).toBe(500);
+    // Editing with fixed total does NOT force-pin the edited hex
+    expect(step1.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.pinnedInDomainBrush).toBeFalsy();
+
+    // 2. Pin Hex (1,0) at 500, then edit Hex (0,0) to 900 -> Hex (1,0) stays 500, Hex (2,0) becomes 200
+    const withPinned = {
+      ...step1.hexLayers,
+      hexes6mi: {
+        ...step1.hexLayers.hexes6mi,
+        [hexKey({ q: 1, r: 0 })]: makeHexWithRural(1, 0, 500, 10, {
+          terrain: 'plains',
+          pinnedInDomainBrush: true,
+        }),
+      },
+    };
+    const step2 = applyHexRuralRedistribution({
+      request: {
+        domainId: 'dom-a',
+        resolution: 6,
+        coord: { q: 0, r: 0 },
+        halfSide: 'whole',
+        targetHexRuralFamilies: 900,
+        redistributionMode: 'scale_existing',
+        respectPinned: true,
+      },
+      domains: [domA],
+      territories: terr3,
+      settlements: [],
+      hexLayers: withPinned,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(step2.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies).toBe(900);
+    expect(step2.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics!.whole.ruralFamilies).toBe(500);
+    expect(step2.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics!.whole.ruralFamilies).toBe(200);
+
+    // 3. Plan preview flags exceedsFixedTotal accurately when target > fixedTotal - otherPinned
+    const overflowPlan = planHexRuralRedistribution({
+      request: {
+        domainId: 'dom-a',
+        resolution: 6,
+        coord: { q: 0, r: 0 },
+        halfSide: 'whole',
+        targetHexRuralFamilies: 1300,
+        redistributionMode: 'scale_existing',
+        respectPinned: true,
+      },
+      domains: [domA],
+      territories: terr3,
+      settlements: [],
+      hexLayers: withPinned,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(overflowPlan.canRedistribute).toBe(true);
+    expect(overflowPlan.maxHexRawToKeepFixed).toBe(1100);
+    expect(overflowPlan.exceedsFixedTotal).toBe(true);
+
+    // 4. Split half-hex conservation: Domain A owns (0,0) full + (2,0) negative half; Domain B owns (2,0) positive half
+    const splitLayers = createEmptyMultiscaleLayers();
+    splitLayers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 700, 0, { terrain: 'plains' });
+    splitLayers.hexes6mi[hexKey({ q: 2, r: 0 })] = makeHexWithRural(2, 0, 600, 0, { terrain: 'plains' });
+    let splitTerr = assignTerritoryPieces([], 'dom-a', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+      { resolution: 6, coord: { q: 2, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'negative' } },
+    ]);
+    splitTerr = assignTerritoryPieces(splitTerr, 'dom-b', [
+      { resolution: 6, coord: { q: 2, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'positive' } },
+    ]);
+
+    const splitRedist = applyHexRuralRedistribution({
+      request: {
+        domainId: 'dom-a',
+        resolution: 6,
+        coord: { q: 2, r: 0 },
+        halfSide: 'negative',
+        targetHexRuralFamilies: 100,
+        redistributionMode: 'uniform',
+        respectPinned: true,
+      },
+      domains: [domA, domB],
+      territories: splitTerr,
+      settlements: [],
+      hexLayers: splitLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    const splitDemo = computeDomainDemographics(
+      [domA, domB],
+      splitTerr,
+      [],
+      splitRedist.hexLayers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    );
+    expect(splitDemo.get('dom-a')!.ruralFamilies).toBeCloseTo(1000, 1);
+    expect(splitDemo.get('dom-b')!.ruralFamilies).toBeCloseTo(300, 1);
+    expect(splitRedist.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies).toBe(900);
+
+    // 5. Un-overridden 3-mi hex inside a single 6-mi domain materializes cleanly and conserves domain total
+    const fineLayers = createEmptyMultiscaleLayers();
+    fineLayers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHexWithRural(0, 0, 1000, 0, { terrain: 'plains' });
+    const fineTerr = assignTerritoryPieces([], 'dom-a', [
+      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
+    ]);
+    const fineRedist = applyHexRuralRedistribution({
+      request: {
+        domainId: 'dom-a',
+        resolution: 3,
+        coord: { q: 0, r: 0 },
+        halfSide: 'whole',
+        targetHexRuralFamilies: 400,
+        redistributionMode: 'uniform',
+        respectPinned: true,
+      },
+      domains: [domA],
+      territories: fineTerr,
+      settlements: [],
+      hexLayers: fineLayers,
+      baseConfig: ARRAT_DEFAULT_HEX_GRID,
+      calibration: ARRAT_DEFAULT_CALIBRATION,
+      demographicRules: rules,
+    });
+    expect(fineRedist.hexLayers.hexes3mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(400);
+    expect(fineRedist.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(800);
+    const fineDemo = computeDomainDemographics(
+      [domA],
+      fineTerr,
+      [],
+      fineRedist.hexLayers,
+      ARRAT_DEFAULT_HEX_GRID,
+      ARRAT_DEFAULT_CALIBRATION,
+      rules,
+    );
+    expect(fineDemo.get('dom-a')!.ruralFamilies).toBeCloseTo(1000, 1);
+  });
 });
+

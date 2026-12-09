@@ -95,6 +95,9 @@ interface HexInspectorPanelProps {
   canUndo: boolean;
   canRedo: boolean;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
+  onRedistributeHexRuralWithinDomain?: (
+    request: import('../simulation/domainBigBrush').HexRuralRedistributionRequest,
+  ) => void;
   onChangeDemographicRules: (next: DemographicRulesConfig) => void;
   onChangeMiningRules?: (next: MiningRulesConfig) => void;
   onAssignDomainTargets: (
@@ -181,6 +184,7 @@ export function HexInspectorPanel({
   canUndo,
   canRedo,
   onUpdateSelectedHexes,
+  onRedistributeHexRuralWithinDomain,
   onChangeDemographicRules,
   onChangeMiningRules,
   onAssignDomainTargets,
@@ -1094,12 +1098,14 @@ export function HexInspectorPanel({
               hexLayers={hexLayers}
               domains={domains}
               domainTerritories={domainTerritories}
+              settlements={settlements}
               hexGridConfig={hexGridConfig}
               calibration={calibration}
               demographicRules={demographicRules}
               mines={mines}
               miningRules={miningRules}
               onUpdateSelectedHexes={onUpdateSelectedHexes}
+              onRedistributeHexRuralWithinDomain={onRedistributeHexRuralWithinDomain}
             />
 
             {/* Settlements & Geographical Features on Single Selected Hex */}

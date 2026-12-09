@@ -80,6 +80,7 @@ export function DomainBigBrushControls({
   );
 
   const [applyRural, setApplyRural] = useState(false);
+  const [lockRuralTotal, setLockRuralTotal] = useState(false);
   const [targetRural, setTargetRural] = useState<number>(roundedCurrentRural);
   const [ruralMode, setRuralMode] = useState<DomainBigBrushRuralMode>(
     roundedCurrentRural > 0 ? 'scale_existing' : 'carrying_capacity',
@@ -106,10 +107,10 @@ export function DomainBigBrushControls({
   const [settlementPinOverrides, setSettlementPinOverrides] = useState<Record<string, boolean>>({});
   const [showBreakdown, setShowBreakdown] = useState(false);
 
-  // Keep unchecked draft inputs synced with live domain totals (e.g. after Undo/Apply/Hex edit)
+  // Keep unchecked or locked draft inputs synced with live domain totals (e.g. after Undo/Apply/Hex edit)
   useEffect(() => {
-    if (!applyRural) setTargetRural(roundedCurrentRural);
-  }, [applyRural, roundedCurrentRural]);
+    if (!applyRural || lockRuralTotal) setTargetRural(roundedCurrentRural);
+  }, [applyRural, lockRuralTotal, roundedCurrentRural]);
 
   useEffect(() => {
     if (!applyChurchPct) setTargetChurchPct(roundedCurrentChurchPct);
@@ -248,6 +249,7 @@ export function DomainBigBrushControls({
 
   const handleReset = () => {
     setApplyRural(false);
+    setLockRuralTotal(false);
     setTargetRural(roundedCurrentRural);
     setRuralMode(roundedCurrentRural > 0 ? 'scale_existing' : 'carrying_capacity');
     setApplyChurchPct(false);
@@ -269,6 +271,7 @@ export function DomainBigBrushControls({
     if (!plan.hasAnyChanges) return;
     onApplyBigBrush(request);
     setApplyRural(false);
+    setLockRuralTotal(false);
     setApplyChurchPct(false);
     setApplyUrban(false);
     setApplySerfdom(false);
@@ -300,6 +303,7 @@ export function DomainBigBrushControls({
 
   const anyDraftActive =
     applyRural ||
+    lockRuralTotal ||
     applyChurchPct ||
     applyUrban ||
     applySerfdom ||
@@ -323,7 +327,11 @@ export function DomainBigBrushControls({
             type="checkbox"
             checked={applyRural}
             disabled={!hasTerritorySlots}
-            onChange={(e) => setApplyRural(e.target.checked)}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setApplyRural(checked);
+              if (!checked) setLockRuralTotal(false);
+            }}
           />
           <span>
             <strong>Rural Families</strong>
@@ -334,45 +342,72 @@ export function DomainBigBrushControls({
         </label>
 
         {hasTerritorySlots && (
-          <div className="grid-two-col">
-            <div className="field-stack">
-              <label className="field-label" htmlFor="big-brush-rural-input">
-                Target rural fam
-              </label>
-              <input
-                id="big-brush-rural-input"
-                type="number"
-                min={0}
-                step={50}
-                className="num-input"
-                value={targetRural}
-                onChange={(e) => {
-                  const parsed = Number.parseInt(e.target.value, 10);
-                  setTargetRural(Number.isFinite(parsed) ? Math.max(0, parsed) : 0);
-                  setApplyRural(true);
-                }}
-              />
+          <>
+            <div className="grid-two-col">
+              <div className="field-stack">
+                <label className="field-label" htmlFor="big-brush-rural-input">
+                  {lockRuralTotal ? 'Fixed rural fam' : 'Target rural fam'}
+                </label>
+                <input
+                  id="big-brush-rural-input"
+                  type="number"
+                  min={0}
+                  step={50}
+                  className="num-input"
+                  disabled={lockRuralTotal}
+                  value={lockRuralTotal ? roundedCurrentRural : targetRural}
+                  onChange={(e) => {
+                    const parsed = Number.parseInt(e.target.value, 10);
+                    setTargetRural(Number.isFinite(parsed) ? Math.max(0, parsed) : 0);
+                    setApplyRural(true);
+                  }}
+                />
+              </div>
+
+              <div className="field-stack">
+                <label className="field-label" htmlFor="big-brush-rural-mode">
+                  Distribution
+                </label>
+                <select
+                  id="big-brush-rural-mode"
+                  className="select-input"
+                  value={ruralMode}
+                  onChange={(e) => {
+                    setRuralMode(e.target.value as DomainBigBrushRuralMode);
+                    setApplyRural(true);
+                  }}
+                >
+                  <option value="carrying_capacity">By carrying capacity</option>
+                  <option value="uniform">Uniform (even by hex area)</option>
+                  <option value="scale_existing">Scale existing</option>
+                  <option value="fill_empty">Fill empty hexes only</option>
+                </select>
+              </div>
             </div>
 
-            <div className="field-stack">
-              <label className="field-label" htmlFor="big-brush-rural-mode">
-                Distribution
-              </label>
-              <select
-                id="big-brush-rural-mode"
-                className="select-input"
-                value={ruralMode}
+            <label className="checkbox-row" style={{ marginTop: 4 }}>
+              <input
+                id="big-brush-lock-rural-total"
+                type="checkbox"
+                checked={lockRuralTotal}
                 onChange={(e) => {
-                  setRuralMode(e.target.value as DomainBigBrushRuralMode);
-                  setApplyRural(true);
+                  const locked = e.target.checked;
+                  setLockRuralTotal(locked);
+                  if (locked) {
+                    setTargetRural(roundedCurrentRural);
+                    setApplyRural(true);
+                    if (ruralMode === 'scale_existing' || ruralMode === 'fill_empty') {
+                      setRuralMode('uniform');
+                    }
+                  }
                 }}
-              >
-                <option value="carrying_capacity">By carrying capacity</option>
-                <option value="scale_existing">Scale existing</option>
-                <option value="fill_empty">Fill empty hexes only</option>
-              </select>
-            </div>
-          </div>
+              />
+              <span>
+                Fix current total ({roundedCurrentRural.toLocaleString()} fam) &amp; redistribute
+                across hexes
+              </span>
+            </label>
+          </>
         )}
       </div>
 
@@ -824,18 +859,29 @@ export function DomainBigBrushControls({
                             {Math.round(slot.currentEffectiveRural).toLocaleString()} &rarr;{' '}
                             {Math.round(slot.plannedEffectiveRural).toLocaleString()}
                           </span>
-                          <button
-                            type="button"
-                            className={`btn btn-xxs${slot.isPinned ? ' btn-toggled' : ''}`}
-                            onClick={() => toggleSlotPin(slot.slotId, slot.isPinned)}
-                            title={
-                              slot.isPinned
-                                ? 'Unpin hex for domain big-brush'
-                                : 'Pin hex so domain big-brush keeps its rural profile fixed'
-                            }
-                          >
-                            {slot.isPinned ? 'Pinned' : 'Pin'}
-                          </button>
+                          {slot.isReadOnlyShared ? (
+                            <button
+                              type="button"
+                              className="btn btn-xxs"
+                              disabled
+                              title="Straddles a domain border — kept fixed so neighboring domains stay unchanged"
+                            >
+                              Shared
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className={`btn btn-xxs${slot.isPinned ? ' btn-toggled' : ''}`}
+                              onClick={() => toggleSlotPin(slot.slotId, slot.isPinned)}
+                              title={
+                                slot.isPinned
+                                  ? 'Unpin hex for domain big-brush'
+                                  : 'Pin hex so domain big-brush keeps its rural profile fixed'
+                              }
+                            >
+                              {slot.isPinned ? 'Pinned' : 'Pin'}
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}

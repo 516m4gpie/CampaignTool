@@ -1,14 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   hexKey,
   type HexRecord,
   type HexResolutionMiles,
   type MultiscaleHexLayers,
 } from '../campaign/hexData';
-import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
+import type { SettlementRecord } from '../campaign/worldEntities';
+import {
+  hexToImagePoint,
+  type AxialCoord,
+  type HexGridConfig,
+  type ScaleCalibration,
+} from '../geometry/hexGrid';
+import { gridConfigForResolution } from '../geometry/multiscale';
 import type { HexHalfSide, HexSplitAxis } from '../geometry/polygonIntersection';
 import {
   DOMAIN_CLASSIFICATION_CATALOG,
+  findDirectDomainAtPoint,
   formatHexPartLabel,
   type DomainClassification,
   type DomainRecord,
@@ -47,6 +55,11 @@ import {
   type SerfdomCategory,
   type SerfdomCounts,
 } from '../simulation/demographics';
+import {
+  planHexRuralRedistribution,
+  type HexRedistributionMode,
+  type HexRuralRedistributionRequest,
+} from '../simulation/domainBigBrush';
 
 // ---------------------------------------------------------------------------
 // 1. Campaign-Level Demographic Rules Configuration Section
@@ -1076,18 +1089,235 @@ function RuralProfileEditor({
 // 5. Hex Inspector Demographics Section (Single Hex + Half-Hex + Bulk Edit)
 // ---------------------------------------------------------------------------
 
+interface HexFixedDomainRedistributionBoxProps {
+  domain: DomainRecord;
+  resolution: HexResolutionMiles;
+  coord: AxialCoord;
+  halfSide: 'whole' | HexHalfSide;
+  currentHexRural: number;
+  domains: readonly DomainRecord[];
+  territories: readonly DomainTerritoryPiece[];
+  settlements: readonly SettlementRecord[];
+  hexLayers: MultiscaleHexLayers;
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  demographicRules: DemographicRulesConfig;
+  mines?: readonly import('../simulation/miningTypes').MineRecord[];
+  miningRules?: import('../simulation/miningTypes').MiningRulesConfig;
+  onApply: (request: HexRuralRedistributionRequest) => void;
+}
+
+function HexFixedDomainRedistributionBox({
+  domain,
+  resolution,
+  coord,
+  halfSide,
+  currentHexRural,
+  domains,
+  territories,
+  settlements,
+  hexLayers,
+  baseConfig,
+  calibration,
+  demographicRules,
+  mines,
+  miningRules,
+  onApply,
+}: HexFixedDomainRedistributionBoxProps) {
+  const [enabled, setEnabled] = useState(false);
+  const [targetHexRural, setTargetHexRural] = useState<number>(currentHexRural);
+  const [mode, setMode] = useState<HexRedistributionMode>('scale_existing');
+  const [respectPinned, setRespectPinned] = useState(true);
+
+  useEffect(() => {
+    setTargetHexRural(currentHexRural);
+  }, [currentHexRural]);
+
+  const request: HexRuralRedistributionRequest = useMemo(
+    () => ({
+      domainId: domain.id,
+      resolution,
+      coord,
+      halfSide,
+      targetHexRuralFamilies: targetHexRural,
+      redistributionMode: mode,
+      respectPinned,
+    }),
+    [domain.id, resolution, coord, halfSide, targetHexRural, mode, respectPinned],
+  );
+
+  const plan = useMemo(() => {
+    if (!enabled) return null;
+    return planHexRuralRedistribution({
+      request,
+      domains,
+      territories,
+      settlements,
+      hexLayers,
+      baseConfig,
+      calibration,
+      demographicRules,
+      mines,
+      miningRules,
+    });
+  }, [
+    enabled,
+    request,
+    domains,
+    territories,
+    settlements,
+    hexLayers,
+    baseConfig,
+    calibration,
+    demographicRules,
+    mines,
+    miningRules,
+  ]);
+
+  return (
+    <div id="hex-fixed-domain-redistribute-box" className="half-hex-inspector-box">
+      <label className="checkbox-row" htmlFor="hex-fix-domain-total-toggle">
+        <input
+          id="hex-fix-domain-total-toggle"
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => {
+            const next = e.target.checked;
+            setEnabled(next);
+            if (next) setTargetHexRural(currentHexRural);
+          }}
+        />
+        <span>
+          Fix <strong>{domain.name}</strong> rural total &amp; redistribute delta to other hexes
+        </span>
+      </label>
+
+      {enabled && plan && (
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {!plan.canRedistribute ? (
+            <p className="field-hint">{plan.reason}</p>
+          ) : (
+            <>
+              <div className="grid-two-col">
+                <div className="field-stack">
+                  <label className="field-label" htmlFor="hex-redistribute-target-input">
+                    New fam for this hex
+                  </label>
+                  <input
+                    id="hex-redistribute-target-input"
+                    type="number"
+                    min={0}
+                    step={25}
+                    className="num-input"
+                    value={targetHexRural}
+                    onChange={(e) => {
+                      const parsed = Number.parseInt(e.target.value, 10);
+                      setTargetHexRural(Number.isFinite(parsed) ? Math.max(0, parsed) : 0);
+                    }}
+                  />
+                </div>
+
+                <div className="field-stack">
+                  <label className="field-label" htmlFor="hex-redistribute-mode-select">
+                    Other hexes
+                  </label>
+                  <select
+                    id="hex-redistribute-mode-select"
+                    className="select-input"
+                    value={mode}
+                    onChange={(e) => setMode(e.target.value as HexRedistributionMode)}
+                  >
+                    <option value="scale_existing">Scale other hexes</option>
+                    <option value="uniform">Uniform (even by hex area)</option>
+                    <option value="carrying_capacity">By carrying capacity</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="checkbox-row" htmlFor="hex-redistribute-respect-pinned">
+                <input
+                  id="hex-redistribute-respect-pinned"
+                  type="checkbox"
+                  checked={respectPinned}
+                  onChange={(e) => setRespectPinned(e.target.checked)}
+                />
+                <span>Keep other pinned hexes fixed</span>
+              </label>
+
+              {plan.brushPlan && (
+                <div id="hex-redistribute-preview" className="revenue-summary-box">
+                  <div className="revenue-summary-row">
+                    <span>This hex</span>
+                    <strong className="mono-value">
+                      {plan.currentHexRawRural.toLocaleString()} &rarr;{' '}
+                      {plan.targetHexRawRural.toLocaleString()} fam
+                    </strong>
+                  </div>
+                  <div className="revenue-summary-row">
+                    <span>{domain.name} total</span>
+                    <strong className="mono-value">
+                      {plan.fixedDomainRuralTotal.toLocaleString()} &rarr;{' '}
+                      {Math.round(plan.brushPlan.plannedRuralTotal).toLocaleString()} fam
+                    </strong>
+                  </div>
+                  <div className="revenue-formula">
+                    Redistributes across {plan.otherEditableSlotCount} other editable hex slot
+                    {plan.otherEditableSlotCount === 1 ? '' : 's'}. Max without raising domain
+                    total: {plan.maxHexRawToKeepFixed.toLocaleString()} fam.
+                  </div>
+                </div>
+              )}
+
+              {plan.exceedsFixedTotal && (
+                <div className="demo-warning-box" role="alert">
+                  <div>
+                    &#9888; {targetHexRural.toLocaleString()} fam exceeds available{' '}
+                    {plan.maxHexRawToKeepFixed.toLocaleString()} fam from other unpinned hexes.
+                  </div>
+                  <button
+                    id="hex-redistribute-clamp-btn"
+                    type="button"
+                    className="btn btn-xxs"
+                    style={{ marginTop: 4 }}
+                    onClick={() => setTargetHexRural(plan.maxHexRawToKeepFixed)}
+                  >
+                    Set to max ({plan.maxHexRawToKeepFixed.toLocaleString()} fam)
+                  </button>
+                </div>
+              )}
+
+              <button
+                id="hex-redistribute-apply-btn"
+                type="button"
+                className="btn btn-primary btn-xs"
+                disabled={!plan.brushPlan?.hasAnyChanges}
+                onClick={() => onApply(request)}
+              >
+                Apply &amp; Redistribute ({plan.brushPlan?.changedRuralSlotCount ?? 0} hex
+                {(plan.brushPlan?.changedRuralSlotCount ?? 0) === 1 ? '' : 'es'})
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export interface HexDemographicsSectionProps {
   activeResolution: HexResolutionMiles;
   selectedCoords: readonly AxialCoord[];
   hexLayers: MultiscaleHexLayers;
   domains: readonly DomainRecord[];
   domainTerritories: readonly DomainTerritoryPiece[];
+  settlements?: readonly SettlementRecord[];
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
   demographicRules: DemographicRulesConfig;
   mines?: readonly import('../simulation/miningTypes').MineRecord[];
   miningRules?: import('../simulation/miningTypes').MiningRulesConfig;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
+  onRedistributeHexRuralWithinDomain?: (request: HexRuralRedistributionRequest) => void;
 }
 
 export function HexDemographicsSection({
@@ -1096,12 +1326,14 @@ export function HexDemographicsSection({
   hexLayers,
   domains,
   domainTerritories,
+  settlements = [],
   hexGridConfig,
   calibration,
   demographicRules,
   mines,
   miningRules,
   onUpdateSelectedHexes,
+  onRedistributeHexRuralWithinDomain,
 }: HexDemographicsSectionProps) {
   const [activeHalfTab, setActiveHalfTab] = useState<HexHalfSide>('negative');
   const [bulkFamiliesInput, setBulkFamiliesInput] = useState<string>('200');
@@ -1438,6 +1670,44 @@ export function HexDemographicsSection({
     ? domainById.get(posOwnerPiece.domainId)?.name ?? posOwnerPiece.domainId
     : 'Unclaimed';
 
+  // Resolve owning domain & slot for optional "Fix domain rural total & redistribute" workflow
+  const directFullPiece = domainTerritories.find(
+    (p) =>
+      p.resolution === activeResolution &&
+      p.q === coord.q &&
+      p.r === coord.r &&
+      p.part.kind === 'full',
+  );
+  let redistributeDomainId: string | null = null;
+  let redistributeHalfSide: 'whole' | HexHalfSide = 'whole';
+  let redistributeCurrentRural = storedDemo.whole.ruralFamilies;
+  if (storedDemo.halfOverrides) {
+    redistributeHalfSide = activeHalfTab;
+    redistributeCurrentRural = storedDemo.halfOverrides[activeHalfTab].ruralFamilies;
+    redistributeDomainId =
+      (activeHalfTab === 'negative' ? negOwnerPiece : posOwnerPiece)?.domainId ?? null;
+  } else if (directFullPiece) {
+    redistributeDomainId = directFullPiece.domainId;
+  } else if (
+    directHalfPieces.length >= 2 &&
+    negOwnerPiece &&
+    posOwnerPiece &&
+    negOwnerPiece.domainId === posOwnerPiece.domainId
+  ) {
+    redistributeDomainId = negOwnerPiece.domainId;
+  } else if (directHalfPieces.length === 0) {
+    const centerPt = hexToImagePoint(
+      coord,
+      gridConfigForResolution(hexGridConfig, activeResolution),
+      calibration,
+    );
+    const hit = findDirectDomainAtPoint(centerPt, domainTerritories, hexGridConfig, calibration);
+    redistributeDomainId = hit?.domainId ?? null;
+  }
+  const redistributeOwnerDomain = redistributeDomainId
+    ? domainById.get(redistributeDomainId) ?? null
+    : null;
+
   const commitDemographics = (updater: (current: HexDemographics) => HexDemographics) => {
     onUpdateSelectedHexes((rec) => {
       const base = resolveOrSeedHexDemographics(rec.demographics, inspection, activeResolution);
@@ -1765,6 +2035,27 @@ export function HexDemographicsSection({
               whole: nextWhole,
             }))
           }
+        />
+      )}
+
+      {redistributeOwnerDomain && onRedistributeHexRuralWithinDomain && (
+        <HexFixedDomainRedistributionBox
+          key={`${redistributeOwnerDomain.id}:${activeResolution}:${hexKey(coord)}:${redistributeHalfSide}`}
+          domain={redistributeOwnerDomain}
+          resolution={activeResolution}
+          coord={coord}
+          halfSide={redistributeHalfSide}
+          currentHexRural={redistributeCurrentRural}
+          domains={domains}
+          territories={domainTerritories}
+          settlements={settlements}
+          hexLayers={hexLayers}
+          baseConfig={hexGridConfig}
+          calibration={calibration}
+          demographicRules={demographicRules}
+          mines={mines}
+          miningRules={miningRules}
+          onApply={onRedistributeHexRuralWithinDomain}
         />
       )}
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.15.6 — 2026-12-09 (Domain Big Brush: Multiscale Hex-Override Sync, Uniform Mode & Fixed-Domain-Total Redistribution)
+
+- **Multiscale Hex-Override Sync in Domain Big Brush (`src/simulation/domainBigBrush.ts`, `src/components/DomainBigBrushControls.tsx`):**
+  - Updated `planDomainBigBrush` to discover `3-mi` and `1-mi` demographic override cells (both whole cells and per-half `halfOverrides`) overlapping a domain's coarser (`6-mi`/`3-mi`) territories without a direct fine territory piece so `plan.currentRuralTotal` always matches `computeDomainDemographics`.
+  - Exclusive fine overrides inside a single domain are editable (and pinnable); straddling border overrides are marked read-only (`isReadOnlyShared: true`, excluded from `pinnedRuralSlotCount`, rendered as disabled `Shared` pills) so neighboring domains are never mutated.
+- **Uniform Distribution & Fixed-Domain-Total Redistribution (`src/simulation/domainBigBrush.ts`, `src/components/DomainBigBrushControls.tsx`, `src/components/DemographicControls.tsx`, `src/components/HexInspectorPanel.tsx`, `src/App.tsx`):**
+  - Added `'uniform'` (**Uniform (even by hex area)**) rural distribution mode and optional `slotRuralOverrides` to `DomainBigBrushRequest`, plus a **Fix current total & redistribute across hexes** toggle inside `DomainBigBrushControls` to rebalance non-uniform carrying-capacity distributions without changing the domain rural total.
+  - Added `planHexRuralRedistribution` and `applyHexRuralRedistribution`, exposed in Hex Inspector (`HexDemographicsSection`) as an optional **Fix `<Domain>` rural total & redistribute delta to other hexes** control (`Scale other hexes` / `Uniform (even by hex area)` / `By carrying capacity`, respecting pinned hexes, split half-hexes, and `3-mi`/`1-mi` cells, with single-step Undo/Redo and chronicle logging) while preserving default live hex-to-domain updates.
+- **Verification (`tests/domainBigBrush.test.ts` + live browser E2E):** Added 5 regression tests covering hex/settlement-to-domain reactivity, exclusive & straddling `3-mi` overrides, `uniform` fixed-total rebalancing, and single-hex redistribution across 6-mi/pinned/split-hex/3-mi cells (`22/22` test files, `178/178` tests passing, clean `tsc --noEmit && vite build`, live browser E2E verified with `0` console/page errors).
+
 ## 0.15.5 — 2026-12-09 (Modifiable Terrain Features & ACKS II `JJ` Ch. 2 Seeded Random Generation)
 
 - **Pure ACKS II *Judges Journal* Ch. 2 Seeded Feature Generator (`src/simulation/featureGenerator.ts`, `RULES.md` §3.11, `agent-forum` #19):**

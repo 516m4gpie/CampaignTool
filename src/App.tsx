@@ -151,7 +151,9 @@ import {
 } from './simulation/demographics';
 import {
   applyDomainBigBrush,
+  applyHexRuralRedistribution,
   type DomainBigBrushRequest,
+  type HexRuralRedistributionRequest,
 } from './simulation/domainBigBrush';
 import {
   computeDomainEconomies,
@@ -2545,8 +2547,12 @@ export function App() {
 
         const bits: string[] = [];
         if (request.applyRural) {
+          const curR = Math.round(result.plan.currentRuralTotal);
+          const nextR = Math.round(result.plan.plannedRuralTotal);
           bits.push(
-            `Rural ${Math.round(result.plan.currentRuralTotal).toLocaleString()} → ${Math.round(result.plan.plannedRuralTotal).toLocaleString()} fam`,
+            curR === nextR
+              ? `Redistributed ${nextR.toLocaleString()} rural fam (${request.ruralMode})`
+              : `Rural ${curR.toLocaleString()} → ${nextR.toLocaleString()} fam`,
           );
         }
         if (request.applyChurchPct) {
@@ -2597,6 +2603,56 @@ export function App() {
         parts.length > 0
           ? `Applied domain big-brush to ${domName} (${parts.join(', ')}).`
           : `Updated big-brush pins for ${domName}.`,
+      );
+    },
+    [hexGridConfig, calibration, withCampaignAutoEvent],
+  );
+
+  const handleRedistributeHexRuralWithinDomain = useCallback(
+    (request: HexRuralRedistributionRequest) => {
+      const domName =
+        worldPresentRef.current.domains.find((d) => d.id === request.domainId)?.name ??
+        request.domainId;
+
+      setWorldHistory((prev) => {
+        const domain = prev.present.domains.find((d) => d.id === request.domainId);
+        if (!domain) return prev;
+        const result = applyHexRuralRedistribution({
+          request,
+          domains: prev.present.domains,
+          territories: prev.present.domainTerritories,
+          settlements: prev.present.settlements,
+          hexLayers: prev.present.hexLayers,
+          baseConfig: hexGridConfig,
+          calibration,
+          demographicRules: prev.present.demographicRules,
+          mines: prev.present.mines,
+          miningRules: prev.present.miningRules,
+        });
+        if (
+          !result.redistributionPlan.canRedistribute ||
+          !result.redistributionPlan.brushPlan?.hasAnyChanges
+        ) {
+          return prev;
+        }
+        const bp = result.redistributionPlan.brushPlan;
+        const hexLabel = `(${request.coord.q},${request.coord.r})`;
+        return pushHistoryState(prev, {
+          ...prev.present,
+          hexLayers: result.hexLayers,
+          settlements: result.settlements,
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'demographics',
+            title: `Redistributed rural families in ${domain.name}`,
+            details: `Hex ${hexLabel} ${result.redistributionPlan.currentHexRawRural.toLocaleString()} → ${result.redistributionPlan.targetHexRawRural.toLocaleString()} fam · Domain ${result.redistributionPlan.fixedDomainRuralTotal.toLocaleString()} → ${Math.round(bp.plannedRuralTotal).toLocaleString()} fam (${request.redistributionMode})`,
+            domainId: domain.id,
+            coalesceKey: `hex-redistribute:${domain.id}:${request.resolution}:${hexLabel}`,
+          }),
+        });
+      });
+
+      setStatusToast(
+        `Set hex (${request.coord.q},${request.coord.r}) to ${Math.max(0, Math.round(request.targetHexRuralFamilies)).toLocaleString()} fam and redistributed remaining ${domName} rural families.`,
       );
     },
     [hexGridConfig, calibration, withCampaignAutoEvent],
@@ -4145,6 +4201,7 @@ export function App() {
             canUndo={worldHistory.past.length > 0}
             canRedo={worldHistory.future.length > 0}
             onUpdateSelectedHexes={handleUpdateSelectedHexes}
+            onRedistributeHexRuralWithinDomain={handleRedistributeHexRuralWithinDomain}
             onChangeDemographicRules={handleChangeDemographicRules}
             onChangeMiningRules={handleChangeMiningRules}
             onAssignDomainTargets={handleAssignDomainTargets}
