@@ -2297,6 +2297,50 @@ export function App() {
     [features, hexGridConfig, activeResolution, calibration],
   );
 
+  const mapImageSize = useMemo(
+    () => ({ width: mapImage.width, height: mapImage.height }),
+    [mapImage.width, mapImage.height],
+  );
+
+  const handleAddGeneratedFeatures = useCallback(
+    (generated: GeoFeatureRecord[], description: string) => {
+      if (generated.length === 0) return;
+
+      setWorldHistory((prev) => {
+        const existingIds = new Set(prev.present.features.map((f) => f.id));
+        const uniqueNew: GeoFeatureRecord[] = [];
+        for (let i = 0; i < generated.length; i++) {
+          let item = generated[i];
+          if (existingIds.has(item.id)) {
+            item = { ...item, id: `${item.id}-${Date.now().toString(36)}-${i}` };
+          }
+          existingIds.add(item.id);
+          uniqueNew.push(item);
+        }
+        if (uniqueNew.length === 0) return prev;
+
+        return pushHistoryState(prev, {
+          ...prev.present,
+          features: [...prev.present.features, ...uniqueNew],
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'territory',
+            title: `Generated ${uniqueNew.length} geographical feature${
+              uniqueNew.length === 1 ? '' : 's'
+            }`,
+            details: description,
+          }),
+        });
+      });
+
+      setShowFeatures(true);
+      if (generated.length === 1) {
+        setSelectedEntity({ kind: 'feature', id: generated[0].id });
+      }
+      setStatusToast(description);
+    },
+    [withCampaignAutoEvent],
+  );
+
   const handleUpdateFeature = useCallback(
     (id: string, patch: Partial<GeoFeatureRecord>) => {
       setWorldHistory((prev) =>
@@ -4096,6 +4140,7 @@ export function App() {
             isRecognizingSettlements={isRecognizingSettlements}
             hexGridConfig={hexGridConfig}
             calibration={calibration}
+            imageSize={mapImageSize}
             selectedCoords={selectedCoords}
             canUndo={worldHistory.past.length > 0}
             canRedo={worldHistory.future.length > 0}
@@ -4110,6 +4155,7 @@ export function App() {
             onUpdateSettlement={handleUpdateSettlement}
             onDeleteSettlement={handleDeleteSettlement}
             onAddFeatureOnHex={handleAddFeatureOnHex}
+            onAddGeneratedFeatures={handleAddGeneratedFeatures}
             onUpdateFeature={handleUpdateFeature}
             onDeleteFeature={handleDeleteFeature}
             onAddMineOnHex={handleAddMineOnHex}

@@ -21,8 +21,10 @@ import {
   type SettlementTypeId,
 } from '../campaign/worldEntities';
 import {
+  normalizeTags,
   parseTagInput,
   type HexResolutionMiles,
+  type MultiscaleHexLayers,
 } from '../campaign/hexData';
 import {
   formatHexCoord,
@@ -30,8 +32,9 @@ import {
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
+import type { Size } from '../map/viewport';
 import type { WorldEntityRef } from '../map/canvasRenderer';
-import type { DomainRecord } from '../politics/domains';
+import type { DomainRecord, DomainTerritoryPiece } from '../politics/domains';
 import {
   DEFAULT_DEMOGRAPHIC_RULES,
   isDefaultHumanRaceComposition,
@@ -39,6 +42,10 @@ import {
 } from '../simulation/demographicTypes';
 import { getSettlementFiscalRatesForDomain } from '../simulation/economy';
 import { RaceMixEditor } from './DemographicControls';
+import {
+  BulkOutlandsFeatureGenerator,
+  SingleHexFeatureGenerator,
+} from './FeatureGeneratorControls';
 import type { MapInteractionMode } from './MapViewport';
 
 // ---------------------------------------------------------------------------
@@ -781,36 +788,60 @@ function FeatureEditorCard({
         </div>
       </div>
 
-      {feature.category === 'custom' && (
-        <div className="two-col-inputs">
-          <div className="field-block">
-            <label htmlFor={`ftr-sublabel-${feature.id}`}>Custom type label</label>
-            <input
-              id={`ftr-sublabel-${feature.id}`}
-              type="text"
-              className="text-input"
-              value={feature.subtypeLabel}
-              onChange={(e) => onUpdate(feature.id, { subtypeLabel: e.target.value })}
-            />
-          </div>
-          <div className="field-block">
-            <label htmlFor={`ftr-color-${feature.id}`}>Marker color</label>
-            <input
-              id={`ftr-color-${feature.id}`}
-              type="color"
-              className="color-input"
-              value={color}
-              onChange={(e) => onUpdate(feature.id, { customColor: e.target.value })}
-            />
-          </div>
+      <div className="two-col-inputs">
+        <div className="field-block">
+          <label htmlFor={`ftr-sublabel-${feature.id}`}>Display type label</label>
+          <input
+            id={`ftr-sublabel-${feature.id}`}
+            type="text"
+            className="text-input"
+            value={feature.subtypeLabel}
+            onChange={(e) => onUpdate(feature.id, { subtypeLabel: e.target.value })}
+          />
         </div>
-      )}
+        <div className="field-block">
+          <div className="field-label-row">
+            <label htmlFor={`ftr-color-${feature.id}`}>Marker color</label>
+            {feature.customColor && (
+              <button
+                type="button"
+                className="btn btn-xxs"
+                onClick={() => onUpdate(feature.id, { customColor: null })}
+                title="Reset to default category/template color"
+              >
+                Default
+              </button>
+            )}
+          </div>
+          <input
+            id={`ftr-color-${feature.id}`}
+            type="color"
+            className="color-input"
+            value={color}
+            onChange={(e) => onUpdate(feature.id, { customColor: e.target.value })}
+          />
+        </div>
+      </div>
 
       {preset && (
         <p className="field-hint">
           {preset.summary} ({preset.sourceRef})
         </p>
       )}
+
+      <div className="field-block">
+        <label htmlFor={`ftr-tags-${feature.id}`}>Tags (comma-separated)</label>
+        <input
+          id={`ftr-tags-${feature.id}`}
+          type="text"
+          className="text-input"
+          placeholder="e.g. ore:gold, ruin, quest-hook…"
+          value={feature.tags.join(', ')}
+          onChange={(e) =>
+            onUpdate(feature.id, { tags: normalizeTags(parseTagInput(e.target.value)) })
+          }
+        />
+      </div>
 
       <div className="field-block">
         <label htmlFor={`ftr-notes-${feature.id}`}>GM Notes</label>
@@ -837,10 +868,16 @@ function FeatureEditorCard({
 
 export interface HexSettlementsAndFeaturesSectionProps {
   coord: AxialCoord;
+  activeResolution?: HexResolutionMiles;
+  hexLayers?: MultiscaleHexLayers;
+  allFeatures?: readonly GeoFeatureRecord[];
   hexSettlements: readonly SettlementRecord[];
   hexFeatures: readonly GeoFeatureRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   domains?: readonly DomainRecord[];
+  domainTerritories?: readonly DomainTerritoryPiece[];
+  hexGridConfig?: HexGridConfig;
+  calibration?: ScaleCalibration;
   demographicRules?: DemographicRulesConfig;
   resolveSettlementDomain?: (settlement: SettlementRecord) => DomainRecord | null;
   resolveSettlementDomainName?: (settlement: SettlementRecord) => string | null;
@@ -856,6 +893,7 @@ export interface HexSettlementsAndFeaturesSectionProps {
     subtypeLabel: string,
     name: string,
   ) => void;
+  onAddGeneratedFeatures?: (features: GeoFeatureRecord[], description: string) => void;
   onUpdateFeature: (id: string, patch: Partial<GeoFeatureRecord>) => void;
   onDeleteFeature: (id: string) => void;
   onFocusEntity: (entity: WorldEntityRef) => void;
@@ -863,10 +901,16 @@ export interface HexSettlementsAndFeaturesSectionProps {
 
 export function HexSettlementsAndFeaturesSection({
   coord,
+  activeResolution = 6,
+  hexLayers,
+  allFeatures,
   hexSettlements,
   hexFeatures,
   customFeatureTemplates,
   domains = [],
+  domainTerritories = [],
+  hexGridConfig,
+  calibration,
   demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
   resolveSettlementDomain,
   resolveSettlementDomainName,
@@ -876,6 +920,7 @@ export function HexSettlementsAndFeaturesSection({
   onUpdateSettlement,
   onDeleteSettlement,
   onAddFeatureOnHex,
+  onAddGeneratedFeatures,
   onUpdateFeature,
   onDeleteFeature,
   onFocusEntity,
@@ -884,8 +929,12 @@ export function HexSettlementsAndFeaturesSection({
   const [newFeatSubtypeId, setNewFeatSubtypeId] = useState<string>('valuable:ruin');
   const [newFeatName, setNewFeatName] = useState<string>('');
   const [showAddFeatureForm, setShowAddFeatureForm] = useState<boolean>(false);
+  const [showRandomGenForm, setShowRandomGenForm] = useState<boolean>(false);
 
   const hasSettlement = hexSettlements.length > 0;
+  const canGenerateRandom = Boolean(
+    hexLayers && hexGridConfig && calibration && onAddGeneratedFeatures,
+  );
 
   const handleCategorySelect = (nextCat: FeatureCategory) => {
     setNewFeatCategory(nextCat);
@@ -999,16 +1048,46 @@ export function HexSettlementsAndFeaturesSection({
           </div>
         )}
 
-        {!showAddFeatureForm ? (
-          <button
-            id="open-add-feature-btn"
-            type="button"
-            className="btn btn-full"
-            onClick={() => setShowAddFeatureForm(true)}
-          >
-            + Add Geographical Feature
-          </button>
-        ) : (
+        {!showAddFeatureForm && !showRandomGenForm && (
+          <div className={canGenerateRandom ? 'two-col-inputs' : undefined}>
+            <button
+              id="open-add-feature-btn"
+              type="button"
+              className="btn btn-full"
+              onClick={() => setShowAddFeatureForm(true)}
+            >
+              + Add Feature
+            </button>
+            {canGenerateRandom && (
+              <button
+                id="toggle-hex-feature-gen-btn"
+                type="button"
+                className="btn btn-full"
+                onClick={() => setShowRandomGenForm(true)}
+                title="Roll seeded random ACKS II Judges Journal terrain features & lairs for this hex"
+              >
+                Roll Random (JJ)
+              </button>
+            )}
+          </div>
+        )}
+
+        {showRandomGenForm && hexLayers && hexGridConfig && calibration && onAddGeneratedFeatures && (
+          <SingleHexFeatureGenerator
+            coord={coord}
+            activeResolution={activeResolution}
+            hexLayers={hexLayers}
+            existingFeatures={allFeatures ?? hexFeatures}
+            domains={domains}
+            territories={domainTerritories}
+            baseConfig={hexGridConfig}
+            calibration={calibration}
+            onAddGeneratedFeatures={onAddGeneratedFeatures}
+            onClose={() => setShowRandomGenForm(false)}
+          />
+        )}
+
+        {showAddFeatureForm && (
           <div id="add-feature-form" className="entity-card">
             <div className="field-block">
               <label htmlFor="new-feature-category">Feature category</label>
@@ -1118,6 +1197,10 @@ export interface WorldEntitiesOverviewSectionProps {
   activeResolution: HexResolutionMiles;
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
+  imageSize?: Size;
+  hexLayers?: MultiscaleHexLayers;
+  domains?: readonly DomainRecord[];
+  domainTerritories?: readonly DomainTerritoryPiece[];
   showSettlements: boolean;
   showFeatures: boolean;
   interactionMode: MapInteractionMode;
@@ -1127,6 +1210,7 @@ export interface WorldEntitiesOverviewSectionProps {
   onRecognizeSettlements: () => void;
   onChangeInteractionMode: (mode: MapInteractionMode) => void;
   onSelectEntityFromDirectory: (entity: WorldEntityRef) => void;
+  onAddGeneratedFeatures?: (features: GeoFeatureRecord[], description: string) => void;
   onAddCustomTemplate: (name: string, color: string, summary: string) => void;
   onUpdateCustomTemplate: (id: string, patch: Partial<CustomFeatureTemplate>) => void;
   onDeleteCustomTemplate: (id: string) => void;
@@ -1139,6 +1223,10 @@ export function WorldEntitiesOverviewSection({
   activeResolution,
   hexGridConfig,
   calibration,
+  imageSize,
+  hexLayers,
+  domains = [],
+  domainTerritories = [],
   showSettlements,
   showFeatures,
   interactionMode,
@@ -1148,12 +1236,14 @@ export function WorldEntitiesOverviewSection({
   onRecognizeSettlements,
   onChangeInteractionMode,
   onSelectEntityFromDirectory,
+  onAddGeneratedFeatures,
   onAddCustomTemplate,
   onUpdateCustomTemplate,
   onDeleteCustomTemplate,
 }: WorldEntitiesOverviewSectionProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [featureFilter, setFeatureFilter] = useState<'all' | FeatureCategory>('all');
+  const [showBulkGen, setShowBulkGen] = useState(false);
   const [tplName, setTplName] = useState('');
   const [tplColor, setTplColor] = useState('#5aa9d6');
   const [tplSummary, setTplSummary] = useState('');
@@ -1321,26 +1411,54 @@ export function WorldEntitiesOverviewSection({
         )}
       </section>
 
-      {/* Geographical Features Directory */}
+      {/* Geographical Features Directory & Bulk Outlands Generation */}
       <section className="drawer-section">
         <div className="field-label-row">
           <h3 className="section-heading">Geographical Features ({features.length})</h3>
-          <select
-            aria-label="Filter features by category"
-            className="select-input select-input--compact"
-            value={featureFilter}
-            onChange={(e) =>
-              setFeatureFilter(e.target.value as 'all' | FeatureCategory)
-            }
-          >
-            <option value="all">All</option>
-            {FEATURE_CATEGORY_CATALOG.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.shortLabel}
-              </option>
-            ))}
-          </select>
+          <div className="section-header-badges">
+            {imageSize && hexLayers && onAddGeneratedFeatures && (
+              <button
+                id="toggle-bulk-feature-gen-btn"
+                type="button"
+                className={`btn btn-xs${showBulkGen ? ' btn-toggled' : ''}`}
+                aria-expanded={showBulkGen}
+                onClick={() => setShowBulkGen((prev) => !prev)}
+                title="Seeded non-destructive bulk feature generation for outland (non-civilized) hexes"
+              >
+                {showBulkGen ? 'Hide Generator' : 'Generate Outlands'}
+              </button>
+            )}
+            <select
+              aria-label="Filter features by category"
+              className="select-input select-input--compact"
+              value={featureFilter}
+              onChange={(e) =>
+                setFeatureFilter(e.target.value as 'all' | FeatureCategory)
+              }
+            >
+              <option value="all">All</option>
+              {FEATURE_CATEGORY_CATALOG.map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.shortLabel}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
+
+        {showBulkGen && imageSize && hexLayers && onAddGeneratedFeatures && (
+          <BulkOutlandsFeatureGenerator
+            imageSize={imageSize}
+            hexLayers={hexLayers}
+            existingFeatures={features}
+            domains={domains}
+            territories={domainTerritories}
+            baseConfig={hexGridConfig}
+            calibration={calibration}
+            onAddGeneratedFeatures={onAddGeneratedFeatures}
+            onClose={() => setShowBulkGen(false)}
+          />
+        )}
 
         {filteredFeatures.length > 0 ? (
           <div id="feature-directory-list" className="entity-directory-list">
@@ -1379,7 +1497,8 @@ export function WorldEntitiesOverviewSection({
         ) : (
           <p className="field-hint">
             No geographical features placed yet. Select any hex to add Judges Journal
-            Valuable, Unique, Dangerous, Lair, or Custom features.
+            Valuable, Unique, Dangerous, Lair, or Custom features—or click{' '}
+            <em>Generate Outlands</em> above.
           </p>
         )}
       </section>
@@ -1395,33 +1514,45 @@ export function WorldEntitiesOverviewSection({
         {customFeatureTemplates.length > 0 && (
           <div className="entity-card-stack">
             {customFeatureTemplates.map((tpl) => (
-              <div key={tpl.id} className="template-row">
-                <input
-                  type="color"
-                  className="color-input color-input--sm"
-                  aria-label={`Color for ${tpl.name}`}
-                  value={tpl.color}
-                  onChange={(e) =>
-                    onUpdateCustomTemplate(tpl.id, { color: e.target.value })
-                  }
-                />
+              <div key={tpl.id} className="entity-card">
+                <div className="template-row">
+                  <input
+                    type="color"
+                    className="color-input color-input--sm"
+                    aria-label={`Color for ${tpl.name}`}
+                    value={tpl.color}
+                    onChange={(e) =>
+                      onUpdateCustomTemplate(tpl.id, { color: e.target.value })
+                    }
+                  />
+                  <input
+                    type="text"
+                    className="text-input"
+                    aria-label={`Template name ${tpl.name}`}
+                    value={tpl.name}
+                    onChange={(e) =>
+                      onUpdateCustomTemplate(tpl.id, { name: e.target.value })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-subtle-danger"
+                    aria-label={`Delete custom feature type ${tpl.name}`}
+                    onClick={() => onDeleteCustomTemplate(tpl.id)}
+                  >
+                    ×
+                  </button>
+                </div>
                 <input
                   type="text"
                   className="text-input"
-                  aria-label={`Template name ${tpl.name}`}
-                  value={tpl.name}
+                  aria-label={`Template summary ${tpl.name}`}
+                  placeholder="Optional description…"
+                  value={tpl.summary}
                   onChange={(e) =>
-                    onUpdateCustomTemplate(tpl.id, { name: e.target.value })
+                    onUpdateCustomTemplate(tpl.id, { summary: e.target.value })
                   }
                 />
-                <button
-                  type="button"
-                  className="btn btn-xs btn-subtle-danger"
-                  aria-label={`Delete custom feature type ${tpl.name}`}
-                  onClick={() => onDeleteCustomTemplate(tpl.id)}
-                >
-                  ×
-                </button>
               </div>
             ))}
           </div>

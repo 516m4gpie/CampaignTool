@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.15.5 — 2026-12-09 (Modifiable Terrain Features & ACKS II `JJ` Ch. 2 Seeded Random Generation)
+
+- **Pure ACKS II *Judges Journal* Ch. 2 Seeded Feature Generator (`src/simulation/featureGenerator.ts`, `RULES.md` §3.11, `agent-forum` #19):**
+  - Implemented deterministic seeded generation (`planSingleHexFeatureGeneration`, `planBulkOutlandsFeatureGeneration`, `enumerateMapHexesInBounds`) following verified ACKS II 2nd Printing *Judges Journal* pp. 44, 63–69, 71–78:
+    - Terrain *Lairs per Hex* table (`1d3`..`2d8`, `water` exempt), `JJ` p. 69 `1d10` substitution (`50%` Lair / `20%` Valuable / `20%` Dangerous / `10%` Unique, or `2:2:1` terrain-only mode), and selectable claimed-outland scaling (`Full 100%` / `JJ p. 69 Max 66%/50%/33%` / `Unclaimed only`).
+    - Exact `1d12` Valuable, Dangerous, and Unique Terrain Encounter tables with verified `Double` escalation rules (Valuable/Dangerous `12` + any reroll `12` → discards both and rolls 1× Unique; Unique `12` → rolls 2× Unique ignoring further `12`s), plus `Awful Despoiling`, `Lesser Terrain`, `1d100` Ore (auto-integrated with Stage 10 `economy.ts` `inferOreGradeFromFeatures`), `1d20` Ruin, `Place of Power`, `Magical Resource`, `Complex Map`, and `JJ` p. 44 `1d20` Monster Rarity.
+  - Strict non-destructive bulk outlands guarantee: bulk generation targets non-civilized 6-mile hexes (`edited_outlands`, `all_map_outlands`, or `selected_outlands`), skipping civilized hexes, Civilized-domain hexes, water hexes (when enabled), and every 6-mile hex already holding ≥ 1 feature at any resolution.
+- **Modifiable Features & Generator UI (`src/components/WorldEntitiesSection.tsx`, `src/components/FeatureGeneratorControls.tsx`, `src/components/HexInspectorPanel.tsx`, `src/App.tsx`):**
+  - Made every geographical feature (built-in Judges Journal AND custom) fully editable in `FeatureEditorCard`: feature name, category, encounter/type, custom display type label, marker color override (with 1-click **Default** reset), comma-separated tags, and GM notes; added inline summary editing on `CustomFeatureTemplate` cards.
+  - Added inspectable **Roll Random (JJ)** (`SingleHexFeatureGenerator`) inside single-hex **Geographical Features** and **Generate Outlands** (`BulkOutlandsFeatureGenerator`) inside **World Directory** and multi-hex selection views, wired through atomic `handleAddGeneratedFeatures` in `App.tsx` (1-step Undo/Redo + Campaign Mode chronicle logging).
+- **Verification (`tests/featureGenerator.test.ts` + live browser E2E):** Added 8 deterministic unit tests covering `JJ` pp. 64/66/68 `Double` escalation, `1d100` Ore → Stage 10 `economy.ts` integration, `1d20` Monster Rarity, water exemption & settled multipliers, single-hex containment, bulk non-destructive idempotency, and `v11` persistence (`22/22` test files, `173/173` tests passing, clean `tsc --noEmit && vite build`, live browser E2E verified with `0` console/page errors).
+
 ## 0.15.4 — 2026-12-09 (Domain Big Brush: Peasant Serfdom Mix & Racial Composition)
 
 - **Domain-Level Serfdom Mix & Racial Composition (`src/simulation/domainBigBrush.ts`, `src/components/DomainBigBrushControls.tsx`, `src/App.tsx`, `src/index.css`):**

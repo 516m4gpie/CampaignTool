@@ -25,6 +25,7 @@ import {
   type SettlementRecord,
 } from '../campaign/worldEntities';
 import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
+import type { Size } from '../map/viewport';
 import { resolveHexAtResolution, type ResolvedHexView } from '../geometry/multiscale';
 import type { HexHalfSide, HexSplitAxis } from '../geometry/polygonIntersection';
 import type { WorldEntityRef } from '../map/canvasRenderer';
@@ -53,6 +54,7 @@ import {
   HexDemographicsSection,
 } from './DemographicControls';
 import { HexLandValueSection } from './EconomyControls';
+import { BulkOutlandsFeatureGenerator } from './FeatureGeneratorControls';
 import {
   HexMinesSection,
   MinesOverviewSection,
@@ -88,6 +90,7 @@ interface HexInspectorPanelProps {
   isRecognizingSettlements: boolean;
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
+  imageSize?: Size;
   selectedCoords: readonly AxialCoord[];
   canUndo: boolean;
   canRedo: boolean;
@@ -112,6 +115,7 @@ interface HexInspectorPanelProps {
     subtypeLabel: string,
     name: string,
   ) => void;
+  onAddGeneratedFeatures?: (features: GeoFeatureRecord[], description: string) => void;
   onUpdateFeature: (id: string, patch: Partial<GeoFeatureRecord>) => void;
   onDeleteFeature: (id: string) => void;
   onAddMineOnHex?: (coord: AxialCoord, depositType: MineDepositType) => void;
@@ -172,6 +176,7 @@ export function HexInspectorPanel({
   isRecognizingSettlements,
   hexGridConfig,
   calibration,
+  imageSize,
   selectedCoords,
   canUndo,
   canRedo,
@@ -186,6 +191,7 @@ export function HexInspectorPanel({
   onUpdateSettlement,
   onDeleteSettlement,
   onAddFeatureOnHex,
+  onAddGeneratedFeatures,
   onUpdateFeature,
   onDeleteFeature,
   onAddMineOnHex,
@@ -212,6 +218,7 @@ export function HexInspectorPanel({
   const [tagInput, setTagInput] = useState('');
   const [bulkNoteInput, setBulkNoteInput] = useState('');
   const [confirmResetCampaign, setConfirmResetCampaign] = useState(false);
+  const [showSelectedBulkGen, setShowSelectedBulkGen] = useState(false);
   const [assignDomainId, setAssignDomainId] = useState<string>(
     activeDomainId ?? domains[0]?.id ?? '',
   );
@@ -421,6 +428,10 @@ export function HexInspectorPanel({
               activeResolution={activeResolution}
               hexGridConfig={hexGridConfig}
               calibration={calibration}
+              imageSize={imageSize}
+              hexLayers={hexLayers}
+              domains={domains}
+              domainTerritories={domainTerritories}
               showSettlements={showSettlements}
               showFeatures={showFeatures}
               interactionMode={interactionMode}
@@ -430,6 +441,7 @@ export function HexInspectorPanel({
               onRecognizeSettlements={onRecognizeSettlements}
               onChangeInteractionMode={onChangeInteractionMode}
               onSelectEntityFromDirectory={onSelectEntityFromDirectory}
+              onAddGeneratedFeatures={onAddGeneratedFeatures}
               onAddCustomTemplate={onAddCustomTemplate}
               onUpdateCustomTemplate={onUpdateCustomTemplate}
               onDeleteCustomTemplate={onDeleteCustomTemplate}
@@ -1094,10 +1106,16 @@ export function HexInspectorPanel({
             {isSingle && singleView && (
               <HexSettlementsAndFeaturesSection
                 coord={singleView.coord}
+                activeResolution={activeResolution}
+                hexLayers={hexLayers}
+                allFeatures={features}
                 hexSettlements={singleHexSettlements}
                 hexFeatures={singleHexFeatures}
                 customFeatureTemplates={customFeatureTemplates}
                 domains={domains}
+                domainTerritories={domainTerritories}
+                hexGridConfig={hexGridConfig}
+                calibration={calibration}
                 demographicRules={demographicRules}
                 resolveSettlementDomain={(stl) => {
                   const hit = findDirectDomainAtPoint(
@@ -1123,10 +1141,48 @@ export function HexInspectorPanel({
                 onUpdateSettlement={onUpdateSettlement}
                 onDeleteSettlement={onDeleteSettlement}
                 onAddFeatureOnHex={onAddFeatureOnHex}
+                onAddGeneratedFeatures={onAddGeneratedFeatures}
                 onUpdateFeature={onUpdateFeature}
                 onDeleteFeature={onDeleteFeature}
                 onFocusEntity={onFocusEntity}
               />
+            )}
+
+            {!isSingle && imageSize && onAddGeneratedFeatures && (
+              <section className="drawer-section">
+                <div className="field-label-row">
+                  <h3 className="section-heading">Geographical Features (Bulk)</h3>
+                  <button
+                    id="toggle-selected-bulk-feature-gen-btn"
+                    type="button"
+                    className={`btn btn-xs${showSelectedBulkGen ? ' btn-toggled' : ''}`}
+                    onClick={() => setShowSelectedBulkGen((prev) => !prev)}
+                  >
+                    {showSelectedBulkGen ? 'Hide Generator' : 'Generate Outlands'}
+                  </button>
+                </div>
+                {showSelectedBulkGen ? (
+                  <BulkOutlandsFeatureGenerator
+                    imageSize={imageSize}
+                    hexLayers={hexLayers}
+                    existingFeatures={features}
+                    domains={domains}
+                    territories={domainTerritories}
+                    baseConfig={hexGridConfig}
+                    calibration={calibration}
+                    selectedCoords={selectedCoords}
+                    selectedResolution={activeResolution}
+                    defaultScope="selected_outlands"
+                    onAddGeneratedFeatures={onAddGeneratedFeatures}
+                    onClose={() => setShowSelectedBulkGen(false)}
+                  />
+                ) : (
+                  <p className="field-hint">
+                    Generate seeded Judges Journal terrain features &amp; lairs across the
+                    non-civilized hexes in this selection without overwriting existing features.
+                  </p>
+                )}
+              </section>
             )}
 
             {/* Stage 9 Mines & Quarries on Single Selected Hex */}

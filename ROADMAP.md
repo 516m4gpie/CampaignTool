@@ -24,7 +24,10 @@ Stages follow `PROJECT.md` Section 16. Only explicitly authorized stages are imp
 
 Rule details live in `RULES.md` §3–4.
 
-- **Modifiable terrain features + random generation** (fits after Stage 5 / with Stage 9): every geographical feature (Judges Journal and custom) remains fully editable; add seeded random generation of terrain features (a) for one selected hex and (b) in bulk for all outland (non-civilized) hexes. Civilized hexes may still hold features (manually placed); bulk generation must not overwrite existing features.
+- **Modifiable terrain features + random generation** — **Completed (2026-12-09, backwards-compatible `schemaVersion: 11`):**
+  - Made every geographical feature (built-in Judges Journal AND custom) fully editable in `FeatureEditorCard` (name, category, encounter/type, custom display label, marker color override + Default reset, tags, and GM notes) plus inline summary editing on `CustomFeatureTemplate`s.
+  - Added pure seeded ACKS II `JJ` Chapter 2 generator (`src/simulation/featureGenerator.ts`, verified in `agent-forum` #19) implementing exact `JJ` p. 69 *Lairs per Hex* & `1d10` substitution, exact `1d12` Valuable / Dangerous / Unique tables with `Double` escalation (`JJ` pp. 64, 66, 68), `1d100` Ore (auto-integrated with Stage 10 `inferOreGradeFromFeatures`), `1d20` Ruin, `Place of Power`, `Magical Resource`, `Complex Map`, and `JJ` p. 44 `1d20` Monster Rarity.
+  - Added inspectable single-hex (`Roll Random (JJ)`) and strictly non-destructive bulk outlands (`Generate Outlands` across edited, all-map, or selected non-civilized 6-mi hexes; skipping civilized, water, and existing-feature hexes) controls with 1-click Undo/Redo (`src/components/FeatureGeneratorControls.tsx`).
 - **Transitional / Semi-Barbarian Domains & Senatorial Republic Layer (`RR` pp. 354–358)** — **Completed (2026-12-04, `schemaVersion: 11`).**
 - **C1028 independent city morale & demographic simulation** — **Completed in Stage 11 (`schemaVersion: 10`).**
 - **Side-project — Historical productivity of medieval mining** (pre-Stage 9 research): **Completed, GM-Ratified & Implemented in Stage 9 (`schemaVersion: 7`).** Audited Alex Macris's ACKS II economic design methodology (`agent-forum` #14) and implemented all 7 ratified dials from `docs/HUMAN_MINING_AND_BERGRECHT.md` §8.
