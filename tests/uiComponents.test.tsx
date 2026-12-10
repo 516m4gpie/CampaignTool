@@ -4,9 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DraftNumberInput } from '../src/components/DraftNumberInput';
 import { RaceMixEditor } from '../src/components/DemographicControls';
+import { HexLandValueSection } from '../src/components/EconomyControls';
 import { MapViewport, type MapInteractionMode } from '../src/components/MapViewport';
 import { App } from '../src/App';
-import { createEmptyMultiscaleLayers } from '../src/campaign/hexData';
+import {
+  createDefaultHexRecord,
+  createEmptyMultiscaleLayers,
+  updateHexRecords,
+  type HexRecord,
+  type MultiscaleHexLayers,
+} from '../src/campaign/hexData';
 import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID } from '../src/geometry/hexGrid';
 import type { LoadedMapImage } from '../src/map/imageLoader';
 import type { RaceComposition } from '../src/simulation/demographicTypes';
@@ -559,5 +566,116 @@ describe('App end-to-end smoke workflow (with lazy-loaded drawers)', () => {
     await waitFor(() => {
       expect(document.getElementById('hex-inspector-panel')).not.toBeNull();
     });
+  });
+});
+
+describe('HexLandValueSection manual Land Value editing (single & bulk)', () => {
+  it('allows setting and clearing a manual Land Value (e.g. 6) on a single hex', () => {
+    function Harness() {
+      const [layers, setLayers] = useState<MultiscaleHexLayers>(() =>
+        createEmptyMultiscaleLayers(),
+      );
+      return (
+        <HexLandValueSection
+          activeResolution={6}
+          selectedCoords={[{ q: 2, r: 3 }]}
+          hexLayers={layers}
+          features={[]}
+          hexGridConfig={ARRAT_DEFAULT_HEX_GRID}
+          calibration={ARRAT_DEFAULT_CALIBRATION}
+          onUpdateSelectedHexes={(updater: (current: HexRecord) => HexRecord) =>
+            setLayers((prev) => ({
+              ...prev,
+              hexes6mi: updateHexRecords(prev.hexes6mi, [{ q: 2, r: 3 }], updater),
+            }))
+          }
+        />
+      );
+    }
+
+    render(<Harness />);
+    const lvInput = document.getElementById('hex-lv-override-input') as HTMLInputElement;
+    fireEvent.focus(lvInput);
+    fireEvent.change(lvInput, { target: { value: '6' } });
+    fireEvent.blur(lvInput);
+
+    expect(document.getElementById('hex-effective-lv-badge')?.textContent).toContain('LV 6 gp/fam');
+
+    // Clear removes override cleanly
+    fireEvent.click(document.getElementById('clear-hex-lv-override-btn')!);
+    expect(document.getElementById('clear-hex-lv-override-btn')).toBeNull();
+    expect((document.getElementById('hex-lv-override-input') as HTMLInputElement).value).toBe('');
+  });
+
+  it('allows setting Land Value (e.g. 6) across all selected hexes while preserving underlying rolls', () => {
+    const coords = [
+      { q: 0, r: 0 },
+      { q: 1, r: 0 },
+      { q: 2, r: 0 },
+    ];
+    let latestLayers: MultiscaleHexLayers = {
+      ...createEmptyMultiscaleLayers(),
+      hexes6mi: {
+        '0,0': {
+          ...createDefaultHexRecord({ q: 0, r: 0 }),
+          terrain: 'plains',
+          civilized: true,
+          landValue: {
+            baseRoll: 8,
+            rolledFormula: '3d3',
+            oreMode: 'bta_mines',
+            jjOreGrade: null,
+            improvementBonus: 0,
+            landValueOverride: null,
+          },
+        },
+      },
+    };
+
+    function Harness() {
+      const [layers, setLayers] = useState<MultiscaleHexLayers>(latestLayers);
+      return (
+        <HexLandValueSection
+          activeResolution={6}
+          selectedCoords={coords}
+          hexLayers={layers}
+          features={[]}
+          hexGridConfig={ARRAT_DEFAULT_HEX_GRID}
+          calibration={ARRAT_DEFAULT_CALIBRATION}
+          onUpdateSelectedHexes={(updater: (current: HexRecord) => HexRecord) =>
+            setLayers((prev) => {
+              const next: MultiscaleHexLayers = {
+                ...prev,
+                hexes6mi: updateHexRecords(prev.hexes6mi, coords, updater),
+              };
+              latestLayers = next;
+              return next;
+            })
+          }
+        />
+      );
+    }
+
+    render(<Harness />);
+    const bulkInput = document.getElementById('bulk-set-lv-input') as HTMLInputElement;
+    const applyBtn = document.getElementById('bulk-apply-lv-btn') as HTMLButtonElement;
+    expect(applyBtn.disabled).toBe(true);
+
+    fireEvent.focus(bulkInput);
+    fireEvent.change(bulkInput, { target: { value: '6' } });
+    expect(applyBtn.disabled).toBe(false);
+    fireEvent.click(applyBtn);
+
+    expect(latestLayers.hexes6mi['0,0']?.landValue?.landValueOverride).toBe(6);
+    expect(latestLayers.hexes6mi['0,0']?.landValue?.baseRoll).toBe(8);
+    expect(latestLayers.hexes6mi['1,0']?.landValue?.landValueOverride).toBe(6);
+    expect(latestLayers.hexes6mi['2,0']?.landValue?.landValueOverride).toBe(6);
+
+    // Clear Overrides clears all overrides while preserving existing baseRoll on (0,0)
+    fireEvent.click(document.getElementById('bulk-clear-lv-override-btn')!);
+    expect(latestLayers.hexes6mi['0,0']?.landValue?.landValueOverride).toBeNull();
+    expect(latestLayers.hexes6mi['0,0']?.landValue?.baseRoll).toBe(8);
+    expect(latestLayers.hexes6mi['1,0']?.landValue).toBeUndefined();
+    expect(latestLayers.hexes6mi['2,0']?.landValue).toBeUndefined();
   });
 });

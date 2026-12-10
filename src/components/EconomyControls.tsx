@@ -24,6 +24,7 @@ import {
   rollHexLandValue,
 } from '../simulation/economy';
 import { formatGp } from '../utils/formatters';
+import { DraftNumberInput, parseDraftNumber } from './DraftNumberInput';
 
 function formatNum(value: number): string {
   if (!Number.isFinite(value)) return '0';
@@ -58,6 +59,7 @@ export function HexLandValueSection({
   onUpdateSelectedHexes,
 }: HexLandValueSectionProps) {
   const [rollNonce, setRollNonce] = useState(1);
+  const [bulkLvValue, setBulkLvValue] = useState<number | null>(null);
 
   const isSingle = selectedCoords.length === 1;
   const singleCoord = isSingle ? selectedCoords[0] : null;
@@ -132,6 +134,15 @@ export function HexLandValueSection({
     });
   };
 
+  const handleApplyBulkLv = (valueToApply: number | null = bulkLvValue) => {
+    if (valueToApply === null || !Number.isFinite(valueToApply)) return;
+    const clamped = Math.max(0, valueToApply);
+    patchLandValue((lv) => ({
+      ...lv,
+      landValueOverride: clamped,
+    }));
+  };
+
   if (selectedCoords.length === 0) return null;
 
   if (!isSingle) {
@@ -148,11 +159,49 @@ export function HexLandValueSection({
           <code>2d3</code>, Water <code>0</code>.
         </p>
 
+        <div className="field-block">
+          <label htmlFor="bulk-set-lv-input">Set Land Value for Selected Hexes (gp/fam)</label>
+          <div className="input-inline">
+            <DraftNumberInput
+              id="bulk-set-lv-input"
+              min={0}
+              step={0.5}
+              allowEmpty
+              placeholder="e.g. 6"
+              className="num-input"
+              value={bulkLvValue}
+              onCommit={(val) => setBulkLvValue(val)}
+              onCommitEmpty={() => setBulkLvValue(null)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const parsed = parseDraftNumber(
+                    e.currentTarget.value,
+                    { min: 0, allowEmpty: true },
+                    'commit',
+                  );
+                  if (parsed.kind === 'valid') {
+                    handleApplyBulkLv(parsed.value);
+                  }
+                }
+              }}
+            />
+            <button
+              id="bulk-apply-lv-btn"
+              type="button"
+              className="btn btn-xs btn-primary"
+              disabled={bulkLvValue === null}
+              onClick={() => handleApplyBulkLv()}
+            >
+              Set LV ({selectedCoords.length})
+            </button>
+          </div>
+        </div>
+
         <div className="button-row">
           <button
             id="bulk-roll-land-value-btn"
             type="button"
-            className="btn btn-xs btn-primary"
+            className="btn btn-xs"
             onClick={handleRollSelected}
           >
             Roll Land Value ({selectedCoords.length})
@@ -375,11 +424,11 @@ export function HexLandValueSection({
             </button>
           )}
         </div>
-        <input
+        <DraftNumberInput
           id="hex-lv-override-input"
-          type="number"
           min={0}
           step={0.5}
+          allowEmpty
           placeholder={
             singleBreakdown.isInherited && singleBreakdown.isOverridden
               ? `Inherited override (${singleBreakdown.effectiveLV} gp)`
@@ -389,20 +438,20 @@ export function HexLandValueSection({
           value={
             !singleBreakdown.isInherited && currentLvData.landValueOverride !== null
               ? currentLvData.landValueOverride
-              : ''
+              : null
           }
-          onChange={(e) => {
-            const raw = e.target.value.trim();
-            if (raw === '') {
-              patchLandValue((lv) => ({ ...lv, landValueOverride: null }));
-              return;
-            }
-            const parsed = Number.parseFloat(raw);
+          onCommit={(val) =>
             patchLandValue((lv) => ({
               ...lv,
-              landValueOverride: Number.isFinite(parsed) ? Math.max(0, parsed) : null,
-            }));
-          }}
+              landValueOverride: Math.max(0, val),
+            }))
+          }
+          onCommitEmpty={() =>
+            patchLandValue((lv) => ({
+              ...lv,
+              landValueOverride: null,
+            }))
+          }
         />
       </div>
     </section>

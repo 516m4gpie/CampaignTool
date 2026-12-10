@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.13 — 2026-12-10 (Manual Bulk & Single-Hex Land Value Override Controls)
+
+- **Hex Land Value Editor (`src/components/EconomyControls.tsx`):**
+  - Added a bulk **Set Land Value for Selected Hexes (gp/fam)** control (`#bulk-set-lv-input` + `#bulk-apply-lv-btn`, also triggered on `Enter`) in multi-hex selection mode so the GM can set any custom Land Value (e.g. `6`) across all selected hexes in one atomic undoable action while preserving underlying roll/ore/improvement data and supporting **Clear Overrides**.
+  - Upgraded the single-hex **GM Land Value Override** field (`#hex-lv-override-input`) to `DraftNumberInput` (`allowEmpty`, `min={0}`, `step={0.5}`) for consistent ergonomic typing and clearing.
+- **Verification (`tests/uiComponents.test.tsx`):** Added UI tests verifying single-hex and multi-hex manual Land Value setting, underlying roll preservation, and override clearing.
+
 ## 0.15.12 — 2026-12-10 (Code Review Wave 5: Complete Low-Severity Polish, Accessibility & Hygiene — L-01..L-17)
 
 - **UI Confirmations, Accessibility & Controls (`AutosaveBanner.tsx`, `CampaignClockPanel.tsx`, `DemographicControls.tsx`, `DomainBigBrushControls.tsx`, `DomainsPanel.tsx`, `EconomyControls.tsx`, `FeatureGeneratorControls.tsx`, `GridControlsPanel.tsx`, `MapSetupPanel.tsx`, `MiningControls.tsx`, `RulersPanel.tsx`, `SenateControls.tsx`, `SettlementsPanel.tsx`, `WorldEntitiesSection.tsx`, `src/index.css`):**
