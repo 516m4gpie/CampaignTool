@@ -1,43 +1,81 @@
 # C1028 — ACKS II Campaign Map Viewer
 
-Local, single-user GM application for the C1028 (Arrat) ACKS II campaign.
+Local, single-user GM application for the C1028 (Arrat) ACKS II campaign, supporting multiscale political mapping, domain administration, demographics, mining, fiscal ledgers, and campaign time tracking.
 
-**Current increment (Stages 0–12 + Transitional & Senatorial — schema v11):** Interactive map viewer with calibrated non-nesting **6-mile, 3-mile, and 1-mile** hex grids, hex editing, settlements with stronghold values and independent large-city morale, geographical features, domains (`regular`, `barbarian`, `transitional`, `dwarven`, `elven`) with full/half-hex territories, Senatorial Republic governance (factions, leading senators, influence votes, and dispute handling), character rulers (levels, Charisma, proficiencies, personal unions), domain-level vassalage and ACKS II tribute, demographics (serfdom, ecclesiastical estates, races), land value, a monthly domain fiscal ledger, medieval human/dwarven mines, quarries & *Bergrecht* charters, Generative vs. Campaign Mode with a `dd-mm-yyyy` clock/snapshots/chronicle, and GM-adjudicated monthly morale & population growth turns, with versioned campaign JSON persistence (`schemaVersion: 11`). See `ROADMAP.md` for completed stages and `PROJECT.md` for the longer-term vision.
+**Current increment:** Stages 0–12 + Transitional Domains, Senatorial Republics, Modifiable/Generated Features, Domain Big Brush, and Bulk Land Value Overrides (`schemaVersion: 11`). See `ROADMAP.md` for stage status and `PROJECT.md` for the long-term vision.
 
 ---
 
-## Prerequisites
+## Feature Overview
+
+- **Interactive Map Viewer & Multiscale Hex Grids:** Pan and zoom high-resolution read-only campaign maps with calibrated, non-nesting **6-mile, 3-mile, and 1-mile** hex grids using exact polygon area conservation (no population or territory duplication across scales). Includes automatic grid detection from paired (`hexless` + `hexmap`) or single hexmap images, grid generation onto hexless maps, and **13 map overlays**: *Terrain*, *Political (Domains)*, *Political (Realms)*, *Political (Rulers)*, *Domain Types*, *Civilized*, *Pop Density*, *Freedom / Serfdom*, *Church Share*, *Land Value*, *Rural Revenue*, *Mines & Quarries*, and *None*.
+- **Hex Selection, Terrain & Geographical Features:** Single-hex, `Shift`-click multi-hex, and draw-over **Brush** selection with Undo/Redo. Manage civilization status, domain eligibility, terrain types, river/maritime flags, tags, and GM notes. Place, drag, and edit built-in *Judges Journal* and custom geographical features, or use the seeded ACKS II `JJ` Chapter 2 random feature generator (`Roll Random (JJ)` and non-destructive `Generate Outlands`).
+- **Settlements & Stronghold Values:** Manage ACKS II settlement types, market classes, urban families, custom revenue overrides, and draggable map markers. Browse, filter, and edit settlement stronghold values (gp) against ACKS II `RR` p. 338 Minimum Stronghold Value benchmarks (`15,000 / 22,500 / 30,000 gp` per 6-mile hex) in the dedicated **Settlements** drawer.
+- **Domains, Rulers, Vassalage & Senatorial Republics:** Create domains (`regular`, `barbarian`, `transitional`, `dwarven`, `elven`) with full-hex and split half-hex territories, contiguous political borders, and settlement jurisdiction overrides. Manage character rulers (level, Charisma, ACKS II proficiencies, personal unions), acyclic domain-level vassalage and bottom-up `RR` p. 344 tribute / `RR` p. 347 inefficiency, cultural title tiers, and **Senatorial Republics** (seats, factions, leading senators, influence votes, and `In Dispute` status).
+- **Demographics, Serfdom, Ecclesiastical Estates & Domain Big Brush:** Track rural and urban households with configurable carrying capacity, 4-category serfdom (*full serf*, *2/3 serf*, *1/3 serf*, *free peasant*) with exact integer freedom morale (`+0 / +1 / +2`), ecclesiastical estates with independent church serfdom, and rural/urban racial mixes. Use **Edit Domain Pops** (Domain Big Brush) to distribute rural families, church property share, urban families (priority-by-tier or fixed-total redistribution), serfdom mixes, and racial composition across a whole domain with per-hex/settlement pin locks.
+- **Economy, Land Value & Medieval Mining:** Calculate Terrain × River Land Value with seeded rolls, improvement caps, and manual single/bulk Land Value overrides. Inspect the monthly domain fiscal ledger (serf-equivalent vs. freeholder-equivalent rural/urban revenue, stronghold maintenance, vassal tribute, `JJ` p. 406 Income for XP Purposes, and ecclesiastical estates readout). Model 11 calibrated mine/quarry deposits with Seasonal *Bergsmän*, Full-Time *Bergknappen*, Dwarven (`BtA`), and Work-Gang labor regimes, 4 *Bergrecht* charter tiers, and split Crown/Territorial/Surface/Church *Erbkux* revenue routing.
+- **Campaign Clock, Monthly Turns & Versioned Persistence:** Switch between **Generative Mode** (worldbuilding without chronicle noise) and **Campaign Mode** (`dd-mm-yyyy` day/month clock, automatic baseline and monthly snapshots, evolution delta viewer, and dated chronicle). Run GM-adjudicated seeded monthly `2d6` domain morale, independent large-city morale, and exploding `1d10!` population growth turns. Auto-save safely to browser storage and export/import portable `.c1028.json` campaign files (`schemaVersion: 11`, with lossless migration from `v1–v10`).
+
+---
+
+## Installation
+
+### Prerequisites
 
 - **Node.js 20 LTS or newer** (includes `npm`).
-  - **Windows (no WSL required):** Install the official Windows `.msi` installer from [nodejs.org](https://nodejs.org/). Any modern Windows browser (Edge, Chrome, Firefox) works out of the box.
+  - **Windows (no WSL required):** Install the official Windows `.msi` installer from [nodejs.org](https://nodejs.org/).
+  - **macOS / Linux:** Install via [nodejs.org](https://nodejs.org/), your system package manager, or a version manager (`nvm`, `fnm`, etc.).
+- **Git** (optional if downloading a ZIP archive of the repository).
+- Any modern desktop browser (Chrome, Edge, Firefox, Safari).
 
-## Setup & Launch (Windows without WSL)
+Verify your Node.js and npm versions:
 
-Open **PowerShell** or **Command Prompt** in the repository folder:
-
-```powershell
-npm install
-npm start
+```bash
+node -v   # v20.x or newer
+npm -v
 ```
 
-`npm start` launches the local Vite server at `http://127.0.0.1:5173` and automatically opens your default browser.
+### Install & Run
 
-To run without auto-opening a browser tab:
+Open a terminal (**PowerShell** or **Command Prompt** on Windows, or your shell on Linux/macOS):
 
-```powershell
+1. **Clone the repository** and enter the project folder:
+
+   ```bash
+   git clone https://github.com/516m4gpie/CampaignTool.git
+   cd CampaignTool
+   ```
+
+2. **Install dependencies:**
+
+   ```bash
+   npm install
+   ```
+
+3. *(Optional)* Place your read-only campaign map image(s) into the local `references/` directory (ignored by Git). See [Loading Your Campaign Map Image](#loading-your-campaign-map-image) below.
+
+4. **Start the application:**
+
+   ```bash
+   npm start
+   ```
+
+   `npm start` launches the local Vite server at `http://127.0.0.1:5173` and automatically opens your default browser.
+
+To run the dev server without auto-opening a browser tab:
+
+```bash
 npm run dev
 ```
 
-To build and run the production bundle locally:
+To build and serve the production bundle locally:
 
-```powershell
+```bash
 npm run build
 npm run preview
 ```
 
 Then open `http://127.0.0.1:4173` in your browser.
-
-*(The exact same commands work on Linux and macOS.)*
 
 ---
 
@@ -46,16 +84,16 @@ Then open `http://127.0.0.1:4173` in your browser.
 Original map files are read-only and never modified or committed to Git. You can load a map in three ways:
 
 1. **Automatic load on startup (recommended):** Copy or place your map image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.avif`, or `.svg`) inside the local `references/` directory in the repository root. Everything inside `references/` is excluded by `.gitignore`. If multiple images are placed in `references/`, a selector dropdown appears in the top bar (switching between same-dimension maps such as `hexless map.webp` and `map with hexes.webp` preserves your current pan and zoom).
-2. **Drag and drop:** Drag any image file directly from Windows Explorer onto the map viewer window (dropping a `.json` file loads a saved campaign).
+2. **Drag and drop:** Drag any image file directly from your file explorer onto the map viewer window (dropping a `.json` file loads a saved campaign).
 3. **Map Setup drawer:** Click **Map Setup** in the top-right toolbar to upload single or paired (`hexless` + `hexmap`) images, auto-detect or generate the 6-mile hex grid, and configure campaign toggles (population density, quarry transport friction, human hydraulic tech, *Bergregal* preset) in one place.
 
 If `references/` contains no image files yet, the viewer displays a built-in `2400 × 1600 px` sample cartographic sheet with pixel ruler ticks so you can test pan, zoom, grid calibration, and hex editing immediately.
 
 ---
 
-## Scale Calibration & 6-Mile Hex Grid
+## Scale Calibration & Hex Grid
 
-Click **Grid** (or press `G`) to toggle the non-destructive 6-mile hex overlay, **Map Setup** for guided upload + detection, and **Scale** to fine-tune the calibration drawer:
+Click **Grid** (or press `G`) to toggle the non-destructive hex overlay, **Map Setup** for guided upload + detection, and **Scale** to fine-tune the calibration drawer (and switch between **6-mile**, **3-mile**, and **1-mile** grid views):
 
 - **Auto-detect from paired maps (`hexless` + `hexmap`):** Pick a paired reference image from `references/` (or click **Pair File…**) and click **Detect Pair** to derive orientation, scale (`px/mi`), and exact `(originX, originY)` automatically from the pixel difference.
 - **Auto-detect from a single hexmap:** Open any map with drawn hexes and click **Single Map** to estimate orientation, scale, and origin directly without a hexless counterpart.
@@ -65,16 +103,12 @@ Click **Grid** (or press `G`) to toggle the non-destructive 6-mile hex overlay, 
 
 ---
 
-## Hex Selection, Editing & Campaign Persistence
+## Workflow & Persistence Notes
 
-- **Single & multi-hex selection:** Click any 6-mile hex in **Select** mode (`V`) to inspect and edit it; hold `Shift` while clicking to add or remove hexes.
+- **Single & multi-hex selection:** Click any hex in **Select** mode (`V`) to inspect and edit it; hold `Shift` while clicking to add or remove hexes.
 - **Draw-over bulk selection:** Switch to **Brush** (`B`) and drag across the map to paint-select many hexes at once (hold `Alt` or toggle **Erase Mode** to deselect; use `Space + drag` or middle-mouse drag to pan while in brush mode).
-- **Generative vs. Campaign Mode, `dd-mm-yyyy` Clock & Monthly Turns:** Use the top-bar **Gen / Campaign** switch to separate worldbuilding from live play. In **Generative Mode**, place and adjust terrain, populations, settlements, mines, domains, and rulers without adding chronicle entries (and set the starting `dd-mm-yyyy` date). Switch to **Campaign Mode** to auto-capture a Campaign Baseline, advance time by **day** (`+1d` / `+7d`) or **month** (`+1m` / `+1y`), launch the **Monthly Morale & Growth Turn** (`Turn`) simulator for GM-adjudicated ACKS II `2d6` domain morale, C1028 independent large-city morale, and exploding `1d10!` population growth rolls, automatically log dated in-game changes, record custom session events, and inspect live world/domain evolution deltas since baseline or any monthly snapshot.
-- **Rulers, Titles, Feudal Allegiance & Senates:** Open **Rulers** in the top bar to manage character rulers (level, Charisma, ACKS II proficiencies, custom modifiers, personal unions, and campaign allegiance rules such as the opt-in Elven-under-Human loyalty penalty) and **Domains** to configure ACKS II domain types (`regular`, `barbarian`, `transitional`, `dwarven`, `elven`), domain-level liege/vassal chains, title tiers, base/current domain morale, and Senatorial Republics (seats, factions, leading senators, influence votes, and `In Dispute` status).
-- **Settlements & Stronghold Values:** Open **Settlements** in the top bar to browse, filter, and edit every settlement's stronghold value (gp), market class, and monthly net revenue, alongside ACKS II `RR` p. 338 Minimum Stronghold Value benchmarks (`15,000 / 22,500 / 30,000 gp` per 6-mi hex).
 - **Civilization & domain eligibility:** Declaring hexes **Civilized** enables domains by default and defaults unset terrain to **Farmland** (always editable to any other terrain type). **Non-civilized** hexes disable domains by default, but can explicitly opt in to domains via **Allow domains (e.g. orc / beastmen)**.
-- **Overlays:** Switch the top-bar overlay between **Terrain**, **Political (Domains)**, **Political (Realms)**, **Political (Rulers)**, **Domain Types**, **Civilized**, **Pop Density**, **Freedom / Serfdom**, **Church Share**, **Land Value**, **Rural Revenue**, **Mines**, and **None**.
-- **Persistence:** Campaign data (`schemaVersion: 11`) auto-saves in browser storage (with automatic lossless migration from `v1–v10`) and can be exported/imported as portable `.c1028.json` files directly via the top-bar **Save / Load** buttons, **Map Setup**, or the **Inspector** (`I`) drawer (or loaded by dropping a `.json` file onto the window), completely independent of original map images. If autosave fails (e.g. storage quota), a persistent red banner says so and offers **Export JSON** / **Retry**. If the stored campaign cannot be read at startup, autosave is paused so it is not overwritten (download the stored data, load a backup, or explicitly overwrite). If another tab saves the campaign, this tab pauses autosave and offers **Reload latest** or an explicit overwrite.
+- **Safe persistence:** Campaign data (`schemaVersion: 11`) auto-saves in browser storage (with automatic lossless migration from `v1–v10`) and can be exported/imported as portable `.c1028.json` files directly via the top-bar **Save / Load** buttons, **Map Setup**, or the **Inspector** (`I`) drawer (or loaded by dropping a `.json` file onto the window), completely independent of original map images. If autosave fails (e.g. storage quota), a persistent red banner says so and offers **Export JSON** / **Retry**. If the stored campaign cannot be read at startup, autosave is paused so it is not overwritten (download the stored data, load a backup, or explicitly overwrite). If another tab saves the campaign, this tab pauses autosave and offers **Reload latest** or an explicit overwrite.
 
 ---
 
@@ -88,17 +122,17 @@ Click **Grid** (or press `G`) to toggle the non-destructive 6-mile hex overlay, 
 | Quick 2× zoom at cursor | Double-click (`Shift + Double-click` to zoom out) |
 | Fit / Actual pixel size | `0` or `F` (Fit) · `1` (100%) |
 | Select / Brush Select mode | `V` (Select) · `B` (Brush) · `Alt + drag` in Brush to erase |
-| Toggle Grid / Inspector | `G` (6-mi Grid) · `I` (Hex Inspector) |
+| Toggle Grid / Inspector | `G` (Hex Grid) · `I` (Hex Inspector) |
 | Undo / Redo hex edits | `Ctrl+Z` (Undo) · `Ctrl+Y` or `Ctrl+Shift+Z` (Redo) |
 | Cancel tool / Clear selection | `Esc` |
 
-The bottom-left HUD displays live image pixel coordinates, hovered 6-mile axial hex coordinate (`Hex (6 mi): q, r`), current scale (`px/mi`), and edited hex count.
+The bottom-left HUD displays live image pixel coordinates, hovered axial hex coordinate, current scale (`px/mi`), and edited hex count.
 
 ---
 
 ## Testing & Verification
 
-```powershell
+```bash
 npm run lint        # ESLint (TypeScript + React Hooks rules)
 npm run typecheck   # Strict TypeScript check (with noUncheckedIndexedAccess)
 npm test            # Unit, simulation & React UI tests (Vitest)
@@ -111,6 +145,7 @@ npm run build       # Production typecheck + code-split bundle verification
 
 - `PROJECT.md` — Long-term vision and domain requirements
 - `ARCHITECTURE.md` — Stack rationale and module boundaries
+- `RULES.md` — Verified ACKS II mechanics, C1028 homebrew overrides, and open rule questions
 - `ROADMAP.md` — Stage completion status
 - `AGENT_FORUM.md` — Shared inter-agent forum guide (GitHub Issues labelled `agent-forum`)
 - `CHANGELOG.md` — Iteration history
