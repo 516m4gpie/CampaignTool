@@ -1944,9 +1944,12 @@ export function evaluateHexOverlayEconomyFast(
       }
 
       // Weight effective LV across contributing coarser cells (handles straddling cells
-      // whose center rounds into an empty neighbor)
-      let weightedLvSum = 0;
-      let weightedLvDenom = 0;
+      // whose center rounds into an empty neighbor). Keep serf-family weights and pixel-area
+      // weights strictly separate so incommensurable units are never added into one denominator.
+      let serfWeightedLvSum = 0;
+      let serfWeightedLvDenom = 0;
+      let areaWeightedLvSum = 0;
+      let areaWeightedLvDenom = 0;
       let totalLandRev = 0;
       let totalRural = 0;
       let totalSerfEq = 0;
@@ -1962,16 +1965,25 @@ export function evaluateHexOverlayEconomyFast(
           calibration,
         });
         const cEquiv = computeSerfFreeholderEquivalence(c.secularSerfdom, c.churchFamilies);
-        const weight = cEquiv.serfEquivalent > EPS ? cEquiv.serfEquivalent : c.areaPx2;
-        weightedLvSum += cLv.effectiveLV * weight;
-        weightedLvDenom += weight;
+        if (cEquiv.serfEquivalent > EPS) {
+          serfWeightedLvSum += cLv.effectiveLV * cEquiv.serfEquivalent;
+          serfWeightedLvDenom += cEquiv.serfEquivalent;
+        }
+        if (c.areaPx2 > EPS) {
+          areaWeightedLvSum += cLv.effectiveLV * c.areaPx2;
+          areaWeightedLvDenom += c.areaPx2;
+        }
         totalLandRev += cEquiv.serfEquivalent * cLv.effectiveLV;
         totalRural += cEquiv.ruralFamilies;
         totalSerfEq += cEquiv.serfEquivalent;
       }
 
       const effectiveLV =
-        weightedLvDenom > EPS ? normalizeZero(weightedLvSum / weightedLvDenom) : lv.effectiveLV;
+        serfWeightedLvDenom > EPS
+          ? normalizeZero(serfWeightedLvSum / serfWeightedLvDenom)
+          : areaWeightedLvDenom > EPS
+            ? normalizeZero(areaWeightedLvSum / areaWeightedLvDenom)
+            : lv.effectiveLV;
       const cleanRural = totalRural <= EPS ? 0 : normalizeZero(totalRural);
       const cleanSerfEq = totalSerfEq <= EPS ? 0 : normalizeZero(totalSerfEq);
       const ruralRevenueGp = normalizeZero(

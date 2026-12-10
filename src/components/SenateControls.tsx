@@ -66,6 +66,17 @@ export function DomainSenateSection({
   const [newSenatorOfficeholder, setNewSenatorOfficeholder] = useState(false);
   const [newSenatorObjective, setNewSenatorObjective] = useState('');
 
+  // Guard against stale draft IDs after domain switch or entity deletion
+  const effectiveNewSenatorFactionId = senate.factions.some((f) => f.id === newSenatorFactionId)
+    ? newSenatorFactionId
+    : '';
+  const effectiveNewSenatorRulerId = rulers.some((r) => r.id === newSenatorRulerId)
+    ? newSenatorRulerId
+    : '';
+  const effectiveNewSenatorDomainId = allDomains.some((d) => d.id === newSenatorDomainId)
+    ? newSenatorDomainId
+    : '';
+
   const patchSenate = (patch: Partial<DomainSenateConfig>) => {
     onUpdateSenate({
       ...senate,
@@ -100,23 +111,27 @@ export function DomainSenateSection({
         s.factionId === factionId ? { ...s, factionId: null } : s,
       ),
     });
+    if (newSenatorFactionId === factionId) {
+      setNewSenatorFactionId('');
+    }
   };
 
   const handleAddSenator = () => {
-    const linkedRuler = newSenatorRulerId
-      ? rulers.find((r) => r.id === newSenatorRulerId) ?? null
+    const linkedRuler = effectiveNewSenatorRulerId
+      ? rulers.find((r) => r.id === effectiveNewSenatorRulerId) ?? null
       : null;
     const trimmed = newSenatorName.trim() || linkedRuler?.name || '';
     if (!trimmed) return;
     const parsedVotes = Number.parseInt(newSenatorVotes, 10);
-    const votes = Number.isFinite(parsedVotes) && parsedVotes >= 1 ? parsedVotes : 1;
+    const votes =
+      Number.isFinite(parsedVotes) && parsedVotes >= 1 ? Math.min(20000, parsedVotes) : 1;
     const id = `sen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const nextSenator: SenateSenatorRecord = {
       id,
       name: trimmed,
-      ...(newSenatorRulerId ? { rulerId: newSenatorRulerId } : {}),
-      ...(newSenatorDomainId ? { domainId: newSenatorDomainId } : {}),
-      ...(newSenatorFactionId ? { factionId: newSenatorFactionId } : {}),
+      ...(effectiveNewSenatorRulerId ? { rulerId: effectiveNewSenatorRulerId } : {}),
+      ...(effectiveNewSenatorDomainId ? { domainId: effectiveNewSenatorDomainId } : {}),
+      ...(effectiveNewSenatorFactionId ? { factionId: effectiveNewSenatorFactionId } : {}),
       influenceVotes: votes,
       ...(newSenatorOfficeholder ? { isOfficeholder: true } : {}),
       policyObjectives: newSenatorObjective.trim(),
@@ -587,7 +602,7 @@ export function DomainSenateSection({
               <select
                 id="new-senate-senator-faction"
                 className="select-input"
-                value={newSenatorFactionId}
+                value={effectiveNewSenatorFactionId}
                 onChange={(e) => setNewSenatorFactionId(e.target.value)}
               >
                 <option value="">Independent (No Faction)</option>
@@ -601,7 +616,7 @@ export function DomainSenateSection({
               <select
                 id="new-senate-senator-ruler"
                 className="select-input"
-                value={newSenatorRulerId}
+                value={effectiveNewSenatorRulerId}
                 onChange={(e) => {
                   const rid = e.target.value;
                   setNewSenatorRulerId(rid);
@@ -624,7 +639,7 @@ export function DomainSenateSection({
               <select
                 id="new-senate-senator-domain"
                 className="select-input"
-                value={newSenatorDomainId}
+                value={effectiveNewSenatorDomainId}
                 onChange={(e) => setNewSenatorDomainId(e.target.value)}
               >
                 <option value="">Link Domain (Optional)</option>
@@ -691,7 +706,7 @@ export function DomainSenateSection({
                 id="add-senate-senator-btn"
                 type="button"
                 className="btn btn-xs btn-secondary"
-                disabled={!newSenatorName.trim() && !newSenatorRulerId}
+                disabled={!newSenatorName.trim() && !effectiveNewSenatorRulerId}
                 onClick={handleAddSenator}
               >
                 + Leading Senator

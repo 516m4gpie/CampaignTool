@@ -983,7 +983,7 @@ export function HexMinesSection({
           to exact map coordinates so switching resolution never duplicates or drops them.
         </p>
       ) : (
-        <div className="entity-card-list">
+        <div className="entity-card-stack">
           {hexMines.map((m) => (
             <MineEditorCard
               key={m.id}
@@ -1073,7 +1073,7 @@ export function MinesOverviewSection({
           No mines or quarries placed yet. Click <em>+ Place on Map</em> or select a hex to add one.
         </p>
       ) : (
-        <div className="directory-list">
+        <div id="mine-directory-list" className="entity-directory-list">
           {mines.map((m) => {
             const meta = MINE_DEPOSIT_BY_ID[m.depositType];
             const coord = getEntityHexCoord(m, baseConfig, activeResolution, calibration);
@@ -1084,26 +1084,27 @@ export function MinesOverviewSection({
                   ? 'Gang'
                   : `T${m.charterTier}`;
             return (
-              <div key={m.id} className="directory-row">
-                <button
-                  type="button"
-                  className="directory-row-main"
-                  onClick={() => {
-                    onSelectEntity({ kind: 'mine', id: m.id });
-                    onFocusEntity({ kind: 'mine', id: m.id });
-                  }}
-                >
+              <button
+                key={m.id}
+                type="button"
+                className="entity-dir-row"
+                onClick={() => {
+                  onSelectEntity({ kind: 'mine', id: m.id });
+                  onFocusEntity({ kind: 'mine', id: m.id });
+                }}
+              >
+                <span className="entity-dir-name">
                   <span
                     className="legend-swatch"
                     style={{ backgroundColor: meta.color, marginRight: 6 }}
+                    aria-hidden="true"
                   />
-                  <strong>{m.name}</strong>
-                  <span className="directory-row-meta">
-                    {meta.shortLabel} · {badge} · {m.assignedFamilies} fam ·{' '}
-                    {formatHexCoord(coord)}
-                  </span>
-                </button>
-              </div>
+                  {m.name}
+                </span>
+                <span className="entity-dir-meta">
+                  {meta.shortLabel} · {badge} · {m.assignedFamilies} fam · {formatHexCoord(coord)}
+                </span>
+              </button>
             );
           })}
         </div>

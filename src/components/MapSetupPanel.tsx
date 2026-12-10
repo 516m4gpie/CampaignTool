@@ -42,6 +42,7 @@ interface MapSetupPanelProps {
   onDetectFromPairedFile: (file: File) => void;
   onChangeGridConfig: (patch: Partial<HexGridConfig>) => void;
   onChangeInteractionMode: (mode: MapInteractionMode) => void;
+  onResetCalibrationPoints: () => void;
   onResetArratPreset: () => void;
   onOpenScalePanel: () => void;
   onChangeDemographicRules: (next: DemographicRulesConfig) => void;
@@ -74,6 +75,7 @@ export function MapSetupPanel({
   onDetectFromPairedFile,
   onChangeGridConfig,
   onChangeInteractionMode,
+  onResetCalibrationPoints,
   onResetArratPreset,
   onOpenScalePanel,
   onChangeDemographicRules,
@@ -85,6 +87,7 @@ export function MapSetupPanel({
 }: MapSetupPanelProps) {
   const primaryMapInputRef = useRef<HTMLInputElement | null>(null);
   const pairMapInputRef = useRef<HTMLInputElement | null>(null);
+  const [confirmResetCampaign, setConfirmResetCampaign] = useState(false);
 
   const otherLocalMaps = localMaps.filter((m) => m.name !== mapImage.name);
   const defaultPartner =
@@ -317,9 +320,14 @@ export function MapSetupPanel({
               type="button"
               className={`btn btn-xs${interactionMode === 'calibrate-scale' ? ' btn-toggled' : ''}`}
               onClick={() => {
-                onChangeInteractionMode(
-                  interactionMode === 'calibrate-scale' ? 'select' : 'calibrate-scale',
-                );
+                if (interactionMode === 'calibrate-scale') {
+                  onChangeInteractionMode('select');
+                  onResetCalibrationPoints();
+                } else {
+                  onResetCalibrationPoints();
+                  onChangeInteractionMode('calibrate-scale');
+                  onOpenScalePanel();
+                }
               }}
             >
               2-Point Scale
@@ -527,14 +535,37 @@ export function MapSetupPanel({
             >
               Load JSON…
             </button>
-            <button
-              id="setup-reset-campaign-btn"
-              type="button"
-              className="btn btn-xs btn-subtle-danger"
-              onClick={onResetCampaign}
-            >
-              Reset Campaign
-            </button>
+            {!confirmResetCampaign ? (
+              <button
+                id="setup-reset-campaign-btn"
+                type="button"
+                className="btn btn-xs btn-subtle-danger"
+                onClick={() => setConfirmResetCampaign(true)}
+              >
+                Reset Campaign
+              </button>
+            ) : (
+              <div className="confirm-row">
+                <button
+                  id="setup-confirm-reset-campaign-btn"
+                  type="button"
+                  className="btn btn-xs btn-danger"
+                  onClick={() => {
+                    setConfirmResetCampaign(false);
+                    onResetCampaign();
+                  }}
+                >
+                  Confirm Clear All
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => setConfirmResetCampaign(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         </section>
       </div>

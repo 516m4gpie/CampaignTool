@@ -1314,15 +1314,12 @@ export function App() {
         payload.cityResults.map((c) => [c.settlementId, c.finalMorale]),
       );
 
-      let toastAppliedRuralDelta = 0;
-      let toastUnallocatedDelta = 0;
-
-      setWorldHistory((prev) => {
-        const prevClock = prev.present.campaignClock;
-        if (prevClock.workspaceMode !== 'campaign') return prev;
+      const computePostTurnWorld = (world: typeof curWorld) => {
+        const prevClock = world.campaignClock;
+        if (prevClock.workspaceMode !== 'campaign') return null;
 
         // 1. Apply rural deltas ONCE with full multiscale & half-hex awareness
-        let nextLayers = prev.present.hexLayers;
+        let nextLayers = world.hexLayers;
         const appliedByDomainId = new Map<string, number>();
         let totalAppliedRuralDelta = 0;
         let totalUnallocated = 0;
@@ -1332,11 +1329,11 @@ export function App() {
             const res = applyDomainRuralDeltaToHexLayers({
               domainId: dr.domainId,
               deltaFamilies: dr.finalRuralDelta,
-              territories: prev.present.domainTerritories,
+              territories: world.domainTerritories,
               hexLayers: nextLayers,
               baseConfig: hexGridConfig,
               calibration,
-              demographicRules: prev.present.demographicRules,
+              demographicRules: world.demographicRules,
             });
             nextLayers = res.hexLayers;
             appliedByDomainId.set(dr.domainId, res.appliedDelta);
@@ -1344,15 +1341,13 @@ export function App() {
             totalUnallocated += Math.abs(res.unallocatedDelta);
           }
         }
-        toastAppliedRuralDelta = totalAppliedRuralDelta;
-        toastUnallocatedDelta = totalUnallocated;
 
-        const nextDomains = prev.present.domains.map((d) =>
+        const nextDomains = world.domains.map((d) =>
           domainMoraleById.has(d.id)
             ? { ...d, currentMoraleScore: domainMoraleById.get(d.id)! }
             : d,
         );
-        const nextSettlements = prev.present.settlements.map((s) =>
+        const nextSettlements = world.settlements.map((s) =>
           cityMoraleById.has(s.id)
             ? { ...s, currentMoraleScore: cityMoraleById.get(s.id)! }
             : s,
@@ -1394,39 +1389,39 @@ export function App() {
         if (payload.advanceMonthOnApply && prevClock.autoSnapshotOnMonthAdvance) {
           const postDomainDemo = computeDomainDemographics(
             nextDomains,
-            prev.present.domainTerritories,
+            world.domainTerritories,
             nextSettlements,
             nextLayers,
             hexGridConfig,
             calibration,
-            prev.present.demographicRules,
-            prev.present.mines,
-            prev.present.miningRules,
+            world.demographicRules,
+            world.mines,
+            world.miningRules,
           );
           const postDomainEcon = computeDomainEconomies({
             domains: nextDomains,
-            territories: prev.present.domainTerritories,
+            territories: world.domainTerritories,
             settlements: nextSettlements,
-            features: prev.present.features,
+            features: world.features,
             hexLayers: nextLayers,
             baseConfig: hexGridConfig,
             calibration,
-            demographicRules: prev.present.demographicRules,
-            mines: prev.present.mines,
-            miningRules: prev.present.miningRules,
-            rulers: prev.present.rulers,
-            politicsRules: prev.present.politicsRules,
+            demographicRules: world.demographicRules,
+            mines: world.mines,
+            miningRules: world.miningRules,
+            rulers: world.rulers,
+            politicsRules: world.politicsRules,
           });
           const postRegional = computeRegionalDemographicsSummary(
             nextDomains,
-            prev.present.domainTerritories,
+            world.domainTerritories,
             nextSettlements,
             nextLayers,
             hexGridConfig,
             calibration,
-            prev.present.demographicRules,
-            prev.present.mines,
-            prev.present.miningRules,
+            world.demographicRules,
+            world.mines,
+            world.miningRules,
           );
           const postHexStats = countEditedHexesAcrossLayers(nextLayers);
           const postTurnSnapshot = captureWorldSnapshot({
@@ -1435,9 +1430,9 @@ export function App() {
             calendarMode: prevClock.calendarMode,
             label: 'Monthly Turn Checkpoint',
             domains: nextDomains,
-            rulers: prev.present.rulers,
+            rulers: world.rulers,
             settlements: nextSettlements,
-            mines: prev.present.mines,
+            mines: world.mines,
             domainDemographics: postDomainDemo,
             domainEconomies: postDomainEcon,
             regionalTotals: {
@@ -1458,20 +1453,34 @@ export function App() {
           snapshots: nextSnapshots,
         };
 
-        return pushHistoryState(prev, {
-          ...prev.present,
-          hexLayers: nextLayers,
-          domains: nextDomains,
-          settlements: nextSettlements,
-          campaignClock: nextClock,
-        });
+        return {
+          nextWorld: {
+            ...world,
+            hexLayers: nextLayers,
+            domains: nextDomains,
+            settlements: nextSettlements,
+            campaignClock: nextClock,
+          },
+          totalAppliedRuralDelta,
+          totalUnallocated,
+        };
+      };
+
+      const prepared = computePostTurnWorld(curWorld);
+      if (!prepared) return;
+
+      setWorldHistory((prev) => {
+        const computed =
+          prev.present === curWorld ? prepared : computePostTurnWorld(prev.present);
+        if (!computed) return prev;
+        return pushHistoryState(prev, computed.nextWorld);
       });
 
       setStatusToast(
         `Applied Monthly Turn (${payload.domainResults.length} domains, ${
-          toastAppliedRuralDelta >= 0 ? '+' : ''
-        }${toastAppliedRuralDelta} rural fam${
-          toastUnallocatedDelta > 0 ? ` · ${toastUnallocatedDelta} unallocated` : ''
+          prepared.totalAppliedRuralDelta >= 0 ? '+' : ''
+        }${prepared.totalAppliedRuralDelta} rural fam${
+          prepared.totalUnallocated > 0 ? ` · ${prepared.totalUnallocated} unallocated` : ''
         }${payload.advanceMonthOnApply ? '; advanced +1 month' : ''}).`,
       );
     },
@@ -1914,7 +1923,7 @@ export function App() {
         );
       }
     },
-    [settlements, features, hexGridConfig, activeResolution, calibration],
+    [settlements, mines, features, hexGridConfig, activeResolution, calibration],
   );
 
   const handlePaintHexes = useCallback(
@@ -2029,7 +2038,8 @@ export function App() {
       );
       const idx = existingInHex.length;
       const angle = idx * 1.4;
-      const offsetR = idx === 0 ? 0 : Math.min(28, 16 + idx * 4);
+      const maxOffsetR = computeHexMetrics(activeResolution, calibration.pixelsPerMile).radiusPx * 0.45;
+      const offsetR = idx === 0 ? 0 : Math.min(28, maxOffsetR, 16 + idx * 4);
       const pos: Point = {
         x: center.x + Math.cos(angle) * offsetR,
         y: center.y + Math.sin(angle) * offsetR,
@@ -2080,11 +2090,15 @@ export function App() {
       const targetKey = hexKey(coord);
       setWorldHistory((prev) => {
         const removedIds = new Set<string>();
+        const removedNames: string[] = [];
         const remaining = prev.present.settlements.filter((s) => {
           const sameHex =
             hexKey(getEntityHexCoord(s, hexGridConfig, activeResolution, calibration)) ===
             targetKey;
-          if (sameHex) removedIds.add(s.id);
+          if (sameHex) {
+            removedIds.add(s.id);
+            removedNames.push(s.name);
+          }
           return !sameHex;
         });
         if (removedIds.size === 0) return prev;
@@ -2096,11 +2110,31 @@ export function App() {
               ? { ...d, seatSettlementId: null }
               : d,
           ),
+          mines: prev.present.mines.map((m) =>
+            m.linkedSettlementId && removedIds.has(m.linkedSettlementId)
+              ? { ...m, linkedSettlementId: null }
+              : m,
+          ),
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'settlement',
+            title:
+              removedNames.length === 1
+                ? `Settlement removed: ${removedNames[0]}`
+                : `Removed ${removedNames.length} settlements at ${activeResolution}-mi hex (${targetKey})`,
+            details: removedNames.length > 1 ? removedNames.join(', ') : undefined,
+            hexKey: targetKey,
+          }),
         });
       });
       setSelectedEntity((curr) => (curr?.kind === 'settlement' ? null : curr));
     },
-    [handleAddSettlementOnHex, hexGridConfig, activeResolution, calibration],
+    [
+      handleAddSettlementOnHex,
+      hexGridConfig,
+      activeResolution,
+      calibration,
+      withCampaignAutoEvent,
+    ],
   );
 
   const handleUpdateSettlement = useCallback(
@@ -2274,7 +2308,8 @@ export function App() {
           targetKey,
       ).length;
       const angle = (existingCount + 0.5) * 1.5;
-      const offsetR = Math.min(34, 22 + existingCount * 5);
+      const maxOffsetR = computeHexMetrics(activeResolution, calibration.pixelsPerMile).radiusPx * 0.45;
+      const offsetR = Math.min(34, maxOffsetR, 22 + existingCount * 5);
       const created: GeoFeatureRecord = {
         id: createStableId('ftr'),
         name: name.trim() || subtypeLabel,
@@ -2310,17 +2345,31 @@ export function App() {
     (generated: GeoFeatureRecord[], description: string) => {
       if (generated.length === 0) return;
 
-      setWorldHistory((prev) => {
-        const existingIds = new Set(prev.present.features.map((f) => f.id));
+      const dedupeAgainst = (
+        items: readonly GeoFeatureRecord[],
+        existing: readonly GeoFeatureRecord[],
+      ): GeoFeatureRecord[] => {
+        const existingIds = new Set(existing.map((f) => f.id));
         const uniqueNew: GeoFeatureRecord[] = [];
-        for (let i = 0; i < generated.length; i++) {
-          let item = generated[i];
+        for (let i = 0; i < items.length; i++) {
+          let item = items[i];
           if (existingIds.has(item.id)) {
             item = { ...item, id: `${item.id}-${Date.now().toString(36)}-${i}` };
           }
           existingIds.add(item.id);
           uniqueNew.push(item);
         }
+        return uniqueNew;
+      };
+
+      const curFeatures = worldPresentRef.current.features;
+      const preparedNew = dedupeAgainst(generated, curFeatures);
+
+      setWorldHistory((prev) => {
+        const uniqueNew =
+          prev.present.features === curFeatures
+            ? preparedNew
+            : dedupeAgainst(preparedNew, prev.present.features);
         if (uniqueNew.length === 0) return prev;
 
         return pushHistoryState(prev, {
@@ -2337,8 +2386,8 @@ export function App() {
       });
 
       setShowFeatures(true);
-      if (generated.length === 1) {
-        setSelectedEntity({ kind: 'feature', id: generated[0].id });
+      if (preparedNew.length === 1) {
+        setSelectedEntity({ kind: 'feature', id: preparedNew[0].id });
       }
       setStatusToast(description);
     },
@@ -2465,6 +2514,15 @@ export function App() {
 
   const handleUpdateDomain = useCallback(
     (id: string, patch: Partial<DomainRecord>) => {
+      const curDomains = worldPresentRef.current.domains;
+      if (
+        'liegeDomainId' in patch &&
+        patch.liegeDomainId &&
+        wouldCreateVassalCycle(curDomains, id, patch.liegeDomainId)
+      ) {
+        setStatusToast('Cannot assign liege: that vassalage link would create a feudal cycle.');
+        return;
+      }
       setWorldHistory((prev) => {
         const existing = prev.present.domains.find((d) => d.id === id);
         if (!existing) return prev;
@@ -2502,7 +2560,11 @@ export function App() {
             if ('domainType' in patch && !('isDwarvenDomain' in patch)) {
               next.isDwarvenDomain = patch.domainType === 'dwarven' ? true : undefined;
             } else if ('isDwarvenDomain' in patch && !('domainType' in patch)) {
-              next.domainType = patch.isDwarvenDomain ? 'dwarven' : 'regular';
+              if (patch.isDwarvenDomain) {
+                next.domainType = 'dwarven';
+              } else if (d.domainType === 'dwarven') {
+                next.domainType = 'regular';
+              }
             }
             return {
               ...next,
@@ -2526,25 +2588,44 @@ export function App() {
 
   const handleApplyDomainBigBrush = useCallback(
     (request: DomainBigBrushRequest) => {
-      const domName =
-        worldPresentRef.current.domains.find((d) => d.id === request.domainId)?.name ??
-        request.domainId;
+      const curWorld = worldPresentRef.current;
+      const curDomain = curWorld.domains.find((d) => d.id === request.domainId);
+      if (!curDomain) return;
+
+      const precomputed = applyDomainBigBrush({
+        request,
+        domains: curWorld.domains,
+        territories: curWorld.domainTerritories,
+        settlements: curWorld.settlements,
+        hexLayers: curWorld.hexLayers,
+        baseConfig: hexGridConfig,
+        calibration,
+        demographicRules: curWorld.demographicRules,
+        mines: curWorld.mines,
+        miningRules: curWorld.miningRules,
+      });
+      if (!precomputed.plan.hasAnyChanges) {
+        return;
+      }
 
       setWorldHistory((prev) => {
         const domain = prev.present.domains.find((d) => d.id === request.domainId);
         if (!domain) return prev;
-        const result = applyDomainBigBrush({
-          request,
-          domains: prev.present.domains,
-          territories: prev.present.domainTerritories,
-          settlements: prev.present.settlements,
-          hexLayers: prev.present.hexLayers,
-          baseConfig: hexGridConfig,
-          calibration,
-          demographicRules: prev.present.demographicRules,
-          mines: prev.present.mines,
-          miningRules: prev.present.miningRules,
-        });
+        const result =
+          prev.present === curWorld
+            ? precomputed
+            : applyDomainBigBrush({
+                request,
+                domains: prev.present.domains,
+                territories: prev.present.domainTerritories,
+                settlements: prev.present.settlements,
+                hexLayers: prev.present.hexLayers,
+                baseConfig: hexGridConfig,
+                calibration,
+                demographicRules: prev.present.demographicRules,
+                mines: prev.present.mines,
+                miningRules: prev.present.miningRules,
+              });
         if (!result.plan.hasAnyChanges) return prev;
 
         const bits: string[] = [];
@@ -2605,8 +2686,8 @@ export function App() {
       if (request.applyRaceComposition) parts.push('races');
       setStatusToast(
         parts.length > 0
-          ? `Applied domain big-brush to ${domName} (${parts.join(', ')}).`
-          : `Updated big-brush pins for ${domName}.`,
+          ? `Applied domain big-brush to ${curDomain.name} (${parts.join(', ')}).`
+          : `Updated big-brush pins for ${curDomain.name}.`,
       );
     },
     [hexGridConfig, calibration, withCampaignAutoEvent],
@@ -2614,25 +2695,47 @@ export function App() {
 
   const handleRedistributeHexRuralWithinDomain = useCallback(
     (request: HexRuralRedistributionRequest) => {
-      const domName =
-        worldPresentRef.current.domains.find((d) => d.id === request.domainId)?.name ??
-        request.domainId;
+      const curWorld = worldPresentRef.current;
+      const curDomain = curWorld.domains.find((d) => d.id === request.domainId);
+      if (!curDomain) return;
+
+      const precomputed = applyHexRuralRedistribution({
+        request,
+        domains: curWorld.domains,
+        territories: curWorld.domainTerritories,
+        settlements: curWorld.settlements,
+        hexLayers: curWorld.hexLayers,
+        baseConfig: hexGridConfig,
+        calibration,
+        demographicRules: curWorld.demographicRules,
+        mines: curWorld.mines,
+        miningRules: curWorld.miningRules,
+      });
+      if (
+        !precomputed.redistributionPlan.canRedistribute ||
+        !precomputed.redistributionPlan.brushPlan?.hasAnyChanges
+      ) {
+        return;
+      }
 
       setWorldHistory((prev) => {
         const domain = prev.present.domains.find((d) => d.id === request.domainId);
         if (!domain) return prev;
-        const result = applyHexRuralRedistribution({
-          request,
-          domains: prev.present.domains,
-          territories: prev.present.domainTerritories,
-          settlements: prev.present.settlements,
-          hexLayers: prev.present.hexLayers,
-          baseConfig: hexGridConfig,
-          calibration,
-          demographicRules: prev.present.demographicRules,
-          mines: prev.present.mines,
-          miningRules: prev.present.miningRules,
-        });
+        const result =
+          prev.present === curWorld
+            ? precomputed
+            : applyHexRuralRedistribution({
+                request,
+                domains: prev.present.domains,
+                territories: prev.present.domainTerritories,
+                settlements: prev.present.settlements,
+                hexLayers: prev.present.hexLayers,
+                baseConfig: hexGridConfig,
+                calibration,
+                demographicRules: prev.present.demographicRules,
+                mines: prev.present.mines,
+                miningRules: prev.present.miningRules,
+              });
         if (
           !result.redistributionPlan.canRedistribute ||
           !result.redistributionPlan.brushPlan?.hasAnyChanges
@@ -2656,7 +2759,7 @@ export function App() {
       });
 
       setStatusToast(
-        `Set hex (${request.coord.q},${request.coord.r}) to ${Math.max(0, Math.round(request.targetHexRuralFamilies)).toLocaleString()} fam and redistributed remaining ${domName} rural families.`,
+        `Set hex (${request.coord.q},${request.coord.r}) to ${Math.max(0, Math.round(request.targetHexRuralFamilies)).toLocaleString()} fam and redistributed remaining ${curDomain.name} rural families.`,
       );
     },
     [hexGridConfig, calibration, withCampaignAutoEvent],
@@ -2664,24 +2767,41 @@ export function App() {
 
   const handleRedistributeSettlementUrbanWithinDomain = useCallback(
     (request: SettlementUrbanRedistributionRequest) => {
-      const domName =
-        worldPresentRef.current.domains.find((d) => d.id === request.domainId)?.name ??
-        request.domainId;
+      const curWorld = worldPresentRef.current;
+      const curDomain = curWorld.domains.find((d) => d.id === request.domainId);
+      if (!curDomain) return;
       const stlName =
-        worldPresentRef.current.settlements.find((s) => s.id === request.settlementId)?.name ??
-        'Settlement';
+        curWorld.settlements.find((s) => s.id === request.settlementId)?.name ?? 'Settlement';
+
+      const precomputed = applySettlementUrbanRedistribution({
+        request,
+        domains: curWorld.domains,
+        territories: curWorld.domainTerritories,
+        settlements: curWorld.settlements,
+        baseConfig: hexGridConfig,
+        calibration,
+      });
+      if (
+        !precomputed.redistributionPlan.canRedistribute ||
+        !precomputed.redistributionPlan.hasAnyChanges
+      ) {
+        return;
+      }
 
       setWorldHistory((prev) => {
         const domain = prev.present.domains.find((d) => d.id === request.domainId);
         if (!domain) return prev;
-        const result = applySettlementUrbanRedistribution({
-          request,
-          domains: prev.present.domains,
-          territories: prev.present.domainTerritories,
-          settlements: prev.present.settlements,
-          baseConfig: hexGridConfig,
-          calibration,
-        });
+        const result =
+          prev.present === curWorld
+            ? precomputed
+            : applySettlementUrbanRedistribution({
+                request,
+                domains: prev.present.domains,
+                territories: prev.present.domainTerritories,
+                settlements: prev.present.settlements,
+                baseConfig: hexGridConfig,
+                calibration,
+              });
         if (!result.redistributionPlan.canRedistribute || !result.redistributionPlan.hasAnyChanges) {
           return prev;
         }
@@ -2700,7 +2820,7 @@ export function App() {
       });
 
       setStatusToast(
-        `Set ${stlName} to ${Math.max(0, Math.round(request.targetSettlementUrbanFamilies)).toLocaleString()} urban fam and redistributed remaining ${domName} urban families.`,
+        `Set ${stlName} to ${Math.max(0, Math.round(request.targetSettlementUrbanFamilies)).toLocaleString()} urban fam and redistributed remaining ${curDomain.name} urban families.`,
       );
     },
     [hexGridConfig, calibration, withCampaignAutoEvent],
@@ -2760,6 +2880,7 @@ export function App() {
           prev.present.domainTerritories,
           prev.present.settlements,
           id,
+          prev.present.mines,
         );
         const reconciledLayers = reconcileHalfDemographicsWithTerritories(
           prev.present.hexLayers,
@@ -2772,16 +2893,7 @@ export function App() {
           domains: cleaned.domains,
           domainTerritories: cleaned.territories,
           settlements: cleaned.settlements,
-          mines: prev.present.mines.map((m) =>
-            m.regalianDomainId === id || m.surfaceOwnerDomainId === id
-              ? {
-                  ...m,
-                  regalianDomainId: m.regalianDomainId === id ? null : m.regalianDomainId,
-                  surfaceOwnerDomainId:
-                    m.surfaceOwnerDomainId === id ? null : m.surfaceOwnerDomainId,
-                }
-              : m,
-          ),
+          mines: cleaned.mines,
           campaignClock: target
             ? withCampaignAutoEvent(prev.present.campaignClock, {
                 category: 'politics',
@@ -2858,10 +2970,28 @@ export function App() {
           const toEnable = coordsToAutoEnable[res];
           if (toEnable.length === 0) continue;
           const activeLayer = getLayerForResolution(nextLayers, res);
-          const updatedLayer = updateHexRecords(activeLayer, toEnable, (rec) => ({
-            ...rec,
-            domainsEnabledOverride: true,
-          }));
+          const updatedLayer = updateHexRecords(activeLayer, toEnable, (storedOrDefault) => {
+            const key = hexKey({ q: storedOrDefault.q, r: storedOrDefault.r });
+            const hasDirect = key in activeLayer;
+            const baseRecord =
+              hasDirect || res === 6
+                ? storedOrDefault
+                : {
+                    ...resolveHexAtResolution(
+                      { q: storedOrDefault.q, r: storedOrDefault.r },
+                      res,
+                      nextLayers,
+                      hexGridConfig,
+                      calibration,
+                    ).record,
+                    demographics: undefined,
+                    landValue: undefined,
+                  };
+            return {
+              ...baseRecord,
+              domainsEnabledOverride: true,
+            };
+          });
           nextLayers = withUpdatedLayerForResolution(nextLayers, res, updatedLayer);
         }
 
@@ -4028,6 +4158,9 @@ export function App() {
             onDetectFromPairedFile={handleDetectFromPairedFile}
             onChangeGridConfig={handleUpdateGridConfig}
             onChangeInteractionMode={setInteractionMode}
+            onResetCalibrationPoints={() =>
+              setCalibrationPoints({ pointA: null, pointB: null })
+            }
             onResetArratPreset={handleResetArratPreset}
             onOpenScalePanel={() => setActiveDrawer('grid')}
             onChangeDemographicRules={handleChangeDemographicRules}

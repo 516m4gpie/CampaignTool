@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.15.8 — 2026-12-09 (Code Review Wave 1: High-Impact Bug Fixes)
+
+- **Simulation, Politics & Dev Server (`src/simulation/economy.ts`, `src/politics/rulers.ts`, `src/politics/domains.ts`, `vite.config.ts`):**
+  - **CR-01:** Separated serf-equivalent family weights from pixel-area weights in `evaluateHexOverlayEconomyFast` so straddling `3-mi`/`1-mi` cells never mix families and `px²` into one Land Value denominator.
+  - **H-12:** Added a `visited` Set cycle guard and sanitized `realmNetwork` link preference in `computeRulerSummaries` to prevent infinite loops on cyclic raw domains.
+  - **H-13:** Extended `removeDomainCascade` to clear `mines[*].regalianDomainId` and `surfaceOwnerDomainId` (resetting `surfaceOwnerMode: 'custom_domain'` to `'territorial_lord'`), and updated `handleToggleSettlementPresence` in `App.tsx` to also clear `mines[*].linkedSettlementId` and log a Campaign Mode auto-event.
+  - **M-24:** Hardened `vite.config.ts` local-maps middleware (`createLocalMapsMiddleware`) with `new URL` error handling, `fs.realpathSync` symlink containment, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` on `.svg`, and `fs.ReadStream` error handling.
+- **App State & Handlers (`src/App.tsx`):**
+  - **CR-03:** Added missing `mines` dependency to `handleEntityMove` so newly created mines can be dragged immediately.
+  - **H-10:** Precomputed monthly turn application before `setWorldHistory` in `handleApplyMonthlyTurn` so the status toast displays accurate rural delta totals under React 19 automatic batching.
+  - **H-11:** Seeded auto-enabled fine (`3-mi`/`1-mi`) hexes during domain painting from `resolveHexAtResolution(...).record` (without cloning parent demographics/LV) so inherited terrain, river, and maritime flags are preserved.
+  - **M-16, M-17, M-18:** Suppressed false-positive success toasts on no-op Big Brush/redistribution calls; clamped settlement/feature placement offsets to `radiusPx * 0.45` so entities stay inside `1-mi` hexes; deduplicated generated feature IDs before single-feature selection; guarded `isDwarvenDomain: false` against clobbering non-regular domain types; added status toast feedback when a vassalage cycle is rejected.
+- **UI Components & CSS (`src/components/WorldEntitiesSection.tsx`, `SenateControls.tsx`, `DomainsPanel.tsx`, `MonthlyTurnPanel.tsx`, `MapSetupPanel.tsx`, `MiningControls.tsx`, `src/index.css`):**
+  - **CR-02:** Added local draft tag input state (`onBlur`/`Enter` commit) in `FeatureEditorCard` so multi-tag entry with commas works cleanly.
+  - **H-16:** Keyed `<DomainSenateSection>` by `activeDomain.id`, validated draft faction/ruler/domain IDs against live lists, cleared deleted faction drafts, and clamped new senator votes to `20,000`.
+  - **H-19:** Reset one-month situational events (`pillagedThisMonth`, `agriculturalInvestmentGp`, `calamityPenalty`, `customMoraleRollMod`, `rulerAdventuredThisMonth`, `first_month → ongoing`) on Monthly Turn apply while preserving persistent posture fields.
+  - **H-20:** Wired `MapSetupPanel` `"2-Point Scale"` to clear prior points and open `GridControlsPanel`, and added a two-step `"Confirm Clear All"` guard to `"Reset Campaign"`.
+  - **H-21, H-22:** Made Domain Directory rows keyboard-accessible via inner `<button type="button">` controls, fixed the `Follow Base (+-1 ...)` sign bug, replaced undefined `var(--accent)` with `var(--accent-brass)`, and aligned `MiningControls.tsx` directory classes with `src/index.css`.
+- **Verification (`tests/wave1Fixes.test.ts`):** Added 8 deterministic regression tests covering `CR-01`, `H-12`, `H-13`, and `M-24` (`23/23` test files, `187/187` tests passing, clean `npm run typecheck` and `npm run build`).
+
 ## 0.15.7 — 2026-12-09 (Fixed Domain Urban Total Redistribution)
 
 - **Settlement Urban Redistribution Engine (`src/simulation/domainBigBrush.ts`):**

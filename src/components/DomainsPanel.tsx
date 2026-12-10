@@ -445,42 +445,47 @@ export function DomainsPanel({
                     key={domain.id}
                     role="listitem"
                     className={`domain-list-item${isSelected ? ' is-selected' : ''}`}
-                    onClick={() => onSelectDomain(domain.id)}
                   >
-                    <span
-                      className="domain-swatch"
-                      style={{ backgroundColor: domain.color }}
-                      aria-hidden="true"
-                    />
-                    <div className="domain-list-main">
-                      <div className="domain-list-name">{domain.name}</div>
-                      <div className="domain-list-meta">
-                        <span>{getDomainKindDisplayLabel(domain)}</span>
-                        <span>·</span>
-                        <span>
-                          {summary
-                            ? `${summary.effectiveSixMileHexes.toFixed(2)} × 6-mi`
-                            : '0 hexes'}
+                    <button
+                      type="button"
+                      className="domain-list-select-btn"
+                      aria-pressed={isSelected}
+                      onClick={() => onSelectDomain(domain.id)}
+                    >
+                      <span
+                        className="domain-swatch"
+                        style={{ backgroundColor: domain.color }}
+                        aria-hidden="true"
+                      />
+                      <span className="domain-list-main">
+                        <span className="domain-list-name">{domain.name}</span>
+                        <span className="domain-list-meta">
+                          <span>{getDomainKindDisplayLabel(domain)}</span>
+                          <span>·</span>
+                          <span>
+                            {summary
+                              ? `${summary.effectiveSixMileHexes.toFixed(2)} × 6-mi`
+                              : '0 hexes'}
+                          </span>
+                          {demo && demo.totalFamilies > 0 && (
+                            <>
+                              <span>·</span>
+                              <span>
+                                {Math.round(demo.totalFamilies).toLocaleString()} fam
+                                {demo.freedomMorale.moraleModifier !== null
+                                  ? ` (+${demo.freedomMorale.moraleModifier})`
+                                  : ''}
+                              </span>
+                            </>
+                          )}
                         </span>
-                        {demo && demo.totalFamilies > 0 && (
-                          <>
-                            <span>·</span>
-                            <span>
-                              {Math.round(demo.totalFamilies).toLocaleString()} fam
-                              {demo.freedomMorale.moraleModifier !== null
-                                ? ` (+${demo.freedomMorale.moraleModifier})`
-                                : ''}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
+                      </span>
+                    </button>
                     <button
                       type="button"
                       className="btn btn-xs"
                       title="Focus map on this domain"
-                      onClick={(e) => {
-                        e.stopPropagation();
+                      onClick={() => {
                         onSelectDomain(domain.id);
                         onFocusDomain(domain.id);
                       }}
@@ -1468,6 +1473,7 @@ export function DomainsPanel({
                         </div>
                         <div className="field-hint">{baseMoralePreview.formulaSummary}</div>
                         {(() => {
+                          const clampedBase = clampMoraleScore(baseMoralePreview.totalBaseMorale);
                           const effCurrent = clampMoraleScore(
                             typeof activeDomain.currentMoraleScore === 'number'
                               ? activeDomain.currentMoraleScore
@@ -1496,9 +1502,9 @@ export function DomainsPanel({
                                   }}
                                 >
                                   <option value="base">
-                                    Follow Base ({effCurrent >= 0 ? '+' : ''}
-                                    {clampMoraleScore(baseMoralePreview.totalBaseMorale)}{' '}
-                                    {getMoraleLevelMeta(baseMoralePreview.totalBaseMorale).label})
+                                    Follow Base ({clampedBase >= 0 ? '+' : ''}
+                                    {clampedBase}{' '}
+                                    {getMoraleLevelMeta(clampedBase).label})
                                   </option>
                                   {MORALE_LEVEL_CATALOG.map((m) => (
                                     <option key={m.score} value={String(m.score)}>
@@ -1525,6 +1531,7 @@ export function DomainsPanel({
 
                     {/* RR pp. 355–358: Senatorial Republic / Senate Governance Layer */}
                     <DomainSenateSection
+                      key={activeDomain.id}
                       domain={activeDomain}
                       realmNode={activeRealmNode}
                       allDomains={domains}

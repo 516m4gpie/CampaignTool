@@ -47,7 +47,7 @@ function collectReferenceImages(baseDir: string, relDir = ''): LocalMapEntry[] {
   return results.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function createLocalMapsMiddleware(referencesDir: string) {
+export function createLocalMapsMiddleware(referencesDir: string) {
   const resolvedRoot = path.resolve(referencesDir);
 
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
@@ -56,13 +56,21 @@ function createLocalMapsMiddleware(referencesDir: string) {
       return;
     }
 
-    const requestUrl = new URL(req.url, 'http://localhost');
+    let requestUrl: URL;
+    try {
+      requestUrl = new URL(req.url, 'http://localhost');
+    } catch {
+      res.statusCode = 400;
+      res.end('Malformed request URL');
+      return;
+    }
 
     if (requestUrl.pathname === '/__local-maps/list') {
       const maps = collectReferenceImages(resolvedRoot);
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.end(JSON.stringify({ maps }));
       return;
     }
@@ -90,7 +98,32 @@ function createLocalMapsMiddleware(referencesDir: string) {
 
       const ext = path.extname(candidate).toLowerCase();
       const mimeType = IMAGE_MIME_TYPES[ext];
-      if (!mimeType || !fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+      if (!mimeType) {
+        res.statusCode = 404;
+        res.end('Map image not found');
+        return;
+      }
+
+      let realRoot: string;
+      let realCandidate: string;
+      let stat: fs.Stats;
+      try {
+        realRoot = fs.realpathSync(resolvedRoot);
+        realCandidate = fs.realpathSync(candidate);
+        stat = fs.statSync(realCandidate);
+      } catch {
+        res.statusCode = 404;
+        res.end('Map image not found');
+        return;
+      }
+
+      if (!realCandidate.startsWith(realRoot + path.sep)) {
+        res.statusCode = 403;
+        res.end('Forbidden');
+        return;
+      }
+
+      if (!stat.isFile()) {
         res.statusCode = 404;
         res.end('Map image not found');
         return;
@@ -99,7 +132,20 @@ function createLocalMapsMiddleware(referencesDir: string) {
       res.statusCode = 200;
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Cache-Control', 'no-cache');
-      fs.createReadStream(candidate).pipe(res);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (ext === '.svg') {
+        res.setHeader('Content-Security-Policy', 'sandbox');
+      }
+      const stream = fs.createReadStream(realCandidate);
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          res.statusCode = 500;
+          res.end('Failed to read map image');
+        } else {
+          res.destroy();
+        }
+      });
+      stream.pipe(res);
       return;
     }
 

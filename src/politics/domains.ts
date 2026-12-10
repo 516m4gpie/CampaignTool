@@ -35,6 +35,7 @@ import {
   createDefaultDomainFiscalSettings,
   type DomainFiscalSettings,
 } from '../simulation/economyTypes';
+import type { MineRecord } from '../simulation/miningTypes';
 import {
   isCharacterAlignment,
   isDomainType,
@@ -661,18 +662,20 @@ export function unassignTerritoryPieces(
 }
 
 /**
- * Removes a domain and cleans up all direct territory pieces and settlement overrides
- * referencing it.
+ * Removes a domain and cleans up all direct territory pieces, settlement overrides,
+ * senator links, vassal links, and mine regalian/surface domain references.
  */
 export function removeDomainCascade(
   domains: readonly DomainRecord[],
   territories: readonly DomainTerritoryPiece[],
   settlements: readonly SettlementRecord[],
   domainId: string,
+  mines: readonly MineRecord[] = [],
 ): {
   domains: DomainRecord[];
   territories: DomainTerritoryPiece[];
   settlements: SettlementRecord[];
+  mines: MineRecord[];
 } {
   return {
     domains: domains
@@ -696,6 +699,21 @@ export function removeDomainCascade(
     settlements: settlements.map((s) =>
       s.domainIdOverride === domainId ? { ...s, domainIdOverride: null } : s,
     ),
+    mines: mines.map((m) => {
+      if (m.regalianDomainId !== domainId && m.surfaceOwnerDomainId !== domainId) {
+        return m;
+      }
+      const clearedSurface = m.surfaceOwnerDomainId === domainId;
+      return {
+        ...m,
+        regalianDomainId: m.regalianDomainId === domainId ? null : m.regalianDomainId,
+        surfaceOwnerDomainId: clearedSurface ? null : m.surfaceOwnerDomainId,
+        surfaceOwnerMode:
+          clearedSurface && m.surfaceOwnerMode === 'custom_domain'
+            ? 'territorial_lord'
+            : m.surfaceOwnerMode,
+      };
+    }),
   };
 }
 

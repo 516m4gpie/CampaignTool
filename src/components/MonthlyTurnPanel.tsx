@@ -296,6 +296,31 @@ export function MonthlyTurnPanel({
     setMoraleOverrides({});
     setRuralDeltaOverrides({});
     setCityMoraleOverrides({});
+    setInputsByDomainId((prev) => {
+      const next: Record<string, DomainMonthlyTurnInputs> = {};
+      const defaults = createDefaultDomainMonthlyTurnInputs(simulationRules);
+      for (const [domId, cur] of Object.entries(prev)) {
+        const cleaned: DomainMonthlyTurnInputs = {
+          ...cur,
+          pillagedThisMonth: false,
+          agriculturalInvestmentGp: 0,
+          calamityPenalty: defaults.calamityPenalty,
+          customMoraleRollMod: 0,
+          rulerAdventuredThisMonth: false,
+          newReligionMode:
+            cur.newReligionMode === 'first_month' ? 'ongoing' : cur.newReligionMode,
+        };
+        const differsFromDefault =
+          cleaned.rulerAdministersDomain !== defaults.rulerAdministersDomain ||
+          cleaned.repressingTroopsGpPerFam !== defaults.repressingTroopsGpPerFam ||
+          cleaned.occupationMonths !== defaults.occupationMonths ||
+          cleaned.newReligionMode !== defaults.newReligionMode;
+        if (differsFromDefault) {
+          next[domId] = cleaned;
+        }
+      }
+      return next;
+    });
   };
 
   const toggleDomainInputs = (domainId: string) => {

@@ -891,6 +891,21 @@ function FeatureEditorCard({
   const catMeta = FEATURE_CATEGORY_BY_ID[feature.category];
   const color = getFeatureDisplayColor(feature, customTemplates);
   const preset = FEATURE_PRESET_BY_ID[feature.subtypeId];
+  const serializedTags = feature.tags.join(', ');
+  const [tagDraft, setTagDraft] = useState(serializedTags);
+
+  useEffect(() => {
+    setTagDraft(serializedTags);
+  }, [feature.id, serializedTags]);
+
+  const commitTags = () => {
+    const nextTags = normalizeTags(parseTagInput(tagDraft));
+    const nextSerialized = nextTags.join(', ');
+    setTagDraft(nextSerialized);
+    if (nextSerialized !== serializedTags) {
+      onUpdate(feature.id, { tags: nextTags });
+    }
+  };
 
   const handleCategoryChange = (nextCategory: FeatureCategory) => {
     if (nextCategory === 'custom') {
@@ -1069,10 +1084,15 @@ function FeatureEditorCard({
           type="text"
           className="text-input"
           placeholder="e.g. ore:gold, ruin, quest-hook…"
-          value={feature.tags.join(', ')}
-          onChange={(e) =>
-            onUpdate(feature.id, { tags: normalizeTags(parseTagInput(e.target.value)) })
-          }
+          value={tagDraft}
+          onChange={(e) => setTagDraft(e.target.value)}
+          onBlur={commitTags}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitTags();
+            }
+          }}
         />
       </div>
 

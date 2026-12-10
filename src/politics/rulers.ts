@@ -1337,12 +1337,20 @@ export function computeRulerSummaries(params: {
     let highestRank = 0;
     let highestTitleTier: NobleTitleTier | null = null;
 
-    // Avoid double-counting subordinate families if a ruler holds both a liege domain AND its vassal domain
+    // Avoid double-counting subordinate families if a ruler holds both a liege domain AND its vassal domain.
+    // Guard against cyclic raw `domains` input via a visited set and prefer sanitized `realmNetwork` links.
     const topHeldDomains = heldDomains.filter((d) => {
-      let curr = d.liegeDomainId ?? null;
+      const visited = new Set<string>([d.id]);
+      const getLiege = (id: string): string | null => {
+        const node = realmNetwork.byDomainId.get(id);
+        return node ? node.liegeDomainId : (domainById.get(id)?.liegeDomainId ?? null);
+      };
+      let curr = getLiege(d.id);
       while (curr) {
+        if (visited.has(curr)) break;
         if (heldSet.has(curr)) return false;
-        curr = domainById.get(curr)?.liegeDomainId ?? null;
+        visited.add(curr);
+        curr = getLiege(curr);
       }
       return true;
     });

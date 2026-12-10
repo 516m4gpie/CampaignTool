@@ -4,7 +4,7 @@
 **Reviewed Revision:** `3fb59c6` (`main`)  
 **Scope:** Complete line-by-line review of all application code (`src/` — 45 TypeScript/React modules + `src/index.css`, ~49,300 LOC), build/server configuration (`vite.config.ts`, `tsconfig.json`, `package.json`, `index.html`), and test coverage (`tests/` — 22 files, ~13,100 LOC).  
 **Excluded by request:** Homebrew game design, balance, lore, and ACKS II rules design choices. Only code correctness, data integrity, React/Canvas behavior, performance, security/server robustness, accessibility, maintainability, and test coverage are reviewed.  
-**Status:** Read-only audit — no source files were modified.
+**Status:** Wave 1 remediated (16/16 Wave 1 items checked off); Waves 2–4 open.
 
 ---
 
@@ -35,7 +35,7 @@ Executed against `3fb59c6` before writing this review:
 
 ## 2. Critical Findings
 
-- [ ] **CR-01 — Mixing incommensurable units (`serfEquivalent` families vs. `areaPx2` square pixels) in weighted Land Value**
+- [x] **CR-01 — Mixing incommensurable units (`serfEquivalent` families vs. `areaPx2` square pixels) in weighted Land Value**
   - **Location:** `src/simulation/economy.ts:1948-1975` (`evaluateHexOverlayEconomyFast`)
   - **Issue:** When sampling an inherited `3-mi` or `1-mi` hex straddling multiple coarser hexes, each contribution computes:
     ```ts
@@ -46,12 +46,12 @@ Executed against `3fb59c6` before writing this review:
     If one overlapping coarse hex has `serfEquivalent > 0` (e.g., `50` families, LV 4) and an adjacent overlapping coarse hex has `0` serf-equivalents (100% freeholders or unpopulated, LV 8, `areaPx2 ≈ 5,000`), families and pixel² are summed into the same denominator. `areaPx2` arbitrarily dominates (and depends on `pixelsPerMile`), corrupting `effectiveLV`.
   - **Fix direction:** Accumulate `serfWeightedLvSum`/`serfDenom` and `areaWeightedLvSum`/`areaDenom` separately; prefer `serfWeightedLvSum / serfDenom` whenever `serfDenom > EPS`, else fall back to area weighting.
 
-- [ ] **CR-02 — Impossible to type multiple tags in `FeatureEditorCard` (comma & spaces erased on every keystroke)**
+- [x] **CR-02 — Impossible to type multiple tags in `FeatureEditorCard` (comma & spaces erased on every keystroke)**
   - **Location:** `src/components/WorldEntitiesSection.tsx:1065-1077` (`FeatureEditorCard`)
   - **Issue:** The tags input binds `value={feature.tags.join(', ')}` and immediately calls `onUpdate(feature.id, { tags: normalizeTags(parseTagInput(e.target.value)) })` in `onChange`. Typing `,` after `"ruin"` produces `"ruin,"` → `parseTagInput` strips the empty trailing token → `feature.tags` stays `["ruin"]` → React immediately resets `value` to `"ruin"`. Users cannot enter a second tag by typing.
   - **Fix direction:** Maintain a local string draft committed on `onBlur`/`Enter` (synced via `useEffect` on `feature.id`/`feature.tags`), or reuse the chip + add-input pattern from `SettlementEditorCard` (`WorldEntitiesSection.tsx:822-860`).
 
-- [ ] **CR-03 — Newly created mines cannot be dragged on the map due to missing `mines` dependency in `handleEntityMove`**
+- [x] **CR-03 — Newly created mines cannot be dragged on the map due to missing `mines` dependency in `handleEntityMove`**
   - **Location:** `src/App.tsx:1858-1918` (`handleEntityMove`)
   - **Issue:** Lines `1872-1874` look up `mines.find((m) => m.id === entity.id)`, but the `useCallback` dependency array at line `1917` is `[settlements, features, hexGridConfig, activeResolution, calibration]` — **`mines` is omitted**. Any mine added after the last settlement/feature change is absent from the stale `mines` closure, so `if (!currentEntity) return;` (line `1875`) silently aborts dragging the mine.
   - **Fix direction:** Add `mines` to the dependency array (or read `worldPresentRef.current.mines` inside the callback).
@@ -122,22 +122,22 @@ Executed against `3fb59c6` before writing this review:
 
 ### 3.2 App State, Politics & Cascading Integrity
 
-- [ ] **H-10 — `handleApplyMonthlyTurn` reads variables mutated inside a `setWorldHistory` functional updater**
+- [x] **H-10 — `handleApplyMonthlyTurn` reads variables mutated inside a `setWorldHistory` functional updater**
   - **Location:** `src/App.tsx:1317-1318, 1347-1348, 1470-1476` (`handleApplyMonthlyTurn`)
   - **Issue:** `toastAppliedRuralDelta` and `toastUnallocatedDelta` are assigned inside `setWorldHistory((prev) => { ... })` and read immediately afterward in `setStatusToast(...)`. In React 18/19 automatic batching, functional state updaters execute asynchronously during the next render, so the status toast reads the initial `0` and falsely reports `+0 rural fam`.
   - **Fix direction:** Compute the next state / delta summary from `worldPresentRef.current` (or store the toast string / pass via `useEffect` / compute purely outside the updater before calling `setWorldHistory` and `setStatusToast`).
 
-- [ ] **H-11 — Auto-enabling non-civilized fine hexes during domain painting wipes inherited terrain/river/maritime**
+- [x] **H-11 — Auto-enabling non-civilized fine hexes during domain painting wipes inherited terrain/river/maritime**
   - **Location:** `src/App.tsx:2828-2866` (`handleAssignDomainTargets`)
   - **Issue:** Unlike `handleUpdateSelectedHexes` (`App.tsx:1966-1980`), lines `2860-2864` call `updateHexRecords(activeLayer, toEnable, (rec) => ({ ...rec, domainsEnabledOverride: true }))` directly. On `3-mi` or `1-mi` hexes without a direct record, `rec` is `createDefaultHexRecord(coord)`, creating a direct fine override with `terrain: null, hasRiver: false, hasMaritimeAccess: false` that masks the coarser hex's terrain and rivers.
   - **Fix direction:** Seed new fine records from `resolveHexAtResolution(...).record` (with `demographics: undefined, landValue: undefined`) just like `handleUpdateSelectedHexes`.
 
-- [ ] **H-12 — Potential infinite loop in `computeRulerSummaries` if passed cyclic domains**
+- [x] **H-12 — Potential infinite loop in `computeRulerSummaries` if passed cyclic domains**
   - **Location:** `src/politics/rulers.ts:1341-1348` (`computeRulerSummaries`)
   - **Issue:** Walks `curr = domainById.get(curr)?.liegeDomainId ?? null` directly on raw `domains` with **no `visited` Set guard** (unlike `computeFeudalRealmNetwork`, which sanitizes first). If a ruler holds domain `C → A → B → A` where neither `A` nor `B` is in `heldSet`, the loop hangs indefinitely.
   - **Fix direction:** Add a `visited` Set guard and/or traverse `realmNetwork.byDomainId` (already cycle-broken).
 
-- [ ] **H-13 — Incomplete cascading cleanup on settlement hex toggle-off and `removeDomainCascade`**
+- [x] **H-13 — Incomplete cascading cleanup on settlement hex toggle-off and `removeDomainCascade`**
   - **Location:** `src/App.tsx:2081-2100` (`handleToggleSettlementPresence`), `src/App.tsx:2775-2784` (`handleDeleteDomain`), `src/politics/domains.ts:667-700` (`removeDomainCascade`)
   - **Issues:**
     1. `handleToggleSettlementPresence(coord, false)` clears `domains[*].seatSettlementId`, but forgets to clear `mines[*].linkedSettlementId` (compare `handleDeleteSettlement` at `App.tsx:2152-2154`) and forgets to log an auto-event.
@@ -163,7 +163,7 @@ Executed against `3fb59c6` before writing this review:
     4. **Abandoned brush transaction:** Changing `interactionMode` (e.g. pressing `Escape`) or unmounting mid-drag never calls `onDomainBrushStrokeEnd`, leaving `App.tsx`'s `domainBrushBaselineRef.current` pointing at the old state.
   - **Fix direction:** Attach `onLostPointerCapture={releasePointer}`, guard `setPointerCapture`, blur active inputs (or focus `<canvas tabIndex={-1}>`) on `pointerdown`, reset `spaceHeldRef` on `window.blur`, exclude `<button>`/`<a>` from `Space` capture, and clean up active strokes on mode change/unmount.
 
-- [ ] **H-16 — `SenateControls` persists cross-domain/dangling `factionId` into another domain's senators**
+- [x] **H-16 — `SenateControls` persists cross-domain/dangling `factionId` into another domain's senators**
   - **Location:** `src/components/SenateControls.tsx:53-68, 96-133, 587-600`; `src/components/DomainsPanel.tsx:1527-1537`
   - **Issue:** `DomainsPanel` renders `<DomainSenateSection domain={activeDomain} ... />` without `key={activeDomain.id}`, and `DomainSenateSection` keeps 11 draft states (including `newSenatorFactionId`) without resetting on domain change or faction deletion. Selecting a faction in Domain A, switching to Domain B (where the `<select>` visually shows `"Independent"`), and clicking `+ Leading Senator` writes Domain A's `factionId` into Domain B's senator.
   - **Fix direction:** Add `key={activeDomain.id}` on `<DomainSenateSection>`, and validate `newSenatorFactionId`/`newSenatorRulerId`/`newSenatorDomainId` against current lists before rendering and submitting.
@@ -186,26 +186,26 @@ Executed against `3fb59c6` before writing this review:
     3. On a 100% Human composition, editing `humans` to `80` renormalizes straight back to `100` because all other shares are `0`.
   - **Fix direction:** Only remove custom races via the `×` button; derive `effectiveInputMode = totalFamilies && totalFamilies > 0 ? inputMode : 'pct'`; avoid destructive renormalization mid-typing.
 
-- [ ] **H-19 — `MonthlyTurnPanel` retains one-month situational events across consecutive turns**
+- [x] **H-19 — `MonthlyTurnPanel` retains one-month situational events across consecutive turns**
   - **Location:** `src/components/MonthlyTurnPanel.tsx:114-120, 253-299` (`handleApply`)
   - **Issue:** `handleApply` clears morale/rural overrides but never resets `inputsByDomainId`. One-month situational inputs (`pillagedThisMonth`, `agriculturalInvestmentGp`, `calamityPenalty`, `customMoraleRollMod`, `rulerAdventuredThisMonth`) silently carry over into the next month's proposal if the panel stays open.
   - **Fix direction:** Reset one-month situational fields in `inputsByDomainId` inside `handleApply` (preserving persistent toggles like `rulerAdministersDomain` / `occupationMonths` if desired).
 
-- [ ] **H-20 — `MapSetupPanel` `"2-Point Scale"` is a dead end and `"Reset Campaign"` wipes data on a single click**
+- [x] **H-20 — `MapSetupPanel` `"2-Point Scale"` is a dead end and `"Reset Campaign"` wipes data on a single click**
   - **Location:** `src/components/MapSetupPanel.tsx:315-326, 530-537`; `src/App.tsx:963-995`
   - **Issues:**
     1. `"2-Point Scale"` sets `interactionMode = 'calibrate-scale'` without clearing prior `calibrationPoints` and renders no miles input or Apply button (`MapSetupPanel` receives neither `calibrationPoints` nor `onChangeCalibration`).
     2. `"Reset Campaign"` calls `onResetCampaign` directly on a single click, and `App.tsx:handleResetCampaign` has no confirmation dialog (unlike `HexInspectorPanel.tsx:1372-1402`, which uses a two-step `"Confirm Clear All"` UI).
   - **Fix direction:** Open `GridControlsPanel` when starting `"2-Point Scale"` from Map Setup (or wire shared calibration controls); add the same two-step confirmation guard to `MapSetupPanel`'s Reset button.
 
-- [ ] **H-21 — Keyboard-inaccessible Domain Directory rows and `Follow Base (+-1 ...)` sign bug in `DomainsPanel`**
+- [x] **H-21 — Keyboard-inaccessible Domain Directory rows and `Follow Base (+-1 ...)` sign bug in `DomainsPanel`**
   - **Location:** `src/components/DomainsPanel.tsx:444-491, 1471-1502`
   - **Issues:**
     1. Each domain list row is a `<div role="listitem" onClick={...}>` with no `tabIndex` or `onKeyDown`, blocking keyboard users from selecting domains (and the nested `"Go"` button is disabled when a domain has no territory).
     2. Line `1499` formats `Follow Base ({effCurrent >= 0 ? '+' : ''}{clampMoraleScore(baseMoralePreview.totalBaseMorale)} ...)` using `effCurrent` instead of clamped base morale, displaying **`Follow Base (+-1 ...)`** when base morale is negative and current morale is overridden positive.
   - **Fix direction:** Use a `<button type="button">` for the selectable row body next to the `"Go"` button; check `clampedBase >= 0` for the `+` prefix.
 
-- [ ] **H-22 — Undefined `var(--accent)` breaks styles across 4 CSS selectors; missing `.directory-*` / `.entity-card-list` classes leave Mines Directory unstyled**
+- [x] **H-22 — Undefined `var(--accent)` breaks styles across 4 CSS selectors; missing `.directory-*` / `.entity-card-list` classes leave Mines Directory unstyled**
   - **Location:** `src/index.css:1-29, 1265, 1301, 1506, 2199`; `src/components/MiningControls.tsx:986, 1076, 1087, 1090, 1101`
   - **Issues:**
     1. `:root` defines `--accent-brass`, never `--accent`. Selected domain borders (`.domain-list-item.is-selected`), checkbox accent colors (`.checkbox-row input[type='checkbox']`), and `.ownership-name-btn:hover` / `.big-brush-link-btn:hover` fail to resolve.
@@ -302,17 +302,17 @@ Executed against `3fb59c6` before writing this review:
 
 ### 4.3 App Shell, Politics, Clock, Persistence & Dev Server
 
-- [ ] **M-16 — Unconditional success toasts on no-op Big Brush and Redistribution actions**
+- [x] **M-16 — Unconditional success toasts on no-op Big Brush and Redistribution actions**
   - **Location:** `src/App.tsx:2548, 2600-2610, 2636-2641, 2658-2660, 2685-2687, 2702-2704`
   - **Issue:** `handleApplyDomainBigBrush`, `handleRedistributeHexRuralWithinDomain`, and `handleRedistributeSettlementUrbanWithinDomain` fire `"Applied..."` / `"Set ... and redistributed..."` toasts even when `setWorldHistory` returns `prev` unchanged (`!hasAnyChanges` or `!canRedistribute`).
   - **Fix direction:** Pre-evaluate (or check plan validity) before firing the toast.
 
-- [ ] **M-17 — Hardcoded pixel offsets place added settlements and features outside the target `1-mi` hex**
+- [x] **M-17 — Hardcoded pixel offsets place added settlements and features outside the target `1-mi` hex**
   - **Location:** `src/App.tsx:2032-2036` (`handleAddSettlementOnHex`), `2277-2285` (`handleAddFeatureOnHex`)
   - **Issue:** Offsets of `16–28 px` (settlements) and `22–34 px` (features) exceed the `~12 px` apothem of a `1-mi` hex (`24 px` flat-to-flat), dropping newly added entities into neighboring hexes.
   - **Fix direction:** Scale radial offsets relative to `computeHexMetrics(activeResolution, calibration.pixelsPerMile).radiusPx * 0.45`.
 
-- [ ] **M-18 — Single generated feature selects stale ID on collision; `isDwarvenDomain: false` clobbers non-regular domain types**
+- [x] **M-18 — Single generated feature selects stale ID on collision; `isDwarvenDomain: false` clobbers non-regular domain types**
   - **Location:** `src/App.tsx:2318-2342` (`handleAddGeneratedFeatures`), `2502-2506` (`handleUpdateDomain`)
   - **Issues:**
     1. If `generated.length === 1` and its ID collided and was renamed inside `setWorldHistory` (L2319), line `2341` calls `setSelectedEntity` with the old colliding ID.
@@ -353,7 +353,7 @@ Executed against `3fb59c6` before writing this review:
     5. `advanceCampaignDateByDays` (L212-244) loops month-by-month (`O(deltaDays/30)`) and doesn't clamp resulting years to `[-9999, 99999]`; `parseCampaignDateInput` regex `-?\d{1,5}` accepts `-99999`.
   - **Fix direction:** Write meta/handle rollback or quota check cleanly; watch both storage keys; generate fallback mine IDs; compute day stepping in `O(1)` via Rata Die inverse and clamp year bounds.
 
-- [ ] **M-24 — `vite.config.ts` local-maps middleware lacks stream error handling, `new URL` guard, and symlink/SVG hardening**
+- [x] **M-24 — `vite.config.ts` local-maps middleware lacks stream error handling, `new URL` guard, and symlink/SVG hardening**
   - **Location:** `vite.config.ts:15, 59, 84-103`
   - **Issue:** `fs.createReadStream(candidate).pipe(res)` has no `.on('error', ...)` handler (an I/O error crashes the Vite dev server); `new URL(req.url, 'http://localhost')` can throw on malformed URLs; `path.resolve` prefix check does not resolve symlinks (`fs.realpathSync`), and `existsSync` + `statSync` is a TOCTOU pair; `.svg` is served as `image/svg+xml` without `X-Content-Type-Options: nosniff` / `Content-Security-Policy: sandbox`.
   - **Fix direction:** Wrap `new URL` in try/catch, attach `.on('error', ...)` on the stream, validate `fs.realpathSync(candidate)` stays under `fs.realpathSync(resolvedRoot)`, and add `X-Content-Type-Options: nosniff` (plus sandbox CSP for SVG).
@@ -501,7 +501,7 @@ Several modules have grown past comfortable maintenance thresholds and combine u
 
 ## 9. Suggested Remediation Waves (For Later Sessions)
 
-1. **Wave 1 — Quick High-Impact Bug Fixes (Small, Localized):** CR-01, CR-02, CR-03, H-10, H-11, H-12, H-13, H-16, H-19, H-20, H-21, H-22, M-16, M-17, M-18, M-24.
+1. **Wave 1 — Quick High-Impact Bug Fixes (Small, Localized) [Completed]:** CR-01, CR-02, CR-03, H-10, H-11, H-12, H-13, H-16, H-19, H-20, H-21, H-22, M-16, M-17, M-18, M-24.
 2. **Wave 2 — Simulation & Multiscale Correctness:** H-01, H-02, H-03, H-04, H-05, H-06, H-07, H-08, H-09, M-01..M-11, plus extracting shared PRNG / Hamilton / multiscale carving helpers.
 3. **Wave 3 — Input Ergonomics, Canvas & Performance:** H-14, H-15, H-17, H-18, M-12..M-15, M-25..M-28, P-01..P-05 (shared draft numeric input, cursor HUD isolation, `MapViewport` pointer/focus hardening, spatial indexing).
 4. **Wave 4 — Structural Maintainability & Verification:** Split `App.tsx` & mega-panels, add ESLint (`react-hooks`) + `noUncheckedIndexedAccess`, add React/Playwright smoke tests for core GM workflows, and upgrade `vitest` to clear dev-only audit advisories.
