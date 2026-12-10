@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import type { GridDetectionResult } from '../geometry/gridDetector';
 import {
   computeHexMetrics,
@@ -53,7 +53,7 @@ interface MapSetupPanelProps {
   onClose: () => void;
 }
 
-export function MapSetupPanel({
+export const MapSetupPanel = memo(function MapSetupPanel({
   campaignName,
   onChangeCampaignName,
   mapImage,
@@ -571,4 +571,4 @@ export function MapSetupPanel({
       </div>
     </aside>
   );
-}
+});

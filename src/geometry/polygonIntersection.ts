@@ -53,8 +53,8 @@ export function signedPolygonArea(poly: readonly Point[]): number {
   if (n < 3) return 0;
   let sum = 0;
   for (let i = 0; i < n; i++) {
-    const a = poly[i];
-    const b = poly[(i + 1) % n];
+    const a = poly[i]!;
+    const b = poly[(i + 1) % n]!;
     sum += a.x * b.y - b.x * a.y;
   }
   return 0.5 * sum;
@@ -89,8 +89,8 @@ export function clipConvexPolygonByHalfPlane(
   const output: Point[] = [];
   const count = subject.length;
   for (let i = 0; i < count; i++) {
-    const curr = subject[i];
-    const prev = subject[(i + count - 1) % count];
+    const curr = subject[i]!;
+    const prev = subject[(i + count - 1) % count]!;
     const currVal = evalSide(curr);
     const prevVal = evalSide(prev);
     const currInside = currVal >= -EPSILON;
@@ -129,8 +129,8 @@ export function clipConvexPolygon(
 
   for (let i = 0; i < clipCCW.length; i++) {
     if (output.length < 3) return [];
-    const edgeStart = clipCCW[i];
-    const edgeEnd = clipCCW[(i + 1) % clipCCW.length];
+    const edgeStart = clipCCW[i]!;
+    const edgeEnd = clipCCW[(i + 1) % clipCCW.length]!;
     const ex = edgeEnd.x - edgeStart.x;
     const ey = edgeEnd.y - edgeStart.y;
     // Inward normal for positive-signed-area winding is (-ey, ex)
@@ -212,8 +212,8 @@ export function isPointInConvexPolygon(
   let hasPos = false;
   let hasNeg = false;
   for (let i = 0; i < poly.length; i++) {
-    const a = poly[i];
-    const b = poly[(i + 1) % poly.length];
+    const a = poly[i]!;
+    const b = poly[(i + 1) % poly.length]!;
     const cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
     if (cross > eps) hasPos = true;
     else if (cross < -eps) hasNeg = true;

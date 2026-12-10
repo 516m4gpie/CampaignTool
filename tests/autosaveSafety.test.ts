@@ -66,8 +66,8 @@ describe('autosave safety (review findings #3, #4, #5)', () => {
     const startup = loadCampaignStartup(storage);
     expect(startup.sourceKey).toBeNull();
     expect(startup.failures).toHaveLength(1);
-    expect(startup.failures[0].key).toBe(CAMPAIGN_STORAGE_KEY);
-    expect(startup.failures[0].error).toMatch(/newer than supported/);
+    expect(startup.failures[0]!.key).toBe(CAMPAIGN_STORAGE_KEY);
+    expect(startup.failures[0]!.error).toMatch(/newer than supported/);
     // Loading must never write; the unreadable entry stays byte-identical.
     expect(storage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(unsupported);
 

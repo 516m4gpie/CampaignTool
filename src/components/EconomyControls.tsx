@@ -23,18 +23,7 @@ import {
   evaluateHexLandValue,
   rollHexLandValue,
 } from '../simulation/economy';
-
-function formatGp(value: number): string {
-  if (!Number.isFinite(value)) return '0';
-  const rounded = Math.round(value * 100) / 100;
-  if (Math.abs(rounded - Math.round(rounded)) < 1e-6) {
-    return Math.round(rounded).toLocaleString();
-  }
-  return rounded.toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
+import { formatGp } from '../utils/formatters';
 
 function formatNum(value: number): string {
   if (!Number.isFinite(value)) return '0';

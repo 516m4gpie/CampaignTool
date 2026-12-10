@@ -325,8 +325,8 @@ describe('multiscale calculations & settlement income (review findings #7, #8, #
     expect(hamletLedger.totalRevenueGp).toBe(0);
     expect(hamletLedger.totalExpensesGp).toBe(0);
     expect(hamletLedger.netMonthlyIncomeGp).toBe(0);
-    expect(hamletLedger.includedSettlements[0].grossRevenueGp).toBe(0);
-    expect(hamletLedger.includedSettlements[0].netContributionGp).toBe(0);
+    expect(hamletLedger.includedSettlements[0]!.grossRevenueGp).toBe(0);
+    expect(hamletLedger.includedSettlements[0]!.netContributionGp).toBe(0);
 
     // 2. 100-family village in domain with 5 gp urban tax and 4 gp garrison: 300 gp net in BOTH card and ledger
     const villageCard = computeSettlementUrbanRevenue(
@@ -351,7 +351,7 @@ describe('multiscale calculations & settlement income (review findings #7, #8, #
     expect(villageLedger.totalRevenueGp).toBe(villageCard.grossMonthlyGp);
     expect(villageLedger.totalExpensesGp).toBe(villageCard.expensesMonthlyGp);
     expect(villageLedger.netMonthlyIncomeGp).toBe(villageCard.netMonthlyGp);
-    expect(villageLedger.includedSettlements[0].netContributionGp).toBe(300);
+    expect(villageLedger.includedSettlements[0]!.netContributionGp).toBe(300);
   });
 
   it('#10: domain and regional demographic totals and estimated persons include miner households once while keeping peasant cap & morale intact', () => {

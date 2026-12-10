@@ -4,7 +4,7 @@
 **Reviewed Revision:** `3fb59c6` (`main`)  
 **Scope:** Complete line-by-line review of all application code (`src/` — 45 TypeScript/React modules + `src/index.css`, ~49,300 LOC), build/server configuration (`vite.config.ts`, `tsconfig.json`, `package.json`, `index.html`), and test coverage (`tests/` — 22 files, ~13,100 LOC).  
 **Excluded by request:** Homebrew game design, balance, lore, and ACKS II rules design choices. Only code correctness, data integrity, React/Canvas behavior, performance, security/server robustness, accessibility, maintainability, and test coverage are reviewed.  
-**Status:** Waves 1–3 remediated (16/16 Wave 1 + 20/20 Wave 2 + 17/17 Wave 3 items checked off); Wave 4 open.
+**Status:** Waves 1–4 remediated (all Critical, High, Medium, Performance items + Wave 4 tooling, strict typing, code splitting & UI test foundation completed; minor Low polish items L-01..L-17 remain optional).
 
 ---
 
@@ -427,10 +427,10 @@ Executed against `3fb59c6` before writing this review:
     - `src/components/HexInspectorPanel.tsx:310-316, 843-850, 1131-1148`: Recomputes `countEditedHexesAcrossLayers`, `inspectHexOwnership`, and 2× `findDirectDomainAtPoint` per settlement on every render without `useMemo`.
   - **Fix direction:** Allow `applyDomainBigBrush` to accept a precomputed plan; compute `liveWorldSnapshot` lazily when Clock drawer/campaign actions need it; deduplicate `sanitizeSettlements` pass; memoize `HexInspectorPanel` derivations.
 
-- [ ] **P-06 — Zero `React.memo` usage and `922.7 kB` unsplit JS bundle**
+- [x] **P-06 — Zero `React.memo` usage and `922.7 kB` unsplit JS bundle**
   - **Locations:** All 18 React components; `vite.config.ts`
   - **Impact:** Every root state update re-renders open drawers; all 8 collapsible drawers load eagerly in the initial bundle.
-  - **Fix direction:** Lazy-load secondary drawers (`MonthlyTurnPanel`, `CampaignClockPanel`, `RulersPanel`, `SettlementsPanel`, `MapSetupPanel`) via `React.lazy` + `Suspense`, and memoize heavy drawer components after isolating cursor HUD state (H-14).
+  - **Fix direction:** Lazy-load secondary drawers (`MonthlyTurnPanel`, `CampaignClockPanel`, `RulersPanel`, `SettlementsPanel`, `MapSetupPanel`) via `React.lazy` + `Suspense`, and memoize heavy drawer components after isolating cursor HUD state (H-14). *(Wave 4: All 8 drawers converted to `React.lazy` + `<Suspense>` + `React.memo`, `AppTopbar`/`MapFooterHud` extracted & memoized, Rollup `manualChunks` added; initial `index` JS chunk reduced to `183.95 kB` / `55.32 kB` gzip with zero chunk-size warnings.)*
 
 ---
 
@@ -442,7 +442,7 @@ Executed against `3fb59c6` before writing this review:
 | **L-02** | `src/components/CampaignClockPanel.tsx:382, 517, 610, 662, 682` | Silently truncates snapshots to 6 and chronicle entries to 120 with no count indicator (older snapshots become undeletable); 3 inputs lack labels/`aria-label`. |
 | **L-03** | `src/components/DemographicControls.tsx:423-427, 576-603, 1146, 1338, 1948-1979` | Non-ASCII custom race names collapse to `"-"` slug; custom race rows stay `%` in `Fam` mode; `activeHalfTab` persists across hex switches; `tablist`/`tab` lacks `aria-controls`/`role="tabpanel"`. |
 | **L-04** | `src/components/DomainBigBrushControls.tsx:286-298, 315-316, 607, 850, 908` | Unpinning writes `false` instead of deleting override key (keeps `anyDraftActive` true); pin toggles lack `aria-pressed`; `.stacked-bar` lacks `role`. |
-| **L-05** | `src/components/DomainsPanel.tsx:191-193, 320-331, 509-557, 1481, 1546, 1566` | `useEffect` depends on `[domains.length]` while reading `domains`; map-mode/brush buttons lack `aria-pressed`; morale select & tag input lack labels; tag add omits `normalizeTags` (mitigated by `App.tsx:2509`). |
+| **L-05** | `src/components/DomainsPanel.tsx:191-193, 320-331, 509-557, 1481, 1546, 1566` | ~~`useEffect` depends on `[domains.length]` while reading `domains`~~ *(Fixed in Wave 4)*; map-mode/brush buttons lack `aria-pressed`; morale select & tag input lack labels; tag add omits `normalizeTags` (mitigated by `App.tsx:2509`). |
 | **L-06** | `src/components/EconomyControls.tsx:184, 438-440, 893, 949` | `<label htmlFor="bulk-ore-mode-select">` points to nonexistent ID; toggle buttons lack `aria-expanded`; ledger expansion persists across domain switches. |
 | **L-07** | `src/components/FeatureGeneratorControls.tsx:104` | Duplicates seed fallback `'c1028-features'` instead of using `plan.seed`. |
 | **L-08** | `src/components/GridControlsPanel.tsx:403-523`; `MapSetupPanel.tsx:315-427` | Toggle buttons lack `aria-pressed`; `MapSetupPanel.tsx:365,400` use orphaned `<label>` elements. |
@@ -455,7 +455,7 @@ Executed against `3fb59c6` before writing this review:
 | **L-15** | `src/persistence/campaignFile.ts:157-164, 1293-1638`; `useCampaignAutosave.ts:6, 36-213, 256-267` | Stale `CampaignDocumentV6`/`V8`/`V10` type aliases and JSDoc comments (schema is `v11`); `controllerRef` instantiated during render instead of lazy ref/effect; `sanitizeCampaignWorldSnapshot` & `sanitizeCampaignEvents` accept unused `_calendarMode`. |
 | **L-16** | `src/campaign/worldEntities.ts:906-911`; `hexData.ts:351-353`; `politics/domains.ts:164-174`; `geometry/gridDetector.ts:526`; `map/viewport.ts:224-244` | `createStableId` uses `Math.random().toString(36).slice(2, 8)` (variable length, non-UUID); `updateHexRecords` clones object even when `coords.length === 0`; redundant branch in `getDomainKindDisplayLabel`; `detectHexGrid*` doesn't guard `hexMiles <= 0` or buffer length; `preserveCenterOnResize` doesn't re-clamp `scale` to new zoom bounds. |
 | **L-17** | `src/geometry/hexGrid.ts:209`; `src/simulation/demographics.ts:1851` | Dead/unused exports (`VisibleHexBounds`, `sampleCoarserDemographicsInPolygon` once P-02 lands, plus ~115 internal-only exported types/helpers). |
-| **L-18** | `package.json:5`, `devDependencies` | `description` still says `"Stage 1: interactive map viewer"`; 3 dev-only `npm audit` vulnerabilities in `vitest@3` (`@vitest/mocker`, `tinypool`). |
+| ~~**L-18**~~ | `package.json:5`, `devDependencies` | *(Resolved in Wave 4: updated description and upgraded `vitest` to `^5.1.2`; `npm audit` reports 0 vulnerabilities.)* |
 
 ---
 
@@ -504,4 +504,4 @@ Several modules have grown past comfortable maintenance thresholds and combine u
 1. **Wave 1 — Quick High-Impact Bug Fixes (Small, Localized) [Completed]:** CR-01, CR-02, CR-03, H-10, H-11, H-12, H-13, H-16, H-19, H-20, H-21, H-22, M-16, M-17, M-18, M-24.
 2. **Wave 2 — Simulation & Multiscale Correctness [Completed]:** H-01, H-02, H-03, H-04, H-05, H-06, H-07, H-08, H-09, M-01..M-11, plus extracting shared PRNG / multiscale carving / enclave-freeze helpers.
 3. **Wave 3 — Input Ergonomics, Canvas & Performance [Completed]:** H-14, H-15, H-17, H-18, M-12..M-15, M-25..M-28, P-01..P-05 (shared draft numeric input, cursor HUD isolation, `MapViewport` pointer/focus hardening, spatial indexing).
-4. **Wave 4 — Structural Maintainability & Verification:** Split `App.tsx` & mega-panels, add ESLint (`react-hooks`) + `noUncheckedIndexedAccess`, add React/Playwright smoke tests for core GM workflows, and upgrade `vitest` to clear dev-only audit advisories.
+4. **Wave 4 — Structural Maintainability & Verification [Completed]:** Enabled `"noUncheckedIndexedAccess": true`, added ESLint (`typescript-eslint` + `eslint-plugin-react-hooks`), upgraded `vitest` to `^5.1.2` (`0` audit vulns), updated `package.json` (`L-18`), deduplicated shared formatters (`src/utils/formatters.ts`), extracted memoized `AppTopbar`/`MapFooterHud`, converted all 8 drawers to `React.lazy` + `<Suspense>` + `React.memo` with `manualChunks` (`P-06`), and added `@testing-library/react` UI & map-asset tests (`tests/uiComponents.test.tsx`, `tests/mapAssets.test.ts`). *(Optional future work: deeper `App.tsx` state-hook extraction, `L-01..L-17` accessibility/polish pass, and real-browser Playwright visual tests.)*

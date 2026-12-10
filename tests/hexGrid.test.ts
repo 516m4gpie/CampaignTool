@@ -71,7 +71,7 @@ describe('hex grid geometry and scale calibration', () => {
     for (let i = 0; i < 6; i++) {
       const a = vertices[i];
       const b = vertices[(i + 1) % 6];
-      expect(Math.hypot(b.x - a.x, b.y - a.y)).toBeCloseTo(radiusPx, 8);
+      expect(Math.hypot(b!.x - a!.x, b!.y - a!.y)).toBeCloseTo(radiusPx, 8);
     }
   });
 

@@ -401,8 +401,8 @@ describe('Stage 5 spatial containment, dragging to another hex, and map settleme
     }
     const clusters = detectRedLabelClustersFromRgba(rgba, w, h, { width: 1000, height: 1000 });
     expect(clusters.length).toBe(1);
-    expect(clusters[0].centerX).toBeGreaterThan(300);
-    expect(clusters[0].centerX).toBeLessThan(560);
+    expect(clusters[0]!.centerX).toBeGreaterThan(300);
+    expect(clusters[0]!.centerX).toBeLessThan(560);
 
     // 2. Arrat catalog has all 57 unique slugs and matches Arrat clusters accurately
     const slugs = new Set(ARRAT_RECOGNIZED_SETTLEMENTS.map((s) => s.slug));
@@ -442,8 +442,8 @@ describe('Stage 5 spatial containment, dragging to another hex, and map settleme
       { width: 2000, height: 2000 },
     );
     expect(nonArrat).toHaveLength(1);
-    expect(nonArrat[0].recognized).toBe(false);
-    expect(nonArrat[0].name).toBe('Detected Settlement #1');
+    expect(nonArrat[0]!.recognized).toBe(false);
+    expect(nonArrat[0]!.name).toBe('Detected Settlement #1');
     expect(matchClustersToSettlementCandidates(clusters, { width: 0, height: 0 })).toEqual([]);
   });
 
@@ -534,8 +534,8 @@ describe('Stage 5 spatial containment, dragging to another hex, and map settleme
       }),
     );
     expect(doc.settlements).toHaveLength(1);
-    expect(doc.settlements[0].name).toBe('Valid Town');
+    expect(doc.settlements[0]!.name).toBe('Valid Town');
     expect(doc.features).toHaveLength(1);
-    expect(doc.features[0].id).toBe('f1');
+    expect(doc.features[0]!.id).toBe('f1');
   });
 });

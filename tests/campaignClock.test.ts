@@ -207,8 +207,8 @@ describe('Stage 12: Generative vs Campaign Mode & dd-mm-yyyy Clock', () => {
       coalesceKey: 'settlement:stl-1',
     });
     expect(events).toHaveLength(1);
-    expect(events[0].id).toBe('evt-1');
-    expect(events[0].details).toBe('Urban 160 → 175 fam');
+    expect(events[0]!.id).toBe('evt-1');
+    expect(events[0]!.details).toBe('Urban 160 → 175 fam');
 
     // Manual event on same day never coalesces
     events = appendCampaignEvent(events, {

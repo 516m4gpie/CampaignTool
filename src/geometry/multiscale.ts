@@ -226,14 +226,16 @@ function pickDominantParentRecord(
   overlaps: readonly ParentOverlapRecord[],
   centerParentKey: string | null,
 ): HexRecord | null {
-  if (overlaps.length === 0) return null;
-  const topFraction = overlaps[0].sourceFraction;
+  const first = overlaps[0];
+  if (!first) return null;
+  const topFraction = first.sourceFraction;
   // Collect top-tied overlaps (exact ties within 1e-6, e.g. 50/50 boundary-straddling hexes).
   // Prefer the parent containing the fine hex center (matching resolveOverlayRecordFast),
   // falling back to the first populated tied parent if the center parent is unedited.
   let firstPopulatedTie: HexRecord | null = null;
   for (let i = 0; i < overlaps.length; i++) {
     const ov = overlaps[i];
+    if (!ov) continue;
     if (i > 0 && topFraction - ov.sourceFraction > 1e-6) break;
     if (ov.record !== null) {
       if (centerParentKey && ov.key === centerParentKey) {
@@ -259,10 +261,12 @@ function parentRecordSignature(rec: HexRecord | null): string {
 }
 
 function hasDifferingParentData(overlaps: readonly ParentOverlapRecord[]): boolean {
-  if (overlaps.length <= 1) return false;
-  const firstSig = parentRecordSignature(overlaps[0].record);
+  const first = overlaps[0];
+  if (!first || overlaps.length <= 1) return false;
+  const firstSig = parentRecordSignature(first.record);
   for (let i = 1; i < overlaps.length; i++) {
-    if (parentRecordSignature(overlaps[i].record) !== firstSig) {
+    const ov = overlaps[i];
+    if (ov && parentRecordSignature(ov.record) !== firstSig) {
       return true;
     }
   }

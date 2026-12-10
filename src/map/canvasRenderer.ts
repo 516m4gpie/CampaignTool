@@ -179,10 +179,12 @@ function traceHexPath(
   viewport: ViewportState,
 ): void {
   const verts = getHexVertices(coord, config, calibration);
-  const v0 = imageToScreen(verts[0], viewport);
+  const first = verts[0];
+  if (!first) return;
+  const v0 = imageToScreen(first, viewport);
   ctx.moveTo(v0.x, v0.y);
-  for (let i = 1; i < 6; i++) {
-    const vi = imageToScreen(verts[i], viewport);
+  for (let i = 1; i < verts.length; i++) {
+    const vi = imageToScreen(verts[i]!, viewport);
     ctx.lineTo(vi.x, vi.y);
   }
   ctx.closePath();
@@ -1266,7 +1268,7 @@ export function hexColorToRgba(color: string, alpha: number): string {
   const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$/i.exec(
     trimmed,
   );
-  if (rgbMatch) {
+  if (rgbMatch && rgbMatch[1] && rgbMatch[2] && rgbMatch[3]) {
     const r = Math.min(255, Number.parseInt(rgbMatch[1], 10));
     const g = Math.min(255, Number.parseInt(rgbMatch[2], 10));
     const b = Math.min(255, Number.parseInt(rgbMatch[3], 10));
@@ -1297,11 +1299,12 @@ function traceImagePolygon(
   vertices: readonly Point[],
   viewport: ViewportState,
 ): void {
-  if (vertices.length < 3) return;
-  const p0 = imageToScreen(vertices[0], viewport);
+  const first = vertices[0];
+  if (!first || vertices.length < 3) return;
+  const p0 = imageToScreen(first, viewport);
   ctx.moveTo(p0.x, p0.y);
   for (let i = 1; i < vertices.length; i++) {
-    const pi = imageToScreen(vertices[i], viewport);
+    const pi = imageToScreen(vertices[i]!, viewport);
     ctx.lineTo(pi.x, pi.y);
   }
   ctx.closePath();

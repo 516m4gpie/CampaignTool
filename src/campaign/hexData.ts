@@ -229,7 +229,7 @@ export function hexKey(coord: AxialCoord): string {
 
 export function parseHexKey(key: string): AxialCoord | null {
   const match = /^(-?\d+),(-?\d+)$/.exec(key.trim());
-  if (!match) return null;
+  if (!match || !match[1] || !match[2]) return null;
   const q = Number.parseInt(match[1], 10);
   const r = Number.parseInt(match[2], 10);
   if (!Number.isSafeInteger(q) || !Number.isSafeInteger(r)) {
@@ -559,7 +559,7 @@ export function commitGestureHistoryState<T>(
 
 export function undoHistoryState<T>(history: UndoRedoState<T>): UndoRedoState<T> {
   if (history.past.length === 0) return history;
-  const previous = history.past[history.past.length - 1];
+  const previous = history.past[history.past.length - 1]!;
   return {
     past: history.past.slice(0, -1),
     present: previous,
@@ -569,7 +569,7 @@ export function undoHistoryState<T>(history: UndoRedoState<T>): UndoRedoState<T>
 
 export function redoHistoryState<T>(history: UndoRedoState<T>): UndoRedoState<T> {
   if (history.future.length === 0) return history;
-  const next = history.future[0];
+  const next = history.future[0]!;
   return {
     past: [...history.past, history.present],
     present: next,

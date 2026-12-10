@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   TERRAIN_BY_ID,
   TERRAIN_CATALOG,
@@ -159,7 +159,7 @@ function selectValueToOverride(value: string): boolean | null {
   return null;
 }
 
-export function HexInspectorPanel({
+export const HexInspectorPanel = memo(function HexInspectorPanel({
   campaignName,
   onChangeCampaignName,
   activeResolution,
@@ -871,7 +871,7 @@ export function HexInspectorPanel({
               {isSingle && singleView && singleHexOwnership && (() => {
                 const ownership = singleHexOwnership;
                 const axisMeta =
-                  HEX_SPLIT_AXES.find((a) => a.axis === splitAxis) ?? HEX_SPLIT_AXES[0];
+                  HEX_SPLIT_AXES.find((a) => a.axis === splitAxis) ?? HEX_SPLIT_AXES[0]!;
 
                 return (
                   <>
@@ -1413,4 +1413,4 @@ export function HexInspectorPanel({
       </div>
     </aside>
   );
-}
+});

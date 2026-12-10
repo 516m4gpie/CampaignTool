@@ -144,8 +144,8 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       ['stl-v1', 0],
       ['stl-v2', 0],
     ]);
-    expect(res.allocations[0].belowMin).toBe(false);
-    expect(res.allocations[1].belowMin).toBe(true);
+    expect(res.allocations[0]!.belowMin).toBe(false);
+    expect(res.allocations[1]!.belowMin).toBe(true);
     expect(res.warnings.length).toBeGreaterThanOrEqual(3);
   });
 
@@ -196,7 +196,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     });
     expect(overflow.plannedTotal).toBe(7500);
     expect(overflow.allocations.map((a) => a.plannedUrbanFamilies)).toEqual([5753, 1249, 249, 249]);
-    expect(overflow.allocations[0].aboveMax).toBe(true);
+    expect(overflow.allocations[0]!.aboveMax).toBe(true);
     expect(overflow.warnings.some((w) => w.includes('overflow'))).toBe(true);
   });
 
@@ -266,7 +266,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     };
 
     // 2 full 6-mi hexes (cap 1400 each) + 1 half 6-mi hex (cap 700) => total cap 3500
-    let territories = assignTerritoryPieces([], 'dom-1', [
+    const territories = assignTerritoryPieces([], 'dom-1', [
       { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
       { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
       {
@@ -319,14 +319,14 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     expect(demo.churchSharePct).toBeCloseTo(20, 5);
     expect(demo.urbanFamilies).toBe(3850);
 
-    expect(applied.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(1000);
-    expect(applied.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.ruralFamilies).toBe(1000);
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(1000);
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(1000);
     expect(
-      applied.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics?.halfOverrides?.negative
+      applied.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })]!.demographics?.halfOverrides?.negative
         .ruralFamilies,
     ).toBe(500);
     expect(
-      applied.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics?.halfOverrides?.positive
+      applied.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })]!.demographics?.halfOverrides?.positive
         .ruralFamilies,
     ).toBe(0);
 
@@ -370,7 +370,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     ).get('dom-1')!;
     expect(demoAfterChurch.ruralFamilies).toBe(2500);
     expect(demoAfterChurch.churchSharePct).toBeCloseTo(35, 5);
-    expect(churchOnly.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.churchSharePct).toBe(35);
+    expect(churchOnly.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.churchSharePct).toBe(35);
   });
 
   it('supports fill_empty and scale_existing rural modes to preserve GM-specified hexes', () => {
@@ -408,9 +408,9 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       demographicRules: rules,
     });
 
-    expect(filled.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(1100);
-    expect(filled.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.ruralFamilies).toBe(700);
-    expect(filled.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics?.whole.ruralFamilies).toBe(700);
+    expect(filled.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(1100);
+    expect(filled.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(700);
+    expect(filled.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(700);
 
     // scale_existing doubles every hex proportionally (2500 -> 5000 => 2200, 1400, 1400)
     const scaled = applyDomainBigBrush({
@@ -435,9 +435,9 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       demographicRules: rules,
     });
 
-    expect(scaled.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(2200);
-    expect(scaled.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.ruralFamilies).toBe(1400);
-    expect(scaled.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics?.whole.ruralFamilies).toBe(1400);
+    expect(scaled.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(2200);
+    expect(scaled.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(1400);
+    expect(scaled.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(1400);
   });
 
   it('balances residual church property % across unpinned hexes when a monastery hex is pinned', () => {
@@ -492,9 +492,9 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     expect(demo.ruralFamilies).toBe(4000);
     expect(demo.churchFamilies).toBe(1600);
     expect(demo.churchSharePct).toBeCloseTo(40, 5);
-    expect(applied.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.churchSharePct).toBe(100);
-    expect(applied.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.churchSharePct).toBe(20);
-    expect(applied.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics?.whole.churchSharePct).toBe(20);
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.churchSharePct).toBe(100);
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.churchSharePct).toBe(20);
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })]!.demographics?.whole.churchSharePct).toBe(20);
   });
 
   it('never leaks across split half-hexes or into overlapping foreign finer enclaves', () => {
@@ -645,14 +645,14 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     const parsed = parseAndMigrateCampaignDocument(json);
 
     expect(
-      parsed.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.pinnedInDomainBrush,
+      parsed.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.pinnedInDomainBrush,
     ).toBe(true);
     expect(
-      parsed.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.halfOverrides?.negative
+      parsed.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.halfOverrides?.negative
         .pinnedInDomainBrush,
     ).toBe(true);
     expect(
-      parsed.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.halfOverrides?.positive
+      parsed.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.halfOverrides?.positive
         .pinnedInDomainBrush,
     ).toBeUndefined();
 
@@ -964,20 +964,20 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     });
 
     // Pinned (0,0) remains 1000 full serfs
-    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.secularSerfdom).toEqual({
+    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.secularSerfdom).toEqual({
       full_serf: 1000,
       two_thirds_serf: 0,
       one_third_serf: 0,
       freeholder: 0,
     });
     // Unpinned (1,0) gets 400/400 secular and 100/100 church
-    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.secularSerfdom).toEqual({
+    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.secularSerfdom).toEqual({
       full_serf: 400,
       two_thirds_serf: 0,
       one_third_serf: 0,
       freeholder: 400,
     });
-    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.churchSerfdom).toEqual({
+    expect(bothRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.churchSerfdom).toEqual({
       full_serf: 100,
       two_thirds_serf: 0,
       one_third_serf: 0,
@@ -1022,10 +1022,10 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       demographicRules: rules,
     });
     expect(
-      churchOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.secularSerfdom,
+      churchOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.secularSerfdom,
     ).toEqual({ full_serf: 400, two_thirds_serf: 0, one_third_serf: 0, freeholder: 400 });
     expect(
-      churchOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.churchSerfdom,
+      churchOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.churchSerfdom,
     ).toEqual({ full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 200 });
 
     // 3. Apply secular_only = 100% 1/3 Serf -> church stays 200 free, secular becomes 800 one_third_serf
@@ -1054,10 +1054,10 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       demographicRules: rules,
     });
     expect(
-      secularOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.secularSerfdom,
+      secularOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.secularSerfdom,
     ).toEqual({ full_serf: 0, two_thirds_serf: 0, one_third_serf: 800, freeholder: 0 });
     expect(
-      secularOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.churchSerfdom,
+      secularOnlyRes.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.churchSerfdom,
     ).toEqual({ full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 200 });
   });
 
@@ -1110,14 +1110,14 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       demographicRules: rules,
     });
 
-    expect(applied.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.raceComposition).toEqual({
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.raceComposition).toEqual({
       humans: 70,
       elves: 10,
       dwarves: 20,
       halflings: 0,
     });
     // Pinned hex (1,0) remains 100% Human
-    expect(applied.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics?.whole.raceComposition.humans).toBe(100);
+    expect(applied.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.raceComposition.humans).toBe(100);
 
     const byId = new Map(applied.settlements.map((s) => [s.id, s]));
     expect(byId.get('stl-open')!.raceComposition).toEqual({
@@ -1156,7 +1156,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     });
     const byId2 = new Map(urbanReset.settlements.map((s) => [s.id, s]));
     expect(byId2.get('stl-open')!.raceComposition).toBeNull();
-    expect(urbanReset.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.raceComposition.dwarves).toBe(20);
+    expect(urbanReset.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.raceComposition.dwarves).toBe(20);
   });
 
   it('isolates split-hex serfdom and racial big-brush edits strictly to the owned half', () => {
@@ -1451,7 +1451,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       calibration: ARRAT_DEFAULT_CALIBRATION,
       demographicRules: rules,
     });
-    expect(pinnedApplied.hexLayers.hexes3mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(500);
+    expect(pinnedApplied.hexLayers.hexes3mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(500);
     const demoPinned = computeDomainDemographics(
       [dom],
       territories,
@@ -1526,7 +1526,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     expect(appliedA.plan.pinnedRuralSlotCount).toBe(0);
 
     // Straddling 3-mi hex stays untouched at 400 and Domain B stays 100% unchanged
-    expect(appliedA.hexLayers.hexes3mi[hexKey({ q: 1, r: 0 })].demographics?.whole.ruralFamilies).toBe(400);
+    expect(appliedA.hexLayers.hexes3mi[hexKey({ q: 1, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(400);
     const demoAfter = computeDomainDemographics(
       [domA, domB],
       territories,
@@ -1579,9 +1579,9 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       demographicRules: rules,
     });
     const skewedPlains =
-      skewed.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies;
+      skewed.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics!.whole.ruralFamilies;
     const skewedMtns =
-      skewed.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics!.whole.ruralFamilies;
+      skewed.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics!.whole.ruralFamilies;
     expect(skewedPlains).toBeGreaterThan(skewedMtns * 2);
     expect(skewedPlains + skewedMtns).toBe(1200);
 
@@ -1610,8 +1610,8 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     expect(even.plan.hasAnyChanges).toBe(true);
     expect(even.plan.currentRuralTotal).toBe(1200);
     expect(even.plan.plannedRuralTotal).toBe(1200);
-    expect(even.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies).toBe(600);
-    expect(even.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics!.whole.ruralFamilies).toBe(600);
+    expect(even.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(600);
+    expect(even.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(600);
   });
 
   it('redistributes single-hex edits within a fixed domain total across 6-mi, pinned, split half-hex, and 3-mi cells', () => {
@@ -1648,11 +1648,11 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       calibration: ARRAT_DEFAULT_CALIBRATION,
       demographicRules: rules,
     });
-    expect(step1.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies).toBe(600);
-    expect(step1.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics!.whole.ruralFamilies).toBe(500);
-    expect(step1.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics!.whole.ruralFamilies).toBe(500);
+    expect(step1.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(600);
+    expect(step1.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(500);
+    expect(step1.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(500);
     // Editing with fixed total does NOT force-pin the edited hex
-    expect(step1.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.pinnedInDomainBrush).toBeFalsy();
+    expect(step1.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics!.whole.pinnedInDomainBrush).toBeFalsy();
 
     // 2. Pin Hex (1,0) at 500, then edit Hex (0,0) to 900 -> Hex (1,0) stays 500, Hex (2,0) becomes 200
     const withPinned = {
@@ -1683,9 +1683,9 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       calibration: ARRAT_DEFAULT_CALIBRATION,
       demographicRules: rules,
     });
-    expect(step2.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies).toBe(900);
-    expect(step2.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })].demographics!.whole.ruralFamilies).toBe(500);
-    expect(step2.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })].demographics!.whole.ruralFamilies).toBe(200);
+    expect(step2.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(900);
+    expect(step2.hexLayers.hexes6mi[hexKey({ q: 1, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(500);
+    expect(step2.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(200);
 
     // 3. Plan preview flags exceedsFixedTotal accurately when target > fixedTotal - otherPinned
     const overflowPlan = planHexRuralRedistribution({
@@ -1751,7 +1751,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     );
     expect(splitDemo.get('dom-a')!.ruralFamilies).toBeCloseTo(1000, 1);
     expect(splitDemo.get('dom-b')!.ruralFamilies).toBeCloseTo(300, 1);
-    expect(splitRedist.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics!.whole.ruralFamilies).toBe(900);
+    expect(splitRedist.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(900);
 
     // 5. Un-overridden 3-mi hex inside a single 6-mi domain materializes cleanly and conserves domain total
     const fineLayers = createEmptyMultiscaleLayers();
@@ -1777,8 +1777,8 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       calibration: ARRAT_DEFAULT_CALIBRATION,
       demographicRules: rules,
     });
-    expect(fineRedist.hexLayers.hexes3mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(400);
-    expect(fineRedist.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })].demographics?.whole.ruralFamilies).toBe(800);
+    expect(fineRedist.hexLayers.hexes3mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(400);
+    expect(fineRedist.hexLayers.hexes6mi[hexKey({ q: 0, r: 0 })]!.demographics?.whole.ruralFamilies).toBe(800);
     const fineDemo = computeDomainDemographics(
       [domA],
       fineTerr,

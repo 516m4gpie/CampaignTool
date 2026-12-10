@@ -298,7 +298,7 @@ export function clampMoraleScore(score: number): number {
 
 export function getMoraleLevelMeta(score: number): MoraleLevelMeta {
   const clamped = clampMoraleScore(score);
-  return MORALE_LEVEL_CATALOG[clamped + 4];
+  return MORALE_LEVEL_CATALOG[clamped + 4]!;
 }
 
 export interface SimulationRulesConfig {
@@ -451,8 +451,8 @@ export function resolveMoraleRoll(params: {
     ? naturalTotal + totalModifier
     : naturalTotal;
 
-  let moraleDelta = 0;
-  let outcomeNote = '';
+  let moraleDelta: number;
+  let outcomeNote: string;
 
   if (naturalTotal === 2) {
     moraleDelta = -2;
@@ -615,7 +615,7 @@ export function getPrestigeGrowthDice(
           ? -2
           : 0;
   const effectiveIdx = Math.max(0, Math.min(5, baseIdx + shift));
-  return { ...PRESTIGE_GROWTH_CATEGORIES[effectiveIdx], categoryIndex: effectiveIdx };
+  return { ...PRESTIGE_GROWTH_CATEGORIES[effectiveIdx]!, categoryIndex: effectiveIdx };
 }
 
 export interface DomainPopulationGrowthProposal {
@@ -1423,7 +1423,7 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     let rem = delta - items.reduce((acc, a) => acc + a.add, 0);
     items.sort((a, b) => b.frac - a.frac);
     for (let i = 0; rem > 0 && i < items.length; i++) {
-      items[i].add += 1;
+      items[i]!.add += 1;
       rem -= 1;
     }
     for (const item of items) {
@@ -1438,7 +1438,7 @@ export function applyDomainRuralDeltaToHexLayers(params: {
       const eligible: number[] = [];
       let totalRemCap = 0;
       for (let i = 0; i < slots.length; i++) {
-        const avail = capacityBySlot[i] - removedBySlot[i];
+        const avail = capacityBySlot[i]! - removedBySlot[i]!;
         if (avail > 0) {
           eligible.push(i);
           totalRemCap += avail;
@@ -1448,7 +1448,7 @@ export function applyDomainRuralDeltaToHexLayers(params: {
 
       const stepBudget = Math.min(remainingToRemove, totalRemCap);
       const items = eligible.map((idx) => {
-        const avail = capacityBySlot[idx] - removedBySlot[idx];
+        const avail = capacityBySlot[idx]! - removedBySlot[idx]!;
         const exact = (avail / totalRemCap) * stepBudget;
         const base = Math.min(avail, Math.floor(exact));
         return { idx, take: base, avail, frac: exact - base };
@@ -1456,14 +1456,15 @@ export function applyDomainRuralDeltaToHexLayers(params: {
       let rem = stepBudget - items.reduce((acc, it) => acc + it.take, 0);
       items.sort((a, b) => b.frac - a.frac);
       for (let i = 0; rem > 0 && i < items.length; i++) {
-        if (items[i].take < items[i].avail) {
-          items[i].take += 1;
+        const item = items[i]!;
+        if (item.take < item.avail) {
+          item.take += 1;
           rem -= 1;
         }
       }
       let tookThisPass = 0;
       for (const it of items) {
-        removedBySlot[it.idx] += it.take;
+        removedBySlot[it.idx] = (removedBySlot[it.idx] ?? 0) + it.take;
         tookThisPass += it.take;
       }
       remainingToRemove -= tookThisPass;
@@ -1471,7 +1472,8 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     }
 
     for (let i = 0; i < slots.length; i++) {
-      allocAddBySlot[i] = removedBySlot[i] > 0 ? -removedBySlot[i] : 0;
+      const removed = removedBySlot[i]!;
+      allocAddBySlot[i] = removed > 0 ? -removed : 0;
     }
   }
 
@@ -1501,8 +1503,8 @@ export function applyDomainRuralDeltaToHexLayers(params: {
 
   let appliedDelta = 0;
   for (let i = 0; i < slots.length; i++) {
-    const slot = slots[i];
-    const add = allocAddBySlot[i];
+    const slot = slots[i]!;
+    const add = allocAddBySlot[i]!;
     if (add === 0) continue;
     const layer = layerFor(slot.resolution);
     const coord = parseHexKey(slot.key) ?? { q: slot.q, r: slot.r };

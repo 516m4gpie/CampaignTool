@@ -788,7 +788,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
     useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
-        const target = event.target as HTMLElement | null;
+        const target = event.target instanceof HTMLElement ? event.target : null;
         const isTyping =
           target !== null &&
           (target.tagName === 'INPUT' ||
@@ -1084,8 +1084,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       }
 
       if (activePointersRef.current.size === 2) {
-        const pts = Array.from(activePointersRef.current.values());
-        lastPinchDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const [p0, p1] = Array.from(activePointersRef.current.values());
+        lastPinchDistRef.current =
+          p0 && p1 ? Math.hypot(p1.x - p0.x, p1.y - p0.y) : null;
       } else {
         lastPinchDistRef.current = null;
       }
@@ -1198,11 +1199,12 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             }
           }
         } else if (pointers.size === 2) {
-          const pts = Array.from(pointers.values());
-          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const [p0, p1] = Array.from(pointers.values());
+          if (!p0 || !p1) return;
+          const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
           const midpoint: Point = {
-            x: (pts[0].x + pts[1].x) / 2,
-            y: (pts[0].y + pts[1].y) / 2,
+            x: (p0.x + p1.x) / 2,
+            y: (p0.y + p1.y) / 2,
           };
 
           if (lastPinchDistRef.current && lastPinchDistRef.current > 0 && dist > 0) {

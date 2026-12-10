@@ -305,11 +305,11 @@ describe('Code review fixes regression suite', () => {
     const serialized = serializeCampaignDocument(doc);
     const reloaded = parseAndMigrateCampaignDocument(serialized);
 
-    expect(reloaded.campaignClock.events[0].date).toEqual({ day: 31, month: 1, year: 1028 });
-    expect(reloaded.campaignClock.events[0].calendarMode).toBe('standard');
-    expect(reloaded.campaignClock.events[1].date).toEqual({ day: 31, month: 1, year: 1028 });
-    expect(reloaded.campaignClock.snapshots[0].date).toEqual({ day: 31, month: 1, year: 1028 });
-    expect(reloaded.campaignClock.snapshots[0].domains[0].domainType).toBe('transitional');
+    expect(reloaded.campaignClock.events[0]!.date).toEqual({ day: 31, month: 1, year: 1028 });
+    expect(reloaded.campaignClock.events[0]!.calendarMode).toBe('standard');
+    expect(reloaded.campaignClock.events[1]!.date).toEqual({ day: 31, month: 1, year: 1028 });
+    expect(reloaded.campaignClock.snapshots[0]!.date).toEqual({ day: 31, month: 1, year: 1028 });
+    expect(reloaded.campaignClock.snapshots[0]!.domains[0]!.domainType).toBe('transitional');
 
     // Also verify Feb 30 from fantasy_30 survives switching back to standard
     const backToStd = sanitizeCampaignClockState({
@@ -327,7 +327,7 @@ describe('Code review fixes regression suite', () => {
         },
       ],
     });
-    expect(backToStd.events[0].date).toEqual({ day: 30, month: 2, year: 1028 });
+    expect(backToStd.events[0]!.date).toEqual({ day: 30, month: 2, year: 1028 });
   });
 
   it('#6: a known carrying capacity of 0 caps positive population growth at 0', () => {
@@ -558,8 +558,8 @@ describe('Code review fixes regression suite', () => {
       coalesceKey: 'domain:dom-1:rulerId',
     });
     expect(events).toHaveLength(2);
-    expect(events[0].details).toBe('Allegiance → Empire');
-    expect(events[1].details).toBe('Ruler → Baron Vane');
+    expect(events[0]!.details).toBe('Allegiance → Empire');
+    expect(events[1]!.details).toBe('Ruler → Baron Vane');
 
     // Repeated ruler edit on same day coalesces in place
     events = appendCampaignEvent(events, {
@@ -573,7 +573,7 @@ describe('Code review fixes regression suite', () => {
       coalesceKey: 'domain:dom-1:rulerId',
     });
     expect(events).toHaveLength(2);
-    expect(events[1].details).toBe('Ruler → Lady Elara');
+    expect(events[1]!.details).toBe('Ruler → Lady Elara');
   });
 
   it('#11 & #14: GM moraleOverride recalculates growth deterministically and massive inputs run in O(1) without blocking', () => {

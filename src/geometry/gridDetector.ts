@@ -74,13 +74,13 @@ function estimateAxisPeriodicity(
   }
 
   let mean = 0;
-  for (let i = 0; i < n; i++) mean += profile[i];
+  for (let i = 0; i < n; i++) mean += profile[i]!;
   mean /= n;
 
   const centered = new Float64Array(n);
   let variance = 0;
   for (let i = 0; i < n; i++) {
-    const v = profile[i] - mean;
+    const v = profile[i]! - mean;
     centered[i] = v;
     variance += v * v;
   }
@@ -93,7 +93,7 @@ function estimateAxisPeriodicity(
     let sum = 0;
     const count = n - lag;
     for (let i = 0; i < count; i++) {
-      sum += centered[i] * centered[i + lag];
+      sum += centered[i]! * centered[i + lag]!;
     }
     acf[lag] = sum / (variance * (count / n));
   }
@@ -102,14 +102,14 @@ function estimateAxisPeriodicity(
   let bestLag = minLag;
   let bestComb = -Infinity;
   for (let lag = minLag; lag <= maxLag; lag++) {
-    let comb = acf[lag];
+    let comb = acf[lag]!;
     let weight = 1;
     if (lag * 2 <= maxLag) {
-      comb += 0.65 * acf[lag * 2];
+      comb += 0.65 * acf[lag * 2]!;
       weight += 0.65;
     }
     if (lag * 3 <= maxLag) {
-      comb += 0.35 * acf[lag * 3];
+      comb += 0.35 * acf[lag * 3]!;
       weight += 0.35;
     }
     const normalized = comb / weight;
@@ -129,11 +129,11 @@ function estimateAxisPeriodicity(
       let localBest = approx;
       for (let d = -2; d <= 2; d++) {
         const idx = approx + d;
-        if (idx >= minLag && idx <= maxLag && acf[idx] > acf[localBest]) {
+        if (idx >= minLag && idx <= maxLag && acf[idx]! > acf[localBest]!) {
           localBest = idx;
         }
       }
-      if (localBest < bestLag && acf[localBest] >= acf[bestLag] * 0.52) {
+      if (localBest < bestLag && acf[localBest]! >= acf[bestLag]! * 0.52) {
         bestLag = localBest;
         reduced = true;
         break;
@@ -150,7 +150,7 @@ function estimateAxisPeriodicity(
     for (let pos = phase; pos < n - 1; pos += bestLag) {
       const idx = Math.round(pos);
       if (idx >= 1 && idx < n - 1) {
-        energy += profile[idx] + 0.5 * (profile[idx - 1] + profile[idx + 1]);
+        energy += profile[idx]! + 0.5 * (profile[idx - 1]! + profile[idx + 1]!);
         count += 1;
       }
     }
@@ -166,7 +166,7 @@ function estimateAxisPeriodicity(
   for (let pos = bestPhase + bestLag * 0.5; pos < n - 1; pos += bestLag) {
     const idx = Math.round(pos);
     if (idx >= 1 && idx < n - 1) {
-      offPhaseEnergy += profile[idx] + 0.5 * (profile[idx - 1] + profile[idx + 1]);
+      offPhaseEnergy += profile[idx]! + 0.5 * (profile[idx - 1]! + profile[idx + 1]!);
       offCount += 1;
     }
   }
@@ -186,29 +186,29 @@ function estimateAxisPeriodicity(
 
     let localMaxIdx = centerIdx;
     for (let i = centerIdx - searchRadius; i <= centerIdx + searchRadius; i++) {
-      if (profile[i] > profile[localMaxIdx]) {
+      if (profile[i]! > profile[localMaxIdx]!) {
         localMaxIdx = i;
       }
     }
-    if (profile[localMaxIdx] < minPeakThreshold) continue;
+    if (profile[localMaxIdx]! < minPeakThreshold) continue;
 
     // Weighted centroid over [localMaxIdx - 2 .. localMaxIdx + 2]
     let wSum = 0;
     let pSum = 0;
     const baseline = Math.min(
-      profile[Math.max(0, localMaxIdx - 3)],
-      profile[Math.min(n - 1, localMaxIdx + 3)],
+      profile[Math.max(0, localMaxIdx - 3)]!,
+      profile[Math.min(n - 1, localMaxIdx + 3)]!,
     );
     for (let d = -2; d <= 2; d++) {
       const idx = localMaxIdx + d;
       if (idx >= 0 && idx < n) {
-        const w = Math.max(0, profile[idx] - baseline);
+        const w = Math.max(0, profile[idx]! - baseline);
         wSum += w;
         pSum += idx * w;
       }
     }
     const subpixelPos = wSum > 0 ? pSum / wSum : localMaxIdx;
-    matched.push({ k, pos: subpixelPos, strength: profile[localMaxIdx] });
+    matched.push({ k, pos: subpixelPos, strength: profile[localMaxIdx]! });
   }
 
   if (matched.length < 3) {
@@ -252,7 +252,7 @@ function estimateAxisPeriodicity(
     residualSum += Math.abs(pt.pos - (pass2.intercept + pt.k * pass2.slope));
   }
   const meanResidualPx = residualSum / finalPts.length;
-  const acfPeak = Math.max(0, acf[bestLag]);
+  const acfPeak = Math.max(0, acf[bestLag]!);
   const score = acfPeak * Math.min(8, Math.max(0.1, contrastRatio - 1));
 
   return {
@@ -313,17 +313,17 @@ function estimateOrthogonalPhase(
       const rowNext = (pInt + 1) * width;
       for (let x = 0; x < width; x++) {
         const v = Math.max(
-          edgeMap[rowPrev + x],
-          edgeMap[rowCurr + x],
-          edgeMap[rowNext + x],
+          edgeMap[rowPrev + x]!,
+          edgeMap[rowCurr + x]!,
+          edgeMap[rowNext + x]!,
         );
-        target[x] += v;
+        target[x] = target[x]! + v;
       }
     } else {
       for (let y = 0; y < height; y++) {
         const base = y * width + pInt;
-        const v = Math.max(edgeMap[base - 1], edgeMap[base], edgeMap[base + 1]);
-        target[y] += v;
+        const v = Math.max(edgeMap[base - 1]!, edgeMap[base]!, edgeMap[base + 1]!);
+        target[y] = target[y]! + v;
       }
     }
 
@@ -332,24 +332,24 @@ function estimateOrthogonalPhase(
   }
 
   if (evenLines > 0) {
-    for (let i = 0; i < orthoLen; i++) evenSignal[i] /= evenLines;
+    for (let i = 0; i < orthoLen; i++) evenSignal[i] = evenSignal[i]! / evenLines;
   }
   if (oddLines > 0) {
-    for (let i = 0; i < orthoLen; i++) oddSignal[i] /= oddLines;
+    for (let i = 0; i < orthoLen; i++) oddSignal[i] = oddSignal[i]! / oddLines;
   }
 
   // Prefix sums for O(1) segment integral evaluation
   const evenPrefix = new Float64Array(orthoLen + 1);
   const oddPrefix = new Float64Array(orthoLen + 1);
   for (let i = 0; i < orthoLen; i++) {
-    evenPrefix[i + 1] = evenPrefix[i] + evenSignal[i];
-    oddPrefix[i + 1] = oddPrefix[i] + oddSignal[i];
+    evenPrefix[i + 1] = evenPrefix[i]! + evenSignal[i]!;
+    oddPrefix[i + 1] = oddPrefix[i]! + oddSignal[i]!;
   }
 
   const rangeSum = (prefix: Float64Array, start: number, end: number): number => {
     const a = Math.max(0, Math.min(orthoLen, Math.round(start)));
     const b = Math.max(0, Math.min(orthoLen, Math.round(end)));
-    return b > a ? prefix[b] - prefix[a] : 0;
+    return b > a ? prefix[b]! - prefix[a]! : 0;
   };
 
   // Matched filter: +1 on exact edge [-0.5R, +0.5R], -1 on immediate flanking shoulders [-0.85R,-0.5R] and [+0.5R,+0.85R]
@@ -558,9 +558,9 @@ export function detectHexGridFromPairedBuffers(
 
   const diffMap = new Uint8Array(width * height);
   for (let i = 0, p = 0; p < diffMap.length; i += 4, p += 1) {
-    const dr = Math.abs(a[i] - b[i]);
-    const dg = Math.abs(a[i + 1] - b[i + 1]);
-    const db = Math.abs(a[i + 2] - b[i + 2]);
+    const dr = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+    const dg = Math.abs((a[i + 1] ?? 0) - (b[i + 1] ?? 0));
+    const db = Math.abs((a[i + 2] ?? 0) - (b[i + 2] ?? 0));
     const m = dr > dg ? (dr > db ? dr : db) : dg > db ? dg : db;
     diffMap[p] = m >= 22 ? m : 0;
   }
@@ -574,13 +574,13 @@ export function detectHexGridFromPairedBuffers(
     let hSum = 0;
     for (let x = 2; x < width - 2; x++) {
       const idx = rowOffset + x;
-      const v = diffMap[idx];
+      const v = diffMap[idx]!;
       if (v === 0) continue;
-      if (diffMap[idx - 2] > 0 && diffMap[idx + 2] > 0) {
+      if (diffMap[idx - 2]! > 0 && diffMap[idx + 2]! > 0) {
         hSum += 1;
       }
-      if (diffMap[idx - 2 * width] > 0 && diffMap[idx + 2 * width] > 0) {
-        vertProfile[x] += 1;
+      if (diffMap[idx - 2 * width]! > 0 && diffMap[idx + 2 * width]! > 0) {
+        vertProfile[x] = vertProfile[x]! + 1;
       }
     }
     horizProfile[y] = hSum;
@@ -609,7 +609,7 @@ export function detectHexGridFromSingleBuffer(
   const { width, height, data } = hexmap;
   const lum = new Uint8Array(width * height);
   for (let i = 0, p = 0; p < lum.length; i += 4, p += 1) {
-    lum[p] = (77 * data[i] + 150 * data[i + 1] + 29 * data[i + 2]) >> 8;
+    lum[p] = (77 * (data[i] ?? 0) + 150 * (data[i + 1] ?? 0) + 29 * (data[i + 2] ?? 0)) >> 8;
   }
 
   const edgeMapH = new Uint8Array(width * height);
@@ -625,18 +625,18 @@ export function detectHexGridFromSingleBuffer(
     let hCount = 0;
     for (let x = 3; x < width - 3; x++) {
       const idx = row + x;
-      const c = lum[idx];
+      const c = lum[idx]!;
 
       // Horizontal straight thin-line ridge (darker or lighter than both above & below)
-      const up = lum[idx - 2 * width];
-      const dn = lum[idx + 2 * width];
+      const up = lum[idx - 2 * width]!;
+      const dn = lum[idx + 2 * width]!;
       const darkH = Math.min(up - c, dn - c);
       const lightH = Math.min(c - up, c - dn);
       const ridgeH = darkH > lightH ? darkH : lightH;
       if (
         ridgeH >= RIDGE_MIN &&
-        Math.abs(c - lum[idx - 2]) <= COHERENCE_MAX_DIFF &&
-        Math.abs(c - lum[idx + 2]) <= COHERENCE_MAX_DIFF
+        Math.abs(c - lum[idx - 2]!) <= COHERENCE_MAX_DIFF &&
+        Math.abs(c - lum[idx + 2]!) <= COHERENCE_MAX_DIFF
       ) {
         const val = Math.min(255, ridgeH * 3);
         edgeMapH[idx] = val;
@@ -644,19 +644,19 @@ export function detectHexGridFromSingleBuffer(
       }
 
       // Vertical straight thin-line ridge (for pointy-top hex grids)
-      const lt = lum[idx - 2];
-      const rt = lum[idx + 2];
+      const lt = lum[idx - 2]!;
+      const rt = lum[idx + 2]!;
       const darkV = Math.min(lt - c, rt - c);
       const lightV = Math.min(c - lt, c - rt);
       const ridgeV = darkV > lightV ? darkV : lightV;
       if (
         ridgeV >= RIDGE_MIN &&
-        Math.abs(c - lum[idx - 2 * width]) <= COHERENCE_MAX_DIFF &&
-        Math.abs(c - lum[idx + 2 * width]) <= COHERENCE_MAX_DIFF
+        Math.abs(c - lum[idx - 2 * width]!) <= COHERENCE_MAX_DIFF &&
+        Math.abs(c - lum[idx + 2 * width]!) <= COHERENCE_MAX_DIFF
       ) {
         const val = Math.min(255, ridgeV * 3);
         edgeMapV[idx] = val;
-        vertProfile[x] += val;
+        vertProfile[x] = vertProfile[x]! + val;
       }
     }
     horizProfile[y] = hCount;

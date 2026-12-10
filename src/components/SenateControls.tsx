@@ -54,7 +54,7 @@ export function DomainSenateSection({
   const [newFactionAlignment, setNewFactionAlignment] = useState<CharacterAlignment>('lawful');
   const [newFactionAgenda, setNewFactionAgenda] = useState('');
   const [newFactionColor, setNewFactionColor] = useState<string>(
-    DOMAIN_COLOR_PALETTE[senate.factions.length % DOMAIN_COLOR_PALETTE.length],
+    DOMAIN_COLOR_PALETTE[senate.factions.length % DOMAIN_COLOR_PALETTE.length] ?? '#c9a66b',
   );
 
   // Inline leading senator draft state
@@ -100,7 +100,7 @@ export function DomainSenateSection({
     setNewFactionName('');
     setNewFactionAgenda('');
     setNewFactionColor(
-      DOMAIN_COLOR_PALETTE[nextFactions.length % DOMAIN_COLOR_PALETTE.length],
+      DOMAIN_COLOR_PALETTE[nextFactions.length % DOMAIN_COLOR_PALETTE.length] ?? '#c9a66b',
     );
   };
 

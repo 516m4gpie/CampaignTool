@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { formatSigned } from '../utils/formatters';
 import { DraftNumberInput } from './DraftNumberInput';
 import {
   formatCampaignDate,
@@ -77,11 +78,7 @@ interface MonthlyTurnPanelProps {
   onClose: () => void;
 }
 
-function formatSigned(n: number): string {
-  return `${n >= 0 ? '+' : ''}${n}`;
-}
-
-export function MonthlyTurnPanel({
+export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
   campaignName,
   clock,
   domains,
@@ -259,14 +256,15 @@ export function MonthlyTurnPanel({
       seed: effectiveSeed,
       advanceMonthOnApply,
       domainResults: domainProposals.map((p) => {
+        const moraleOvr = moraleOverrides[p.domainId];
         const finalMorale =
-          typeof moraleOverrides[p.domainId] === 'number'
-            ? clampMoraleScore(moraleOverrides[p.domainId])
+          typeof moraleOvr === 'number'
+            ? clampMoraleScore(moraleOvr)
             : p.moraleRoll.proposedMorale;
+        const ruralOvr = ruralDeltaOverrides[p.domainId];
         const finalRuralDelta =
-          typeof ruralDeltaOverrides[p.domainId] === 'number' &&
-          Number.isFinite(ruralDeltaOverrides[p.domainId])
-            ? Math.round(ruralDeltaOverrides[p.domainId])
+          typeof ruralOvr === 'number' && Number.isFinite(ruralOvr)
+            ? Math.round(ruralOvr)
             : p.populationGrowth.proposedDelta;
         return {
           domainId: p.domainId,
@@ -281,9 +279,10 @@ export function MonthlyTurnPanel({
         };
       }),
       cityResults: cityProposals.map((c) => {
+        const cityOvr = cityMoraleOverrides[c.settlementId];
         const finalMorale =
-          typeof cityMoraleOverrides[c.settlementId] === 'number'
-            ? clampMoraleScore(cityMoraleOverrides[c.settlementId])
+          typeof cityOvr === 'number'
+            ? clampMoraleScore(cityOvr)
             : c.moraleRoll.proposedMorale;
         return {
           settlementId: c.settlementId,
@@ -502,13 +501,15 @@ export function MonthlyTurnPanel({
               {domainProposals.map((prop) => {
                 const inputs = getDomainInputs(prop.domainId);
                 const isExpanded = expandedInputDomainIds.has(prop.domainId);
+                const moraleOvr = moraleOverrides[prop.domainId];
                 const finalMorale =
-                  typeof moraleOverrides[prop.domainId] === 'number'
-                    ? clampMoraleScore(moraleOverrides[prop.domainId])
+                  typeof moraleOvr === 'number'
+                    ? clampMoraleScore(moraleOvr)
                     : prop.moraleRoll.proposedMorale;
+                const ruralOvr = ruralDeltaOverrides[prop.domainId];
                 const finalRuralDelta =
-                  typeof ruralDeltaOverrides[prop.domainId] === 'number'
-                    ? ruralDeltaOverrides[prop.domainId]
+                  typeof ruralOvr === 'number'
+                    ? ruralOvr
                     : prop.populationGrowth.proposedDelta;
                 const finalMeta = getMoraleLevelMeta(finalMorale);
                 const mr = prop.moraleRoll;
@@ -818,9 +819,10 @@ export function MonthlyTurnPanel({
             ) : (
               <div id="monthly-turn-city-list" className="chronicle-list">
                 {cityProposals.map((cp) => {
+                  const cityOvr = cityMoraleOverrides[cp.settlementId];
                   const finalMorale =
-                    typeof cityMoraleOverrides[cp.settlementId] === 'number'
-                      ? clampMoraleScore(cityMoraleOverrides[cp.settlementId])
+                    typeof cityOvr === 'number'
+                      ? clampMoraleScore(cityOvr)
                       : cp.moraleRoll.proposedMorale;
                   const meta = getMoraleLevelMeta(finalMorale);
                   return (
@@ -923,4 +925,4 @@ export function MonthlyTurnPanel({
       </div>
     </aside>
   );
-}
+});

@@ -919,6 +919,7 @@ function FeatureEditorCard({
     }
     const presets = getFeaturePresetsForCategory(nextCategory);
     const first = presets[0];
+    if (!first) return;
     onUpdate(feature.id, {
       category: nextCategory,
       subtypeId: first.id,
@@ -1209,12 +1210,12 @@ export function HexSettlementsAndFeaturesSection({
       setNewFeatSubtypeId(customFeatureTemplates[0]?.id ?? 'custom:ad_hoc');
     } else {
       const presets = getFeaturePresetsForCategory(nextCat);
-      setNewFeatSubtypeId(presets[0].id);
+      if (presets[0]) setNewFeatSubtypeId(presets[0].id);
     }
   };
 
   const handleCreateFeature = () => {
-    let subtypeLabel = 'Custom Feature';
+    let subtypeLabel: string;
     if (newFeatCategory === 'custom') {
       const tpl = customFeatureTemplates.find((t) => t.id === newFeatSubtypeId);
       subtypeLabel = tpl ? tpl.name : 'Custom Feature';

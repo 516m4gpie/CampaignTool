@@ -260,7 +260,7 @@ function buildFeatureDraftFromSubtype(
     noteLines.push(`Ruin structure 1d20=${r20}: ${structure} (JJ pp. 63–64).`);
   } else if (subtypeId === 'dangerous:awful_despoiling') {
     const subRoll = rollDie(11, rng);
-    const underId = VALUABLE_D12_IDS[subRoll - 1];
+    const underId = VALUABLE_D12_IDS[subRoll - 1] ?? VALUABLE_D12_IDS[0]!;
     const underLabel = FEATURE_PRESET_BY_ID[underId]?.label ?? 'Valuable Site';
     name = `Awful Despoiling (${underLabel})`;
     noteLines.push(
@@ -274,7 +274,9 @@ function buildFeatureDraftFromSubtype(
   } else if (subtypeId === 'unique:lesser_terrain') {
     const coin = rollDie(2, rng);
     const subRoll = rollDie(11, rng);
-    const underId = coin === 1 ? VALUABLE_D12_IDS[subRoll - 1] : DANGEROUS_D12_IDS[subRoll - 1];
+    const underId =
+      (coin === 1 ? VALUABLE_D12_IDS[subRoll - 1] : DANGEROUS_D12_IDS[subRoll - 1]) ??
+      VALUABLE_D12_IDS[0]!;
     const underLabel = FEATURE_PRESET_BY_ID[underId]?.label ?? 'Terrain Site';
     const underCat = coin === 1 ? 'Valuable' : 'Dangerous';
     name = `Lesser Terrain (${underLabel})`;
@@ -365,7 +367,7 @@ export function rollUniqueTerrainEncounter(
     return [
       buildFeatureDraftFromSubtype(
         'unique',
-        UNIQUE_D12_IDS[r - 1],
+        UNIQUE_D12_IDS[r - 1] ?? UNIQUE_D12_IDS[0]!,
         rng,
         `${originNote}=${r}`,
         territoryClass,
@@ -385,14 +387,14 @@ export function rollUniqueTerrainEncounter(
   return [
     buildFeatureDraftFromSubtype(
       'unique',
-      UNIQUE_D12_IDS[a - 1],
+      UNIQUE_D12_IDS[a - 1] ?? UNIQUE_D12_IDS[0]!,
       rng,
       `${originNote}=12 (Double) -> Unique #1 1d12=${a}`,
       territoryClass,
     ),
     buildFeatureDraftFromSubtype(
       'unique',
-      UNIQUE_D12_IDS[b - 1],
+      UNIQUE_D12_IDS[b - 1] ?? UNIQUE_D12_IDS[0]!,
       rng,
       `${originNote}=12 (Double) -> Unique #2 1d12=${b}`,
       territoryClass,
@@ -421,7 +423,13 @@ export function rollValuableOrDangerousEncounter(
   const r = rollDie(12, rng);
   if (r <= 11) {
     return [
-      buildFeatureDraftFromSubtype(category, table[r - 1], rng, `${prefix}=${r}`, territoryClass),
+      buildFeatureDraftFromSubtype(
+        category,
+        table[r - 1] ?? table[0]!,
+        rng,
+        `${prefix}=${r}`,
+        territoryClass,
+      ),
     ];
   }
 
@@ -438,14 +446,14 @@ export function rollValuableOrDangerousEncounter(
   return [
     buildFeatureDraftFromSubtype(
       category,
-      table[r1 - 1],
+      table[r1 - 1] ?? table[0]!,
       rng,
       `${prefix}=12 (Double #1=${r1})`,
       territoryClass,
     ),
     buildFeatureDraftFromSubtype(
       category,
-      table[r2 - 1],
+      table[r2 - 1] ?? table[0]!,
       rng,
       `${prefix}=12 (Double #2=${r2})`,
       territoryClass,
@@ -771,7 +779,7 @@ export function planSingleHexFeatureGeneration(params: {
   const rng = createSeededRng(hexSeed);
 
   let drafts: GeneratedFeatureDraft[] = [];
-  let slotFormulaNote = '';
+  let slotFormulaNote: string;
 
   if (mode === 'single_feature') {
     slotFormulaNote = `Single roll (${forcedCategory === 'auto' ? (includeLairs ? 'JJ p. 69 1d10' : 'Terrain-only 1d5') : forcedCategory})`;

@@ -99,9 +99,10 @@ The bottom-left HUD displays live image pixel coordinates, hovered 6-mile axial 
 ## Testing & Verification
 
 ```powershell
-npm run typecheck   # Strict TypeScript check
-npm test            # Deterministic unit tests (Vitest)
-npm run build       # Production typecheck + bundle verification
+npm run lint        # ESLint (TypeScript + React Hooks rules)
+npm run typecheck   # Strict TypeScript check (with noUncheckedIndexedAccess)
+npm test            # Unit, simulation & React UI tests (Vitest)
+npm run build       # Production typecheck + code-split bundle verification
 ```
 
 ---

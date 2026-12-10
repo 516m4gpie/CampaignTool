@@ -482,7 +482,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     });
     expect(typeGeoms).toHaveLength(4);
     // Underlying domains untouched
-    expect(domains[1].color).toBe('#3e78b2');
+    expect(domains[1]!.color).toBe('#3e78b2');
     void hexToImagePoint({ q: 0, r: 0 }, gridConfigForResolution(BASE_GRID, 6), CALIBRATION);
   });
 
@@ -641,8 +641,8 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       demographicRules: createDefaultDemographicRules(),
     }).get(raknarDomain.id)!;
     expect(transEconBig.tradeRevenueGp).toBe(1000);
-    expect(transEconBig.includedSettlements[0].effectiveTradeRateGp).toBe(1);
-    expect(transEconBig.includedSettlements[0].transitionalTradeCapped).toBe(true);
+    expect(transEconBig.includedSettlements[0]!.effectiveTradeRateGp).toBe(1);
+    expect(transEconBig.includedSettlements[0]!.transitionalTradeCapped).toBe(true);
 
     const regularSame = { ...raknarDomain, domainType: 'regular' as const };
     const regEconBig = computeDomainEconomies({
@@ -656,7 +656,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       demographicRules: createDefaultDemographicRules(),
     }).get(regularSame.id)!;
     expect(regEconBig.tradeRevenueGp).toBe(1500);
-    expect(regEconBig.includedSettlements[0].transitionalTradeCapped).toBeUndefined();
+    expect(regEconBig.includedSettlements[0]!.transitionalTradeCapped).toBeUndefined();
 
     // Ordinary vassal domain under a Transitional overlord does NOT suffer -2 morale penalty (RR p. 354)
     const ordVassal = sanitizeDomainRecord(

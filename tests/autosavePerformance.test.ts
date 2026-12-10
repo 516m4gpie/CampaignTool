@@ -218,8 +218,8 @@ describe('autosave performance & territory normalization (review finding #14)', 
     const parseMs = performance.now() - t1;
 
     expect(parsed8k.domainTerritories).toHaveLength(8_000);
-    expect(parsed8k.domainTerritories[0].id).toBe('1:0,0:full');
-    expect(parsed8k.domainTerritories[7_999].id).toBe('1:99,79:full');
+    expect(parsed8k.domainTerritories[0]!.id).toBe('1:0,0:full');
+    expect(parsed8k.domainTerritories[7_999]!.id).toBe('1:99,79:full');
 
     // Previously ~368ms serialize / ~356ms parse due to O(N^2) scanning;
     // with O(N) cell indexing, both complete well under 150ms even on slow CI CPUs.

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { formatSignedDelta } from '../utils/formatters';
 import {
   CAMPAIGN_EVENT_CATEGORIES,
   CAMPAIGN_EVENT_CATEGORY_BY_ID,
@@ -45,13 +46,7 @@ interface CampaignClockPanelProps {
   onClose: () => void;
 }
 
-function formatSignedDelta(value: number, suffix = ''): string {
-  const rounded = Math.round(value * 10) / 10;
-  if (rounded === 0) return `0${suffix}`;
-  return `${rounded > 0 ? '+' : ''}${rounded.toLocaleString()}${suffix}`;
-}
-
-export function CampaignClockPanel({
+export const CampaignClockPanel = memo(function CampaignClockPanel({
   clock,
   liveSnapshot,
   domains,
@@ -747,4 +742,4 @@ export function CampaignClockPanel({
       </div>
     </aside>
   );
-}
+});

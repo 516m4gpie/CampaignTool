@@ -317,7 +317,7 @@ describe('demographic override correctness (review findings #1 & #2)', () => {
     const updatedLayers: MultiscaleHexLayers = { ...layers, hexes3mi: next3mi };
 
     expect(updatedLayers.hexes3mi['0,0']).toBeDefined();
-    expect(updatedLayers.hexes3mi['0,0'].demographics?.explicitOverride).toBe(true);
+    expect(updatedLayers.hexes3mi['0,0']!.demographics?.explicitOverride).toBe(true);
 
     for (const candidate of [updatedLayers, roundTripLayers(updatedLayers)]) {
       const insp = inspectHexDemographics({

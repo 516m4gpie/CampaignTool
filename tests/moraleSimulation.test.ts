@@ -340,8 +340,8 @@ describe('Stage 11: ACKS II Monthly Morale, Independent City Morale & Population
       hexLayers: layers,
     });
     expect(res.appliedDelta).toBe(40);
-    expect(res.hexLayers.hexes6mi['0,0'].demographics!.whole.ruralFamilies).toBe(330);
-    expect(res.hexLayers.hexes6mi['1,0'].demographics!.whole.ruralFamilies).toBe(110);
+    expect(res.hexLayers.hexes6mi['0,0']!.demographics!.whole.ruralFamilies).toBe(330);
+    expect(res.hexLayers.hexes6mi['1,0']!.demographics!.whole.ruralFamilies).toBe(110);
 
     // Negative loss never goes below 0
     const loss = applyDomainRuralDeltaToHexLayers({
@@ -351,7 +351,7 @@ describe('Stage 11: ACKS II Monthly Morale, Independent City Morale & Population
       hexLayers: res.hexLayers,
     });
     expect(loss.appliedDelta).toBe(-440);
-    expect(loss.hexLayers.hexes6mi['0,0'].demographics!.whole.ruralFamilies).toBe(0);
-    expect(loss.hexLayers.hexes6mi['1,0'].demographics!.whole.ruralFamilies).toBe(0);
+    expect(loss.hexLayers.hexes6mi['0,0']!.demographics!.whole.ruralFamilies).toBe(0);
+    expect(loss.hexLayers.hexes6mi['1,0']!.demographics!.whole.ruralFamilies).toBe(0);
   });
 });

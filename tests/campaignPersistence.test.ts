@@ -89,7 +89,7 @@ describe('Stage 3 hex data model, civilization rules, and bulk editing', () => {
     hexes = updateHexRecords(hexes, coords.slice(0, 2), (rec) =>
       setHexCivilizedStatus(rec, true),
     );
-    hexes = updateHexRecords(hexes, [coords[2]], (rec) => ({
+    hexes = updateHexRecords(hexes, [coords[2]!], (rec) => ({
       ...rec,
       terrain: 'hills',
       domainsEnabledOverride: true,
@@ -110,7 +110,7 @@ describe('Stage 3 hex data model, civilization rules, and bulk editing', () => {
     expect(summary.allTags).toEqual(['borderland', 'imperial-road']);
 
     // Removing tag and clearing all fields prunes empty records automatically
-    hexes = updateHexRecords(hexes, [coords[0]], (rec) => ({
+    hexes = updateHexRecords(hexes, [coords[0]!], (rec) => ({
       ...removeTagFromHex(removeTagFromHex(rec, 'BORDERLAND'), 'imperial-road'),
       civilized: false,
       terrain: null,
@@ -118,7 +118,7 @@ describe('Stage 3 hex data model, civilization rules, and bulk editing', () => {
       name: '',
       domainsEnabledOverride: null,
     }));
-    expect(hexes[hexKey(coords[0])]).toBeUndefined();
+    expect(hexes[hexKey(coords[0]!)]).toBeUndefined();
     expect(Object.keys(hexes)).toHaveLength(2);
   });
 
@@ -135,13 +135,13 @@ describe('Stage 3 hex data model, civilization rules, and bulk editing', () => {
     }));
     history = pushHistoryState(history, step2, 2);
 
-    expect(history.present['1,1'].terrain).toBe('hills');
+    expect(history.present['1,1']!.terrain).toBe('hills');
     history = undoHistoryState(history);
-    expect(history.present['1,1'].terrain).toBe('farmland');
+    expect(history.present['1,1']!.terrain).toBe('farmland');
     history = undoHistoryState(history);
     expect(history.present['1,1']).toBeUndefined();
     history = redoHistoryState(history);
-    expect(history.present['1,1'].terrain).toBe('farmland');
+    expect(history.present['1,1']!.terrain).toBe('farmland');
   });
 });
 
@@ -184,12 +184,12 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       height: 6200,
     });
     expect(Object.keys(parsed.hexes6mi)).toEqual(['5,2', '25,10']);
-    expect(parsed.hexes6mi['25,10'].terrain).toBe('farmland');
-    expect(parsed.hexes6mi['25,10'].hasRiver).toBe(true);
-    expect(parsed.hexes6mi['25,10'].hasMaritimeAccess).toBe(false);
-    expect(parsed.hexes6mi['5,2'].hasMaritimeAccess).toBe(true);
-    expect(parsed.hexes1mi['12,8'].name).toBe('Silver Quarry Estate');
-    expect(parsed.hexes1mi['12,8'].terrain).toBe('hills');
+    expect(parsed.hexes6mi['25,10']!.terrain).toBe('farmland');
+    expect(parsed.hexes6mi['25,10']!.hasRiver).toBe(true);
+    expect(parsed.hexes6mi['25,10']!.hasMaritimeAccess).toBe(false);
+    expect(parsed.hexes6mi['5,2']!.hasMaritimeAccess).toBe(true);
+    expect(parsed.hexes1mi['12,8']!.name).toBe('Silver Quarry Estate');
+    expect(parsed.hexes1mi['12,8']!.terrain).toBe('hills');
     expect(buildCampaignDownloadFilename('Arrat Succession')).toBe(
       'arrat-succession.c1028.json',
     );
@@ -221,9 +221,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
 
     const migrated = parseAndMigrateCampaignDocument(legacyV1Json);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
-    expect(migrated.hexes6mi['10,4'].name).toBe('Old County');
-    expect(migrated.hexes6mi['10,4'].hasRiver).toBe(false);
-    expect(migrated.hexes6mi['10,4'].hasMaritimeAccess).toBe(false);
+    expect(migrated.hexes6mi['10,4']!.name).toBe('Old County');
+    expect(migrated.hexes6mi['10,4']!.hasRiver).toBe(false);
+    expect(migrated.hexes6mi['10,4']!.hasMaritimeAccess).toBe(false);
     expect(migrated.hexes3mi).toEqual({});
     expect(migrated.hexes1mi).toEqual({});
     expect(migrated.settlements).toEqual([]);
@@ -261,7 +261,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
 
     const migratedV2 = parseAndMigrateCampaignDocument(legacyV2Json);
     expect(migratedV2.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
-    expect(migratedV2.hexes3mi['2,1'].hasRiver).toBe(true);
+    expect(migratedV2.hexes3mi['2,1']!.hasRiver).toBe(true);
     expect(migratedV2.settlements).toEqual([]);
     expect(migratedV2.domains).toEqual([]);
     expect(migratedV2.domainTerritories).toEqual([]);
@@ -304,12 +304,12 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     const reparsed = parseAndMigrateCampaignDocument(v5Json);
     expect(reparsed.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(reparsed.settlements).toHaveLength(1);
-    expect(reparsed.settlements[0].name).toBe('Sloven Pass');
-    expect(reparsed.settlements[0].marketClassOverride).toBe('II');
+    expect(reparsed.settlements[0]!.name).toBe('Sloven Pass');
+    expect(reparsed.settlements[0]!.marketClassOverride).toBe('II');
     expect(reparsed.features).toHaveLength(1);
-    expect(reparsed.features[0].subtypeId).toBe('valuable:ore');
+    expect(reparsed.features[0]!.subtypeId).toBe('valuable:ore');
     expect(reparsed.customFeatureTemplates).toHaveLength(1);
-    expect(reparsed.customFeatureTemplates[0].name).toBe('Abbey');
+    expect(reparsed.customFeatureTemplates[0]!.name).toBe('Abbey');
   });
 
   it('migrates schemaVersion 3 losslessly to schemaVersion 5 and round-trips domains, half-hex territories, and settlement overrides', () => {
@@ -359,8 +359,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
 
     const migrated = parseAndMigrateCampaignDocument(legacyV3Json);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
-    expect(migrated.hexes6mi['4,5'].hasRiver).toBe(true);
-    expect(migrated.settlements[0].domainIdOverride).toBeNull();
+    expect(migrated.hexes6mi['4,5']!.hasRiver).toBe(true);
+    expect(migrated.settlements[0]!.domainIdOverride).toBeNull();
     expect(migrated.domains).toEqual([]);
     expect(migrated.domainTerritories).toEqual([]);
 
@@ -389,7 +389,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         notes: '',
       },
     ];
-    migrated.settlements[0].domainIdOverride = 'dom-east';
+    migrated.settlements[0]!.domainIdOverride = 'dom-east';
     migrated.domainTerritories = [
       {
         id: '6:4,5:half:vertical:negative',
@@ -431,7 +431,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.domains).toHaveLength(2);
     expect(reparsed.domainTerritories).toHaveLength(3);
     expect(reparsed.domainTerritories.some((t) => t.domainId === 'dom-ghost')).toBe(false);
-    expect(reparsed.settlements[0].domainIdOverride).toBe('dom-east');
+    expect(reparsed.settlements[0]!.domainIdOverride).toBe('dom-east');
     const halfWest = reparsed.domainTerritories.find(
       (t) => t.domainId === 'dom-west' && t.q === 4 && t.r === 5,
     );
@@ -516,14 +516,14 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
     expect(migrated.demographicRules.personsPerFamily).toBe(5);
     expect(migrated.demographicRules.majorRiverCapMultiplier).toBe(1.0);
-    expect(migrated.hexes6mi['4,5'].demographics).toBeUndefined();
-    expect(migrated.domains[0].fiscal?.ruralTaxRateGp).toBe(2);
+    expect(migrated.hexes6mi['4,5']!.demographics).toBeUndefined();
+    expect(migrated.domains[0]!.fiscal?.ruralTaxRateGp).toBe(2);
 
     // Populate v6 demographics, half-hex overrides, settlement racial mix & custom rules
     migrated.demographicRules.majorRiverCapMultiplier = 1.25;
     migrated.demographicRules.enableLittoralWaterBonus = true;
     migrated.demographicRules.churchRoundingMode = 'floor';
-    migrated.hexes6mi['4,5'].demographics = {
+    migrated.hexes6mi['4,5']!.demographics = {
       whole: {
         ruralFamilies: 800,
         churchMode: 'percent',
@@ -558,13 +558,13 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       minerFamilies: 40,
       maxRuralFamiliesOverride: 950,
     };
-    migrated.settlements[0].raceComposition = {
+    migrated.settlements[0]!.raceComposition = {
       humans: 15,
       elves: 5,
       dwarves: 80,
       halflings: 0,
     };
-    migrated.settlements[0].racialTradeBonusOverride = true;
+    migrated.settlements[0]!.racialTradeBonusOverride = true;
 
     const v6Json = serializeCampaignDocument(migrated);
     const reparsed = parseAndMigrateCampaignDocument(v6Json);
@@ -572,12 +572,12 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.demographicRules.majorRiverCapMultiplier).toBe(1.25);
     expect(reparsed.demographicRules.enableLittoralWaterBonus).toBe(true);
     expect(reparsed.demographicRules.churchRoundingMode).toBe('floor');
-    expect(reparsed.hexes6mi['4,5'].demographics?.minerFamilies).toBe(40);
-    expect(reparsed.hexes6mi['4,5'].demographics?.maxRuralFamiliesOverride).toBe(950);
-    expect(reparsed.hexes6mi['4,5'].demographics?.halfOverrides?.negative.ruralFamilies).toBe(500);
-    expect(reparsed.hexes6mi['4,5'].demographics?.halfOverrides?.positive.ruralFamilies).toBe(300);
-    expect(reparsed.settlements[0].raceComposition?.dwarves).toBe(80);
-    expect(reparsed.settlements[0].racialTradeBonusOverride).toBe(true);
+    expect(reparsed.hexes6mi['4,5']!.demographics?.minerFamilies).toBe(40);
+    expect(reparsed.hexes6mi['4,5']!.demographics?.maxRuralFamiliesOverride).toBe(950);
+    expect(reparsed.hexes6mi['4,5']!.demographics?.halfOverrides?.negative.ruralFamilies).toBe(500);
+    expect(reparsed.hexes6mi['4,5']!.demographics?.halfOverrides?.positive.ruralFamilies).toBe(300);
+    expect(reparsed.settlements[0]!.raceComposition?.dwarves).toBe(80);
+    expect(reparsed.settlements[0]!.racialTradeBonusOverride).toBe(true);
   });
 
   it('migrates schemaVersion 5 losslessly to current schema (folding racial overrides & preserving Stage 10 landValue, fiscal settings, and settlement Customize fields)', () => {
@@ -669,9 +669,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     const migrated = parseAndMigrateCampaignDocument(legacyV5Json);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.demographicRules.racialTradeBonusGp).toBe(0.75);
-    expect(migrated.settlements[0].racialTradeBonusOverride).toBe(true);
-    expect(migrated.settlements[1].racialTradeBonusOverride).toBe(false);
-    expect(migrated.domains[0].fiscal).toEqual({
+    expect(migrated.settlements[0]!.racialTradeBonusOverride).toBe(true);
+    expect(migrated.settlements[1]!.racialTradeBonusOverride).toBe(false);
+    expect(migrated.domains[0]!.fiscal).toEqual({
       ruralTaxRateGp: 2,
       defaultUrbanTaxRateGp: 2,
       liturgyRateGp: 1,
@@ -685,7 +685,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     });
 
     // Populate Stage 10 fields and verify deterministic round-trip
-    migrated.hexes6mi['2,3'].landValue = {
+    migrated.hexes6mi['2,3']!.landValue = {
       baseRoll: 7,
       rolledFormula: '2d3+3',
       oreMode: 'jj_lv_bonus',
@@ -693,13 +693,13 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       improvementBonus: 2,
       landValueOverride: 8,
     };
-    migrated.settlements[0].isFreeCity = false;
-    migrated.settlements[0].customUrbanTaxRateGp = 1;
-    migrated.settlements[0].selfPaidLiturgies = true;
-    migrated.settlements[0].monopolyRatePerFamilyGp = 0.81;
-    migrated.settlements[0].monopolyNotes = 'Salt + brewing charter (0.64 + 0.17)';
-    migrated.settlements[1].isFreeCity = true;
-    migrated.domains[0].fiscal = {
+    migrated.settlements[0]!.isFreeCity = false;
+    migrated.settlements[0]!.customUrbanTaxRateGp = 1;
+    migrated.settlements[0]!.selfPaidLiturgies = true;
+    migrated.settlements[0]!.monopolyRatePerFamilyGp = 0.81;
+    migrated.settlements[0]!.monopolyNotes = 'Salt + brewing charter (0.64 + 0.17)';
+    migrated.settlements[1]!.isFreeCity = true;
+    migrated.domains[0]!.fiscal = {
       ruralTaxRateGp: 1,
       defaultUrbanTaxRateGp: 1,
       liturgyRateGp: 1,
@@ -714,7 +714,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
 
     const roundTripped = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
     expect(roundTripped.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
-    expect(roundTripped.hexes6mi['2,3'].landValue).toEqual({
+    expect(roundTripped.hexes6mi['2,3']!.landValue).toEqual({
       baseRoll: 7,
       rolledFormula: '2d3+3',
       oreMode: 'jj_lv_bonus',
@@ -729,9 +729,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(stA?.monopolyRatePerFamilyGp).toBe(0.81);
     expect(stA?.monopolyNotes).toBe('Salt + brewing charter (0.64 + 0.17)');
     expect(stB?.isFreeCity).toBe(true);
-    expect(roundTripped.domains[0].fiscal?.strongholdValueGp).toBe(120000);
-    expect(roundTripped.domains[0].fiscal?.manualTributeReceivedGp).toBe(15025);
-    expect(roundTripped.domains[0].fiscal?.manualMiningRevenueGp).toBe(4300);
+    expect(roundTripped.domains[0]!.fiscal?.strongholdValueGp).toBe(120000);
+    expect(roundTripped.domains[0]!.fiscal?.manualTributeReceivedGp).toBe(15025);
+    expect(roundTripped.domains[0]!.fiscal?.manualMiningRevenueGp).toBe(4300);
 
     // Mixed legacy overrides (racialMasteryOverride: false + diversityBonusOverride: true -> true)
     // plus negative/malformed Stage 10 numeric fields are clamped safely
@@ -782,16 +782,16 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         ],
       }),
     );
-    expect(malformedV5.hexes6mi['1,1'].landValue?.baseRoll).toBe(0);
-    expect(malformedV5.hexes6mi['1,1'].landValue?.oreMode).toBe('bta_mines');
-    expect(malformedV5.hexes6mi['1,1'].landValue?.improvementBonus).toBe(3);
-    expect(malformedV5.hexes6mi['1,1'].landValue?.landValueOverride).toBe(0);
-    expect(malformedV5.settlements[0].racialTradeBonusOverride).toBe(true);
-    expect(malformedV5.settlements[0].customUrbanTaxRateGp).toBe(0);
-    expect(malformedV5.settlements[0].monopolyRatePerFamilyGp).toBeUndefined();
-    expect(malformedV5.domains[0].fiscal?.ruralTaxRateGp).toBe(0);
-    expect(malformedV5.domains[0].fiscal?.strongholdValueGp).toBe(0);
-    expect(malformedV5.domains[0].fiscal?.manualMiningRevenueGp).toBe(0);
+    expect(malformedV5.hexes6mi['1,1']!.landValue?.baseRoll).toBe(0);
+    expect(malformedV5.hexes6mi['1,1']!.landValue?.oreMode).toBe('bta_mines');
+    expect(malformedV5.hexes6mi['1,1']!.landValue?.improvementBonus).toBe(3);
+    expect(malformedV5.hexes6mi['1,1']!.landValue?.landValueOverride).toBe(0);
+    expect(malformedV5.settlements[0]!.racialTradeBonusOverride).toBe(true);
+    expect(malformedV5.settlements[0]!.customUrbanTaxRateGp).toBe(0);
+    expect(malformedV5.settlements[0]!.monopolyRatePerFamilyGp).toBeUndefined();
+    expect(malformedV5.domains[0]!.fiscal?.ruralTaxRateGp).toBe(0);
+    expect(malformedV5.domains[0]!.fiscal?.strongholdValueGp).toBe(0);
+    expect(malformedV5.domains[0]!.fiscal?.manualMiningRevenueGp).toBe(0);
   });
 
   it('migrates schemaVersion 6 losslessly to schemaVersion 7 and round-trips Stage 9 mines, miningRules, and isDwarvenDomain', () => {
@@ -936,14 +936,14 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
 
     // Also verify per-settlement strongholdValueGp round-trips cleanly (omitted when 0/negative)
     migrated.settlements[0] = {
-      ...migrated.settlements[0],
+      ...migrated.settlements[0]!,
       isFortified: true,
       strongholdValueGp: 35000,
     };
 
     const v7RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
     expect(v7RoundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
-    expect(v7RoundTrip.settlements[0].strongholdValueGp).toBe(35000);
+    expect(v7RoundTrip.settlements[0]!.strongholdValueGp).toBe(35000);
     expect(v7RoundTrip.miningRules.seasonalAgCapSlot).toBe(0.5);
     expect(v7RoundTrip.miningRules.bergregalPreset).toBe('bohemian_1300');
     expect(v7RoundTrip.miningRules.zehntRate).toBe(0.125);
@@ -1113,8 +1113,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     const v8RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
     expect(v8RoundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(v8RoundTrip.rulers).toHaveLength(1);
-    expect(v8RoundTrip.rulers[0].proficiencies.bloodOfAncientKings).toBe(true);
-    expect(v8RoundTrip.rulers[0].proficiencies.militaryStrategyRanks).toBe(2);
+    expect(v8RoundTrip.rulers[0]!.proficiencies.bloodOfAncientKings).toBe(true);
+    expect(v8RoundTrip.rulers[0]!.proficiencies.militaryStrategyRanks).toBe(2);
     expect(v8RoundTrip.politicsRules.nonHenchmanBaseLoyalty).toBe(0);
     expect(v8RoundTrip.politicsRules.distantVassalLoyaltyPenalty).toBe(-1);
     expect(v8RoundTrip.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(true);
@@ -1191,8 +1191,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     saveCampaignToStorage(fakeStorage, migrated);
     expect(store.has(CAMPAIGN_STORAGE_KEY)).toBe(true);
     const reloaded = loadCampaignFromStorage(fakeStorage);
-    expect(reloaded.hexes6mi['2,3'].civilized).toBe(true);
-    expect(reloaded.hexes6mi['2,3'].terrain).toBe('farmland');
+    expect(reloaded.hexes6mi['2,3']!.civilized).toBe(true);
+    expect(reloaded.hexes6mi['2,3']!.terrain).toBe('farmland');
   });
 
   it('migrates schemaVersion 8 to v9 cleanly and round-trips Generative/Campaign mode, dd-mm-yyyy clock, snapshots & chronicle events', () => {
@@ -1297,7 +1297,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.campaignClock.baselineSnapshot?.totalFamilies).toBe(790);
     expect(reparsed.campaignClock.snapshots).toHaveLength(1);
     expect(reparsed.campaignClock.events).toHaveLength(1);
-    expect(reparsed.campaignClock.events[0].title).toBe('Spring Border Skirmish');
+    expect(reparsed.campaignClock.events[0]!.title).toBe('Spring Border Skirmish');
   });
 
   it('migrates schemaVersion 9 to v10 cleanly and round-trips Stage 11 simulationRules and domain/city currentMoraleScore', () => {
@@ -1362,16 +1362,16 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(migrated.simulationRules.independentCityMoraleMinFamilies).toBe(2500);
     expect(migrated.simulationRules.useStagnantDomainsRule).toBe(false);
 
-    migrated.domains[0].currentMoraleScore = 3;
-    migrated.settlements[0].currentMoraleScore = -2;
+    migrated.domains[0]!.currentMoraleScore = 3;
+    migrated.settlements[0]!.currentMoraleScore = -2;
     migrated.simulationRules.independentCityMoraleMinFamilies = 2000;
     migrated.simulationRules.useStagnantDomainsRule = true;
     migrated.simulationRules.defaultCalamityPenalty = -1;
 
     const roundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
     expect(roundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
-    expect(roundTrip.domains[0].currentMoraleScore).toBe(3);
-    expect(roundTrip.settlements[0].currentMoraleScore).toBe(-2);
+    expect(roundTrip.domains[0]!.currentMoraleScore).toBe(3);
+    expect(roundTrip.settlements[0]!.currentMoraleScore).toBe(-2);
     expect(roundTrip.simulationRules.independentCityMoraleMinFamilies).toBe(2000);
     expect(roundTrip.simulationRules.useStagnantDomainsRule).toBe(true);
     expect(roundTrip.simulationRules.defaultCalamityPenalty).toBe(-1);
@@ -1456,9 +1456,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(migrated.domains).toHaveLength(2);
 
     // Populate Transitional domain & Senatorial Republic config (including one dangling senator ref to verify pruning)
-    migrated.domains[1].domainType = 'transitional';
-    migrated.domains[1].transitionalStartedYear = 1015;
-    migrated.domains[0].senate = {
+    migrated.domains[1]!.domainType = 'transitional';
+    migrated.domains[1]!.transitionalStartedYear = 1015;
+    migrated.domains[0]!.senate = {
       enabled: true,
       name: 'Grand Senate of Arrat',
       totalSeats: 50,
@@ -1512,12 +1512,12 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(rep.senate?.establishedYear).toBe(980);
     expect(rep.senate?.factions).toHaveLength(1);
     expect(rep.senate?.leadingSenators).toHaveLength(2);
-    expect(rep.senate?.leadingSenators[0].rulerId).toBe('rlr-consul');
-    expect(rep.senate?.leadingSenators[0].domainId).toBe('dom-march');
-    expect(rep.senate?.leadingSenators[0].isOfficeholder).toBe(true);
+    expect(rep.senate?.leadingSenators[0]!.rulerId).toBe('rlr-consul');
+    expect(rep.senate?.leadingSenators[0]!.domainId).toBe('dom-march');
+    expect(rep.senate?.leadingSenators[0]!.isOfficeholder).toBe(true);
     // Dangling links pruned cleanly on parse
-    expect(rep.senate?.leadingSenators[1].rulerId).toBeUndefined();
-    expect(rep.senate?.leadingSenators[1].domainId).toBeUndefined();
-    expect(rep.senate?.leadingSenators[1].factionId).toBeUndefined();
+    expect(rep.senate?.leadingSenators[1]!.rulerId).toBeUndefined();
+    expect(rep.senate?.leadingSenators[1]!.domainId).toBeUndefined();
+    expect(rep.senate?.leadingSenators[1]!.factionId).toBeUndefined();
   });
 });

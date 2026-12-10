@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { WorkspaceMode } from '../campaign/campaignClock';
 import {
   parseTagInput,
@@ -128,7 +128,7 @@ interface DomainsPanelProps {
   onClose: () => void;
 }
 
-export function DomainsPanel({
+export const DomainsPanel = memo(function DomainsPanel({
   activeResolution,
   overlayMode,
   showDomainBorders,
@@ -188,9 +188,13 @@ export function DomainsPanel({
   const [allowTypeOverride, setAllowTypeOverride] = useState(false);
   const [showBigBrush, setShowBigBrush] = useState(false);
 
+  const prevDomainCountRef = useRef(domains.length);
   useEffect(() => {
-    setNewColor(pickNextDomainColor(domains));
-  }, [domains.length]);
+    if (prevDomainCountRef.current !== domains.length) {
+      prevDomainCountRef.current = domains.length;
+      setNewColor(pickNextDomainColor(domains));
+    }
+  }, [domains]);
 
   useEffect(() => {
     setConfirmDeleteId(null);
@@ -1673,4 +1677,4 @@ export function DomainsPanel({
       </div>
     </aside>
   );
-}
+});

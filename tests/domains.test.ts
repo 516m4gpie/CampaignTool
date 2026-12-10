@@ -73,8 +73,8 @@ describe('Stage 6: Domains, Direct Political Ownership & Half-Hex Territory Geom
       { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
     ]);
     expect(territories).toHaveLength(1);
-    expect(territories[0].domainId).toBe(DOMAIN_A.id);
-    expect(territories[0].part).toEqual({ kind: 'full' });
+    expect(territories[0]!.domainId).toBe(DOMAIN_A.id);
+    expect(territories[0]!.part).toEqual({ kind: 'full' });
 
     // Assign East half (vertical positive) to Domain B -> automatically splits Domain A to West half!
     territories = assignTerritoryPieces(territories, DOMAIN_B.id, [
@@ -111,8 +111,8 @@ describe('Stage 6: Domains, Direct Political Ownership & Half-Hex Territory Geom
       },
     ]);
     expect(territories).toHaveLength(1);
-    expect(territories[0].domainId).toBe(DOMAIN_B.id);
-    expect(territories[0].part).toEqual({ kind: 'full' });
+    expect(territories[0]!.domainId).toBe(DOMAIN_B.id);
+    expect(territories[0]!.part).toEqual({ kind: 'full' });
 
     // Erasing the North half from Domain B's full hex leaves South half intact
     territories = unassignTerritoryPieces(territories, [
@@ -123,8 +123,8 @@ describe('Stage 6: Domains, Direct Political Ownership & Half-Hex Territory Geom
       },
     ]);
     expect(territories).toHaveLength(1);
-    expect(territories[0].domainId).toBe(DOMAIN_B.id);
-    expect(territories[0].part).toEqual({ kind: 'half', axis: 'horizontal', side: 'positive' });
+    expect(territories[0]!.domainId).toBe(DOMAIN_B.id);
+    expect(territories[0]!.part).toEqual({ kind: 'half', axis: 'horizontal', side: 'positive' });
   });
 
   it('resolves cursor side deterministically for horizontal, vertical, and both diagonal split axes', () => {
@@ -284,18 +284,18 @@ describe('Stage 6: Domains, Direct Political Ownership & Half-Hex Territory Geom
 
     const validIds = new Set([DOMAIN_A.id, DOMAIN_B.id, DOMAIN_C.id]);
     expect(
-      getSettlementDirectDomain(settlements[0], territories, validIds, TEST_GRID, TEST_CAL),
+      getSettlementDirectDomain(settlements[0]!, territories, validIds, TEST_GRID, TEST_CAL),
     ).toEqual({ domainId: DOMAIN_A.id, isOverride: false });
     expect(
-      getSettlementDirectDomain(settlements[1], territories, validIds, TEST_GRID, TEST_CAL),
+      getSettlementDirectDomain(settlements[1]!, territories, validIds, TEST_GRID, TEST_CAL),
     ).toEqual({ domainId: DOMAIN_B.id, isOverride: false });
     // Center Manor sits inside 1-mi enclave (0,0) -> Domain C overrides 6-mi split
     expect(
-      getSettlementDirectDomain(settlements[2], territories, validIds, TEST_GRID, TEST_CAL),
+      getSettlementDirectDomain(settlements[2]!, territories, validIds, TEST_GRID, TEST_CAL),
     ).toEqual({ domainId: DOMAIN_C.id, isOverride: false });
     // Explicit override beats coordinate lookup
     expect(
-      getSettlementDirectDomain(settlements[3], territories, validIds, TEST_GRID, TEST_CAL),
+      getSettlementDirectDomain(settlements[3]!, territories, validIds, TEST_GRID, TEST_CAL),
     ).toEqual({ domainId: DOMAIN_B.id, isOverride: true });
 
     const summaries = computeDomainSummaries(
@@ -326,8 +326,8 @@ describe('Stage 6: Domains, Direct Political Ownership & Half-Hex Territory Geom
     const info = inspectHexOwnership({ q: 0, r: 0 }, 6, territories, TEST_GRID, TEST_CAL);
     expect(info.directPieces).toHaveLength(2);
     expect(info.crossResolutionOverlaps).toHaveLength(1);
-    expect(info.crossResolutionOverlaps[0].piece.domainId).toBe(DOMAIN_C.id);
-    expect(info.crossResolutionOverlaps[0].fractionOfHex).toBeCloseTo(1 / 36, 5);
+    expect(info.crossResolutionOverlaps[0]!.piece.domainId).toBe(DOMAIN_C.id);
+    expect(info.crossResolutionOverlaps[0]!.fractionOfHex).toBeCloseTo(1 / 36, 5);
 
     // Cascade delete cleans up territories and settlement overrides
     const cascaded = removeDomainCascade(
@@ -350,9 +350,9 @@ describe('Stage 6: Domains, Direct Political Ownership & Half-Hex Territory Geom
     ]);
     const geoms = buildDomainRenderGeometry([DOMAIN_A], territories, TEST_GRID, TEST_CAL);
     expect(geoms).toHaveLength(1);
-    expect(geoms[0].polygons).toHaveLength(2);
+    expect(geoms[0]!.polygons).toHaveLength(2);
     // Two adjacent hexes share 1 interior edge (counted twice -> cancelled), leaving 6 + 6 - 2 = 10 outer border edges
-    expect(geoms[0].outerEdges).toHaveLength(10);
-    expect(geoms[0].labelPoint).not.toBeNull();
+    expect(geoms[0]!.outerEdges).toHaveLength(10);
+    expect(geoms[0]!.labelPoint).not.toBeNull();
   });
 });

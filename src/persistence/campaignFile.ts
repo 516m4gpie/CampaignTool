@@ -930,7 +930,7 @@ function sanitizeRulers(raw: unknown): RulerCharacterRecord[] {
             : [],
           notes: typeof obj.notes === 'string' ? obj.notes : '',
         },
-        fallbackColor,
+        fallbackColor ?? '#c9a66b',
       ),
     );
   }
@@ -957,7 +957,7 @@ function sanitizeDomains(
     if (seenIds.has(rawId)) continue;
     seenIds.add(rawId);
 
-    const fallbackColor = DOMAIN_COLOR_PALETTE[result.length % DOMAIN_COLOR_PALETTE.length];
+    const fallbackColor = DOMAIN_COLOR_PALETTE[result.length % DOMAIN_COLOR_PALETTE.length] ?? '#c9a66b';
     const rawRulerId =
       typeof obj.rulerId === 'string' && obj.rulerId.trim().length > 0
         ? obj.rulerId.trim()

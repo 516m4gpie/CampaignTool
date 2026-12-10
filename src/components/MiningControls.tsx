@@ -44,14 +44,7 @@ import {
   type MiningRulesConfig,
 } from '../simulation/miningTypes';
 import type { MapInteractionMode } from './MapViewport';
-
-function formatGp(val: number): string {
-  const clean = Math.abs(val) < 1e-9 ? 0 : val;
-  return clean.toLocaleString(undefined, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  });
-}
+import { formatGp } from '../utils/formatters';
 
 // ---------------------------------------------------------------------------
 // 1. Campaign-Wide Mining & Bergrecht Rules Config (All 7 GM-Ratified Dials)

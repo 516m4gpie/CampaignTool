@@ -159,7 +159,7 @@ export function pickNextDomainColor(existingDomains: readonly DomainRecord[]): s
       return color;
     }
   }
-  return DOMAIN_COLOR_PALETTE[existingDomains.length % DOMAIN_COLOR_PALETTE.length];
+  return DOMAIN_COLOR_PALETTE[existingDomains.length % DOMAIN_COLOR_PALETTE.length] ?? '#c9a66b';
 }
 
 export function getDomainKindDisplayLabel(
@@ -1372,8 +1372,8 @@ export function buildDomainRenderGeometry(
 
       const edgeMap = edgeMapsByRes[piece.resolution];
       for (let i = 0; i < vertices.length; i++) {
-        const a = vertices[i];
-        const b = vertices[(i + 1) % vertices.length];
+        const a = vertices[i]!;
+        const b = vertices[(i + 1) % vertices.length]!;
         if (Math.hypot(b.x - a.x, b.y - a.y) < 0.25) continue;
         const key = canonicalEdgeKey(a, b);
         const existingEdge = edgeMap.get(key);
@@ -1504,7 +1504,7 @@ export function sanitizeDomainSenateConfig(
         color:
           typeof fo.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(fo.color.trim())
             ? fo.color.trim()
-            : DOMAIN_COLOR_PALETTE[factions.length % DOMAIN_COLOR_PALETTE.length],
+            : (DOMAIN_COLOR_PALETTE[factions.length % DOMAIN_COLOR_PALETTE.length] ?? '#c9a66b'),
       });
     }
   }

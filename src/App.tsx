@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  SUPPORTED_RESOLUTIONS,
   commitGestureHistoryState,
   countEditedHexesAcrossLayers,
   createEmptyMultiscaleLayers,
@@ -44,17 +43,9 @@ import {
   type GeoFeatureRecord,
   type SettlementRecord,
 } from './campaign/worldEntities';
-import { CampaignClockPanel } from './components/CampaignClockPanel';
-import { DomainsPanel } from './components/DomainsPanel';
-import { GridControlsPanel } from './components/GridControlsPanel';
-import { HexInspectorPanel } from './components/HexInspectorPanel';
-import { MapSetupPanel } from './components/MapSetupPanel';
-import {
-  MonthlyTurnPanel,
-  type ApprovedMonthlyTurnPayload,
-} from './components/MonthlyTurnPanel';
-import { RulersPanel } from './components/RulersPanel';
-import { SettlementsPanel } from './components/SettlementsPanel';
+import { AppTopbar, type ActiveDrawer } from './components/AppTopbar';
+import { MapFooterHud } from './components/MapFooterHud';
+import type { ApprovedMonthlyTurnPayload } from './components/MonthlyTurnPanel';
 import {
   MapViewport,
   type MapInteractionMode,
@@ -177,34 +168,38 @@ import {
   type SimulationRulesConfig,
 } from './simulation/moraleSimulation';
 
-type ActiveDrawer =
-  | 'none'
-  | 'inspector'
-  | 'domains'
-  | 'rulers'
-  | 'settlements'
-  | 'clock'
-  | 'monthly_turn'
-  | 'grid'
-  | 'setup';
+const CampaignClockPanel = lazy(() =>
+  import('./components/CampaignClockPanel').then((m) => ({ default: m.CampaignClockPanel })),
+);
+const DomainsPanel = lazy(() =>
+  import('./components/DomainsPanel').then((m) => ({ default: m.DomainsPanel })),
+);
+const GridControlsPanel = lazy(() =>
+  import('./components/GridControlsPanel').then((m) => ({ default: m.GridControlsPanel })),
+);
+const HexInspectorPanel = lazy(() =>
+  import('./components/HexInspectorPanel').then((m) => ({ default: m.HexInspectorPanel })),
+);
+const MapSetupPanel = lazy(() =>
+  import('./components/MapSetupPanel').then((m) => ({ default: m.MapSetupPanel })),
+);
+const MonthlyTurnPanel = lazy(() =>
+  import('./components/MonthlyTurnPanel').then((m) => ({ default: m.MonthlyTurnPanel })),
+);
+const RulersPanel = lazy(() =>
+  import('./components/RulersPanel').then((m) => ({ default: m.RulersPanel })),
+);
+const SettlementsPanel = lazy(() =>
+  import('./components/SettlementsPanel').then((m) => ({ default: m.SettlementsPanel })),
+);
 
-function formatZoomPercent(scale: number): string {
-  const pct = scale * 100;
-  if (pct >= 100) return `${Math.round(pct)}%`;
-  if (pct >= 10) return `${pct.toFixed(1)}%`;
-  return `${pct.toFixed(2)}%`;
-}
-
-function sourceBadgeLabel(source: LoadedMapImage['source']): string {
-  switch (source) {
-    case 'local-reference':
-      return 'Local Reference';
-    case 'file':
-      return 'Opened File';
-    case 'sample':
-      return 'Sample Sheet';
-  }
-}
+const DRAWER_LOADING_FALLBACK = (
+  <aside className="controls-drawer" aria-busy="true">
+    <div className="drawer-body">
+      <p className="field-hint">Loading panel…</p>
+    </div>
+  </aside>
+);
 
 export function App() {
   const viewportRef = useRef<MapViewportHandle | null>(null);
@@ -747,7 +742,7 @@ export function App() {
   const handleDownloadUnreadableStorage = useCallback(() => {
     for (const key of CAMPAIGN_STORAGE_KEYS_IN_PRIORITY) {
       if (!startupLoad.failures.some((f) => f.key === key)) continue;
-      let raw: string | null = null;
+      let raw: string | null;
       try {
         raw = window.localStorage.getItem(key);
       } catch {
@@ -2030,8 +2025,9 @@ export function App() {
    */
   const handleUpdateSelectedHexes = useCallback(
     (updater: (current: HexRecord) => HexRecord) => {
-      if (selectedCoords.length === 0) return;
-      const singleHex = selectedCoords.length === 1 ? hexKey(selectedCoords[0]) : null;
+      const firstCoord = selectedCoords[0];
+      if (!firstCoord) return;
+      const singleHex = selectedCoords.length === 1 ? hexKey(firstCoord) : null;
       setWorldHistory((prev) => {
         const layers = prev.present.hexLayers;
         const activeLayer = getLayerForResolution(layers, activeResolution);
@@ -2418,7 +2414,7 @@ export function App() {
         const existingIds = new Set(existing.map((f) => f.id));
         const uniqueNew: GeoFeatureRecord[] = [];
         for (let i = 0; i < items.length; i++) {
-          let item = items[i];
+          let item = items[i]!;
           if (existingIds.has(item.id)) {
             item = { ...item, id: `${item.id}-${Date.now().toString(36)}-${i}` };
           }
@@ -2452,8 +2448,9 @@ export function App() {
       });
 
       setShowFeatures(true);
-      if (preparedNew.length === 1) {
-        setSelectedEntity({ kind: 'feature', id: preparedNew[0].id });
+      const onlyNew = preparedNew.length === 1 ? preparedNew[0] : undefined;
+      if (onlyNew) {
+        setSelectedEntity({ kind: 'feature', id: onlyNew.id });
       }
       setStatusToast(description);
     },
@@ -3078,8 +3075,8 @@ export function App() {
           nextTerritories.length === prev.present.domainTerritories.length &&
           nextTerritories.every(
             (p, idx) =>
-              p.id === prev.present.domainTerritories[idx].id &&
-              p.domainId === prev.present.domainTerritories[idx].domainId,
+              p.id === prev.present.domainTerritories[idx]?.id &&
+              p.domainId === prev.present.domainTerritories[idx]?.domainId,
           );
         if (territoriesUnchanged && nextLayers === prev.present.hexLayers) {
           return prev;
@@ -3139,8 +3136,8 @@ export function App() {
           nextTerritories.length === prev.present.domainTerritories.length &&
           nextTerritories.every(
             (p, idx) =>
-              p.id === prev.present.domainTerritories[idx].id &&
-              p.domainId === prev.present.domainTerritories[idx].domainId,
+              p.id === prev.present.domainTerritories[idx]?.id &&
+              p.domainId === prev.present.domainTerritories[idx]?.domainId,
           );
         if (unchanged && nextLayers === prev.present.hexLayers) return prev;
         const removedCount = Math.max(
@@ -3400,6 +3397,25 @@ export function App() {
     }
   };
 
+  const handleToggleDrawer = useCallback((drawer: Exclude<ActiveDrawer, 'none'>) => {
+    setActiveDrawer((curr) => (curr === drawer ? 'none' : drawer));
+  }, []);
+
+  const handleSelectToolSelect = useCallback(() => {
+    setInteractionMode('select');
+    setCalibrationPoints({ pointA: null, pointB: null });
+  }, []);
+
+  const handleToggleToolBrush = useCallback(() => {
+    setInteractionMode((curr) => (curr === 'paint-select' ? 'select' : 'paint-select'));
+    setCalibrationPoints({ pointA: null, pointB: null });
+  }, []);
+
+  const handleZoomOut = useCallback(() => viewportRef.current?.zoomOut(), []);
+  const handleZoomIn = useCallback(() => viewportRef.current?.zoomIn(), []);
+  const handleFitToView = useCallback(() => viewportRef.current?.fitToView(), []);
+  const handleResetActualSize = useCallback(() => viewportRef.current?.resetActualSize(), []);
+
   const isBrushActive =
     interactionMode === 'paint-select' || interactionMode === 'paint-deselect';
 
@@ -3411,386 +3427,42 @@ export function App() {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <header className="topbar">
-        <div className="topbar-left">
-          <h1 className="brand-title">C1028</h1>
-          <span className="topbar-divider" aria-hidden="true" />
-          <div className="map-meta">
-            <span
-              id="map-name-label"
-              className={
-                localMaps.length > 1 && selectedLocalUrl
-                  ? 'visually-hidden'
-                  : 'map-name'
-              }
-              title={mapImage.name}
-            >
-              {mapImage.name}
-            </span>
-            <span id="map-dimensions-label" className="map-dimensions">
-              {mapImage.width} × {mapImage.height} px
-            </span>
-            <span className={`source-tag source-tag--${mapImage.source}`}>
-              {sourceBadgeLabel(mapImage.source)}
-            </span>
-          </div>
-
-          {localMaps.length > 1 && (
-            <select
-              id="local-map-selector"
-              className="local-map-select"
-              aria-label="Select local reference map"
-              value={selectedLocalUrl}
-              onChange={handleSelectLocalMap}
-            >
-              {!selectedLocalUrl && <option value="">Local references…</option>}
-              {localMaps.map((entry) => (
-                <option key={entry.url} value={entry.url}>
-                  {entry.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        <nav className="topbar-controls" aria-label="Map viewer controls">
-          <input
-            ref={mapFileInputRef}
-            id="map-file-input"
-            type="file"
-            accept="image/*"
-            className="visually-hidden"
-            onChange={handleMapFileInputChange}
-          />
-          <input
-            ref={campaignFileInputRef}
-            id="campaign-file-input"
-            type="file"
-            accept=".json,application/json"
-            className="visually-hidden"
-            onChange={handleCampaignFileInputChange}
-          />
-
-          <div
-            className="control-group mode-toggle-group"
-            role="group"
-            aria-label="Workspace mode (Generative vs Campaign)"
-          >
-            <button
-              id="mode-generative-btn"
-              type="button"
-              className={`btn btn-group-item${campaignClock.workspaceMode === 'generative' ? ' btn-toggled' : ''}`}
-              aria-pressed={campaignClock.workspaceMode === 'generative'}
-              title="Generative Mode: GM worldbuilding & baseline setup (edits do not log to chronicle)"
-              onClick={() => handleSwitchWorkspaceMode('generative')}
-            >
-              Gen
-            </button>
-            <button
-              id="mode-campaign-btn"
-              type="button"
-              className={`btn btn-group-item${campaignClock.workspaceMode === 'campaign' ? ' btn-campaign-active' : ''}`}
-              aria-pressed={campaignClock.workspaceMode === 'campaign'}
-              title="Campaign Mode: In-game play with dd-mm-yyyy clock, dated chronicle & evolution deltas"
-              onClick={() => handleSwitchWorkspaceMode('campaign')}
-            >
-              Campaign
-            </button>
-          </div>
-
-          {campaignClock.workspaceMode === 'campaign' ? (
-            <div className="topbar-clock-group" role="group" aria-label="Campaign clock (dd-mm-yyyy)">
-              <button
-                id="open-clock-panel-btn"
-                type="button"
-                className="topbar-clock-date-btn"
-                aria-expanded={activeDrawer === 'clock'}
-                aria-controls="campaign-clock-panel"
-                title="Open Campaign Timeline, Clock & World Evolution"
-                onClick={() =>
-                  setActiveDrawer((curr) => (curr === 'clock' ? 'none' : 'clock'))
-                }
-              >
-                {formatCampaignDate(campaignClock.currentDate)}
-              </button>
-              <button
-                id="topbar-clock-plus-day-btn"
-                type="button"
-                className="topbar-clock-step-btn"
-                title="Advance campaign date by 1 day"
-                onClick={() => handleAdvanceDays(1)}
-              >
-                +1d
-              </button>
-              <button
-                id="topbar-clock-plus-month-btn"
-                type="button"
-                className="topbar-clock-step-btn"
-                title="Advance campaign date by 1 month"
-                onClick={() => handleAdvanceMonths(1)}
-              >
-                +1m
-              </button>
-              <button
-                id="topbar-monthly-turn-btn"
-                type="button"
-                className="topbar-clock-step-btn"
-                title="Run Stage 11 Monthly Morale & Population Growth Turn"
-                onClick={() =>
-                  setActiveDrawer((curr) => (curr === 'monthly_turn' ? 'none' : 'monthly_turn'))
-                }
-              >
-                Turn
-              </button>
-            </div>
-          ) : (
-            <button
-              id="open-clock-panel-btn"
-              type="button"
-              className={`btn${activeDrawer === 'clock' ? ' btn-toggled' : ''}`}
-              aria-expanded={activeDrawer === 'clock'}
-              aria-controls="campaign-clock-panel"
-              title="Configure campaign start date (dd-mm-yyyy), baseline snapshot & chronicle"
-              onClick={() =>
-                setActiveDrawer((curr) => (curr === 'clock' ? 'none' : 'clock'))
-              }
-            >
-              Clock ({formatCampaignDate(campaignClock.currentDate)})
-            </button>
-          )}
-
-          <div className="control-group" role="group" aria-label="Hex resolution">
-            {SUPPORTED_RESOLUTIONS.map((res) => (
-              <button
-                key={res}
-                id={`res-${res}-btn`}
-                type="button"
-                className={`btn btn-group-item${activeResolution === res ? ' btn-toggled' : ''}`}
-                aria-pressed={activeResolution === res}
-                title={`Switch hex grid view to ${res}-mile resolution (preserves all campaign data)`}
-                onClick={() => handleSwitchResolution(res)}
-              >
-                {res}m
-              </button>
-            ))}
-          </div>
-
-          <div className="control-group" role="group" aria-label="Selection tools">
-            <button
-              id="tool-select-btn"
-              type="button"
-              className={`btn btn-group-item${interactionMode === 'select' ? ' btn-toggled' : ''}`}
-              title="Click to select hex, drag to pan (V)"
-              onClick={() => {
-                setInteractionMode('select');
-                setCalibrationPoints({ pointA: null, pointB: null });
-              }}
-            >
-              Select
-            </button>
-            <button
-              id="tool-brush-btn"
-              type="button"
-              className={`btn btn-group-item${isBrushActive ? ' btn-toggled' : ''}`}
-              title="Draw over multiple hexes to select them (B · Hold Alt to erase · Space/Middle-drag to pan)"
-              onClick={() => {
-                setInteractionMode((curr) =>
-                  curr === 'paint-select' ? 'select' : 'paint-select',
-                );
-                setCalibrationPoints({ pointA: null, pointB: null });
-              }}
-            >
-              Brush
-            </button>
-          </div>
-
-          <select
-            id="overlay-mode-select"
-            className="local-map-select overlay-select"
-            aria-label="Map hex overlay mode"
-            value={overlayMode}
-            onChange={(e) => setOverlayMode(e.target.value as HexOverlayMode)}
-          >
-            <option value="terrain">Overlay: Terrain</option>
-            <option value="political">Overlay: Political (Domains)</option>
-            <option value="political_realms">Overlay: Political (Realms)</option>
-            <option value="political_rulers">Overlay: Political (Rulers)</option>
-            <option value="political_domain_types">Overlay: Domain Types</option>
-            <option value="civilization">Overlay: Civilized</option>
-            <option value="pop_density">Overlay: Pop Density</option>
-            <option value="freedom">Overlay: Freedom / Serfdom</option>
-            <option value="church_share">Overlay: Church Share</option>
-            <option value="land_value">Overlay: Land Value</option>
-            <option value="rural_revenue">Overlay: Rural Revenue</option>
-            <option value="mines">Overlay: Mines &amp; Quarries</option>
-            <option value="none">Overlay: None</option>
-          </select>
-
-          <button
-            id="toggle-grid-btn"
-            type="button"
-            className={`btn${hexGridConfig.visible ? ' btn-toggled' : ''}`}
-            aria-pressed={hexGridConfig.visible}
-            title="Toggle hex grid (G)"
-            onClick={handleToggleGrid}
-          >
-            Grid
-          </button>
-
-          <button
-            id="open-grid-panel-btn"
-            type="button"
-            className={`btn${activeDrawer === 'grid' ? ' btn-toggled' : ''}`}
-            aria-expanded={activeDrawer === 'grid'}
-            aria-controls="grid-controls-panel"
-            title="Configure scale calibration and hex grid alignment"
-            onClick={() =>
-              setActiveDrawer((curr) => (curr === 'grid' ? 'none' : 'grid'))
-            }
-          >
-            Scale
-          </button>
-
-          <button
-            id="open-domains-panel-btn"
-            type="button"
-            className={`btn${activeDrawer === 'domains' ? ' btn-toggled' : ''}`}
-            aria-expanded={activeDrawer === 'domains'}
-            aria-controls="domains-panel"
-            title="Open Domains, Vassalage & Direct Political Ownership (D)"
-            onClick={() =>
-              setActiveDrawer((curr) => (curr === 'domains' ? 'none' : 'domains'))
-            }
-          >
-            Domains{domains.length > 0 ? ` (${domains.length})` : ''}
-          </button>
-
-          <button
-            id="open-rulers-panel-btn"
-            type="button"
-            className={`btn${activeDrawer === 'rulers' ? ' btn-toggled' : ''}`}
-            aria-expanded={activeDrawer === 'rulers'}
-            aria-controls="rulers-panel"
-            title="Open Ruler Characters, Levels, Proficiencies & Feudal Rules"
-            onClick={() =>
-              setActiveDrawer((curr) => (curr === 'rulers' ? 'none' : 'rulers'))
-            }
-          >
-            Rulers{rulers.length > 0 ? ` (${rulers.length})` : ''}
-          </button>
-
-          <button
-            id="open-settlements-panel-btn"
-            type="button"
-            className={`btn${activeDrawer === 'settlements' ? ' btn-toggled' : ''}`}
-            aria-expanded={activeDrawer === 'settlements'}
-            aria-controls="settlements-panel"
-            title="Open Settlements, Stronghold Values & RR p. 338 Benchmarks"
-            onClick={() =>
-              setActiveDrawer((curr) => (curr === 'settlements' ? 'none' : 'settlements'))
-            }
-          >
-            Settlements{settlements.length > 0 ? ` (${settlements.length})` : ''}
-          </button>
-
-          <button
-            id="open-inspector-btn"
-            type="button"
-            className={`btn${activeDrawer === 'inspector' ? ' btn-toggled' : ''}`}
-            aria-expanded={activeDrawer === 'inspector'}
-            aria-controls="hex-inspector-panel"
-            title="Open Hex Inspector & Campaign Save/Load (I)"
-            onClick={() =>
-              setActiveDrawer((curr) => (curr === 'inspector' ? 'none' : 'inspector'))
-            }
-          >
-            Inspector{selectedHexKeys.size > 0 ? ` (${selectedHexKeys.size})` : ''}
-          </button>
-
-          <div className="control-group" role="group" aria-label="Campaign persistence">
-            <button
-              id="topbar-save-json-btn"
-              type="button"
-              className="btn btn-group-item"
-              title="Export campaign to portable .c1028.json file"
-              onClick={handleSaveCampaignFile}
-            >
-              Save
-            </button>
-            <button
-              id="topbar-load-json-btn"
-              type="button"
-              className="btn btn-group-item"
-              title="Import a saved .c1028.json campaign file"
-              onClick={() => campaignFileInputRef.current?.click()}
-            >
-              Load
-            </button>
-          </div>
-
-          <button
-            id="open-map-setup-btn"
-            type="button"
-            className={`btn${activeDrawer === 'setup' ? ' btn-toggled' : ' btn-primary'}`}
-            aria-expanded={activeDrawer === 'setup'}
-            aria-controls="map-setup-panel"
-            title="Upload map(s), generate/detect hex grid, and configure campaign toggles"
-            onClick={() =>
-              setActiveDrawer((curr) => (curr === 'setup' ? 'none' : 'setup'))
-            }
-            disabled={isLoading}
-          >
-            {isLoading ? 'Loading…' : 'Map Setup'}
-          </button>
-
-          <span className="topbar-divider" aria-hidden="true" />
-
-          <div className="control-group" role="group" aria-label="Zoom controls">
-            <button
-              id="zoom-out-btn"
-              type="button"
-              className="btn btn-icon"
-              title="Zoom out (-)"
-              aria-label="Zoom out"
-              onClick={() => viewportRef.current?.zoomOut()}
-            >
-              −
-            </button>
-            <span id="zoom-level-readout" className="zoom-readout" aria-live="polite">
-              {formatZoomPercent(scale)}
-            </span>
-            <button
-              id="zoom-in-btn"
-              type="button"
-              className="btn btn-icon"
-              title="Zoom in (+)"
-              aria-label="Zoom in"
-              onClick={() => viewportRef.current?.zoomIn()}
-            >
-              +
-            </button>
-          </div>
-
-          <button
-            id="fit-view-btn"
-            type="button"
-            className="btn"
-            title="Fit map to viewport (0 or F)"
-            onClick={() => viewportRef.current?.fitToView()}
-          >
-            Fit
-          </button>
-          <button
-            id="actual-size-btn"
-            type="button"
-            className="btn"
-            title="Actual pixel size 100% (1)"
-            onClick={() => viewportRef.current?.resetActualSize()}
-          >
-            100%
-          </button>
-        </nav>
-      </header>
+      <AppTopbar
+        mapImage={mapImage}
+        localMaps={localMaps}
+        selectedLocalUrl={selectedLocalUrl}
+        onSelectLocalMap={handleSelectLocalMap}
+        mapFileInputRef={mapFileInputRef}
+        campaignFileInputRef={campaignFileInputRef}
+        onMapFileInputChange={handleMapFileInputChange}
+        onCampaignFileInputChange={handleCampaignFileInputChange}
+        campaignClock={campaignClock}
+        activeDrawer={activeDrawer}
+        onToggleDrawer={handleToggleDrawer}
+        onSwitchWorkspaceMode={handleSwitchWorkspaceMode}
+        onAdvanceDays={handleAdvanceDays}
+        onAdvanceMonths={handleAdvanceMonths}
+        activeResolution={activeResolution}
+        onSwitchResolution={handleSwitchResolution}
+        interactionMode={interactionMode}
+        onSelectToolSelect={handleSelectToolSelect}
+        onToggleToolBrush={handleToggleToolBrush}
+        overlayMode={overlayMode}
+        onChangeOverlayMode={setOverlayMode}
+        gridVisible={hexGridConfig.visible}
+        onToggleGrid={handleToggleGrid}
+        domainCount={domains.length}
+        rulerCount={rulers.length}
+        settlementCount={settlements.length}
+        selectedHexCount={selectedHexKeys.size}
+        isLoading={isLoading}
+        scale={scale}
+        onSaveCampaignFile={handleSaveCampaignFile}
+        onZoomOut={handleZoomOut}
+        onZoomIn={handleZoomIn}
+        onFitToView={handleFitToView}
+        onResetActualSize={handleResetActualSize}
+      />
 
       <main className="workspace">
         <MapViewport
@@ -4197,6 +3869,7 @@ export function App() {
           </div>
         )}
 
+        <Suspense fallback={DRAWER_LOADING_FALLBACK}>
         {activeDrawer === 'setup' && (
           <MapSetupPanel
             campaignName={campaignName}
@@ -4482,37 +4155,19 @@ export function App() {
             onClose={() => setActiveDrawer('none')}
           />
         )}
+        </Suspense>
 
-        <footer className="status-hud" aria-label="Map coordinates and controls">
-          <span id="cursor-coords-readout" ref={cursorCoordsElRef} className="hud-coords">
-            Image px: —
-          </span>
-          <span className="hud-separator" aria-hidden="true">
-            ·
-          </span>
-          <span id="cursor-hex-readout" ref={cursorHexElRef} className="hud-hex">
-            {`Hex (${activeResolution} mi): —`}
-          </span>
-          <span className="hud-separator" aria-hidden="true">
-            ·
-          </span>
-          <span id="scale-status-readout" className="hud-scale">
-            {calibration.pixelsPerMile.toFixed(1)} px/mi
-          </span>
-          <span className="hud-separator" aria-hidden="true">
-            ·
-          </span>
-          <span id="campaign-count-readout" className="hud-scale">
-            {domains.length} domains · {settlements.length} towns · {mines.length} mines ·{' '}
-            {features.length} features · {layerCounts.total} hexes
-          </span>
-          <span className="hud-separator" aria-hidden="true">
-            ·
-          </span>
-          <span className="hud-hint">
-            Click hex/pin · Drag pin · B: brush · D: domains · G: grid · I: inspector
-          </span>
-        </footer>
+        <MapFooterHud
+          cursorCoordsElRef={cursorCoordsElRef}
+          cursorHexElRef={cursorHexElRef}
+          activeResolution={activeResolution}
+          pixelsPerMile={calibration.pixelsPerMile}
+          domainCount={domains.length}
+          settlementCount={settlements.length}
+          mineCount={mines.length}
+          featureCount={features.length}
+          editedHexTotal={layerCounts.total}
+        />
 
         {isDraggingFile && (
           <div id="drop-overlay" className="drop-overlay" aria-hidden="true">

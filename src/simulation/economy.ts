@@ -1749,19 +1749,22 @@ export function evaluateHexOverlayEconomyFast(
     const fullPiece = directPieces.find((p) => p.part.kind === 'full');
     if (fullPiece) return taxRateForDomainId(fullPiece.domainId);
 
+    const [p0, p1] = directPieces;
     if (
       directPieces.length === 2 &&
-      directPieces[0].part.kind === 'half' &&
-      directPieces[1].part.kind === 'half' &&
-      directPieces[0].part.axis === directPieces[1].part.axis
+      p0 &&
+      p1 &&
+      p0.part.kind === 'half' &&
+      p1.part.kind === 'half' &&
+      p0.part.axis === p1.part.axis
     ) {
-      const r0 = taxRateForDomainId(directPieces[0].domainId);
-      const r1 = taxRateForDomainId(directPieces[1].domainId);
+      const r0 = taxRateForDomainId(p0.domainId);
+      const r1 = taxRateForDomainId(p1.domainId);
       return (r0 + r1) / 2;
     }
 
-    if (directPieces.length === 1) {
-      return taxRateForDomainId(directPieces[0].domainId);
+    if (directPieces.length === 1 && p0) {
+      return taxRateForDomainId(p0.domainId);
     }
 
     if (territories.length > 0) {

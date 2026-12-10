@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.15.11 — 2026-12-10 (Code Review Wave 4: Structural Maintainability, Strict Typing, Code Splitting & UI Tests)
+
+- **Tooling, Dependencies & Compiler Hardening (`package.json`, `tsconfig.json`, `eslint.config.js`, `vite.config.ts`):**
+  - **L-18:** Upgraded `vitest` to `^5.1.2` (clearing all 3 dev-only `npm audit` vulnerabilities — now `0 vulnerabilities`), added `/// <reference types="vitest/config" />` to `vite.config.ts`, and updated the stale `package.json` description.
+  - Added ESLint 9 flat config (`eslint.config.js`) with `typescript-eslint` + `eslint-plugin-react-hooks` (`rules-of-hooks: error`, `exhaustive-deps: warn`), added `"lint": "eslint src tests vite.config.ts"`, and resolved all 18 initial lint findings (including the `DomainsPanel.tsx` `domains` hook dependency from `L-05` and `DraftNumberInput.tsx` `formatPropValue` callback memoization).
+  - Enabled `"noUncheckedIndexedAccess": true` in `tsconfig.json` and hardened all 627 unchecked indexed accesses across `src/` (23 files) and `tests/` (23 files) with proper bounds guards and narrowing.
+- **Code Splitting & Modularization (`P-06`, `src/App.tsx`, `src/components/AppTopbar.tsx`, `src/components/MapFooterHud.tsx`, `src/utils/formatters.ts`, `vite.config.ts`, all 8 drawer panels):**
+  - Extracted shared `src/utils/formatters.ts` (`formatGp`, `formatGpCompact`, `formatSigned`, `formatSignedDelta`, normalizing `NaN`/`Infinity`/`-0` and sub-cent negative rounding to zero) and deduplicated across `EconomyControls`, `MiningControls`, `SettlementsPanel`, `CampaignClockPanel`, `MonthlyTurnPanel`, and `RulersPanel`.
+  - Extracted `React.memo`-wrapped `AppTopbar` and `MapFooterHud` from `src/App.tsx`, preserving all element IDs, ARIA attributes, keyboard shortcuts, and DOM-ref cursor readouts.
+  - Converted all 8 collapsible drawers in `src/App.tsx` to `React.lazy` + `<Suspense>` + `React.memo` and added Rollup `manualChunks` (`vendor-react`, `sim-core`) in `vite.config.ts`, reducing the initial `index` JS chunk from `941 kB` to `183.95 kB` (`55.32 kB` gzip) with zero Vite chunk-size warnings.
+- **Automated React UI & Map Asset Tests (`tests/uiComponents.test.tsx`, `tests/mapAssets.test.ts`, `src/components/MapViewport.tsx`):**
+  - Added `@testing-library/react` + `happy-dom` UI tests covering `DraftNumberInput`, `RaceMixEditor` (`H-18`), `MapViewport` pointer/double-click/Escape/Space-blur gestures, and an `<App />` end-to-end smoke test (lazy drawers, domain creation, grid toggle).
+  - Fixed a real runtime bug caught by the new UI suite: guarded `event.target instanceof HTMLElement` in `MapViewport.tsx`'s `keydown` handler so `window`/`document` events never throw `target.getAttribute is not a function`.
+  - Added unit tests for `createSampleCartographicMap`, `imageLoader` (`isSupportedImageFile`, `loadImageFromFile`, `loadImageFromUrl`, `fetchLocalReferenceMaps`), and `src/utils/formatters.ts` (`27/27` test files, `241/241` tests passing).
+
 ## 0.15.10 — 2026-12-09 (Code Review Wave 3: Input Ergonomics, Canvas & Performance)
 
 - **Shared Draft Numeric Input & Form Ergonomics (`src/components/DraftNumberInput.tsx`, `RulersPanel.tsx`, `MonthlyTurnPanel.tsx`, `DemographicControls.tsx`, `EconomyControls.tsx`, `GridControlsPanel.tsx`, `MiningControls.tsx`, `DomainBigBrushControls.tsx`, `FeatureGeneratorControls.tsx`):**

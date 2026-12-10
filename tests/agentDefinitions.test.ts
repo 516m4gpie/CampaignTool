@@ -13,21 +13,21 @@ function parseFrontmatter(markdown: string): {
   if (!match) {
     throw new Error('Missing YAML frontmatter delimited by ---');
   }
-  return { frontmatter: match[1], body: match[2].trim() };
+  return { frontmatter: match[1]!, body: match[2]!.trim() };
 }
 
 function getScalarField(frontmatter: string, key: string): string | null {
   const re = new RegExp(`^${key}:\\s*(.+)$`, 'm');
   const match = re.exec(frontmatter);
   if (!match) return null;
-  return match[1].replace(/\s+#.*$/, '').trim();
+  return match[1]!.replace(/\s+#.*$/, '').trim();
 }
 
 function getNestedScalarField(frontmatter: string, key: string): string | null {
   const re = new RegExp(`^\\s+${key}:\\s*(.+)$`, 'm');
   const match = re.exec(frontmatter);
   if (!match) return null;
-  return match[1].replace(/\s+#.*$/, '').trim();
+  return match[1]!.replace(/\s+#.*$/, '').trim();
 }
 
 describe('Dedicated subagent definitions in .agents/agents/', () => {

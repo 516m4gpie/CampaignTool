@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
+import { formatGpCompact } from '../utils/formatters';
 import {
   MARKET_CLASSES,
   SETTLEMENT_TYPE_BY_ID,
@@ -56,15 +57,7 @@ interface SettlementsPanelProps {
   onClose: () => void;
 }
 
-function formatGpCompact(value: number): string {
-  if (Math.abs(value) >= 1000) {
-    return `${Math.round(value).toLocaleString()} gp`;
-  }
-  const rounded = Math.round(value * 100) / 100;
-  return `${rounded.toLocaleString(undefined, { maximumFractionDigits: 2 })} gp`;
-}
-
-export function SettlementsPanel({
+export const SettlementsPanel = memo(function SettlementsPanel({
   activeResolution,
   settlements,
   domains,
@@ -614,4 +607,4 @@ export function SettlementsPanel({
       </div>
     </aside>
   );
-}
+});

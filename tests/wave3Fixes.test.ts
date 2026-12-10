@@ -247,8 +247,8 @@ describe('Wave 3 fixes — Shared canonicalEdgeKey, spatial index & precomputed 
     });
     expect(realmGeoms).toHaveLength(1);
     // 3 mutually adjacent hexes share 3 interior edges -> 18 - 6 = 12 outer border edges
-    expect(realmGeoms[0].outerEdges).toHaveLength(12);
-    expect(realmGeoms[0].bounds).not.toBeNull();
+    expect(realmGeoms[0]!.outerEdges).toHaveLength(12);
+    expect(realmGeoms[0]!.bounds).not.toBeNull();
   });
 
   it('findDirectDomainAtPoint & inspectHexOwnership resolve full and split-half territories via cached spatial index', () => {
@@ -557,6 +557,6 @@ describe('Wave 3 fixes — Land Value inheritance, indexed domain metrics & Big 
 
     const payload = prepareSerializedCampaign(doc);
     const parsed = JSON.parse(payload.json) as { settlements: SettlementRecord[] };
-    expect(parsed.settlements[0].domainIdOverride).toBeNull();
+    expect(parsed.settlements[0]!.domainIdOverride).toBeNull();
   });
 });

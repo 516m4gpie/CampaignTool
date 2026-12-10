@@ -99,7 +99,7 @@ function makeSyntheticMapBuffers(
       for (let i = 0; i < 6; i++) {
         const a = verts[i];
         const b = verts[(i + 1) % 6];
-        drawLineOnRgba(hexmap, a.x, a.y, b.x, b.y, [42, 34, 26], 0);
+        drawLineOnRgba(hexmap, a!.x, a!.y, b!.x, b!.y, [42, 34, 26], 0);
       }
     }
   }

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import type { GridDetectionResult } from '../geometry/gridDetector';
 import {
   clampPixelsPerMile,
@@ -43,7 +43,7 @@ const COLOR_SWATCHES: Array<{ label: string; value: string }> = [
   { label: 'Crimson Reference', value: '#dc4c3e' },
 ];
 
-export function GridControlsPanel({
+export const GridControlsPanel = memo(function GridControlsPanel({
   currentMapName,
   localMaps,
   config,
@@ -574,4 +574,4 @@ export function GridControlsPanel({
       </div>
     </aside>
   );
-}
+});

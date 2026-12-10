@@ -139,10 +139,10 @@ export function detectRedLabelClustersFromRgba(
   const mask = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
     const off = i * 4;
-    const r = rgba[off];
-    const g = rgba[off + 1];
-    const b = rgba[off + 2];
-    const a = rgba[off + 3];
+    const r = rgba[off] ?? 0;
+    const g = rgba[off + 1] ?? 0;
+    const b = rgba[off + 2] ?? 0;
+    const a = rgba[off + 3] ?? 0;
     if (a >= 128 && r - g > 35 && r - b > 35 && g < 135 && r > 70) {
       mask[i] = 1;
     }
@@ -200,8 +200,8 @@ export function detectRedLabelClustersFromRgba(
       let count = 0;
 
       while (head < tail) {
-        const cx = queueX[head];
-        const cy = queueY[head];
+        const cx = queueX[head]!;
+        const cy = queueY[head]!;
         head++;
         count++;
 
@@ -282,11 +282,11 @@ export function matchClustersToSettlementCandidates(
   }
   const pairs: PairScore[] = [];
   for (let ci = 0; ci < clusters.length; ci++) {
-    const c = clusters[ci];
+    const c = clusters[ci]!;
     const cnx = c.centerX / imageSize.width;
     const cny = c.centerY / imageSize.height;
     for (let si = 0; si < ARRAT_RECOGNIZED_SETTLEMENTS.length; si++) {
-      const s = ARRAT_RECOGNIZED_SETTLEMENTS[si];
+      const s = ARRAT_RECOGNIZED_SETTLEMENTS[si]!;
       const snx = s.labelX / ARRAT_REFERENCE_WIDTH;
       const sny = s.labelY / ARRAT_REFERENCE_HEIGHT;
       const distNorm = Math.hypot(cnx - snx, cny - sny);
@@ -330,7 +330,7 @@ export function matchClustersToSettlementCandidates(
     let extraIndex = 1;
     for (let ci = 0; ci < clusters.length; ci++) {
       if (matchedClusters.has(ci)) continue;
-      const c = clusters[ci];
+      const c = clusters[ci]!;
       // Ignore clusters right next to an already-included Arrat settlement icon/label
       const nearExisting = ARRAT_RECOGNIZED_SETTLEMENTS.some((seed) => {
         const sx = seed.labelX * scaleX;

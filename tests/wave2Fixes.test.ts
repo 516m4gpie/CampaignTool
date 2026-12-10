@@ -261,8 +261,8 @@ describe('Wave 2 code-review regression tests (Simulation & Multiscale Correctne
       });
       expect(drained.appliedDelta).toBe(-55);
       expect(drained.unallocatedDelta).toBe(0);
-      expect(drained.hexLayers.hexes6mi['0,0'].demographics!.whole.ruralFamilies).toBe(0);
-      expect(drained.hexLayers.hexes6mi['1,0'].demographics!.whole.ruralFamilies).toBe(0);
+      expect(drained.hexLayers.hexes6mi['0,0']!.demographics!.whole.ruralFamilies).toBe(0);
+      expect(drained.hexLayers.hexes6mi['1,0']!.demographics!.whole.ruralFamilies).toBe(0);
     });
   });
 
@@ -1151,7 +1151,7 @@ describe('Wave 2 code-review regression tests (Simulation & Multiscale Correctne
         DEMO_RULES,
       ).get(domA.id)!;
       expect(demoAfter.ruralFamilies).toBeCloseTo(400, 4);
-      expect(applied.hexLayers.hexes6mi['0,0'].demographics?.halfOverrides?.negative.ruralFamilies).toBe(150);
+      expect(applied.hexLayers.hexes6mi['0,0']!.demographics?.halfOverrides?.negative.ruralFamilies).toBe(150);
     });
 
     it('H-01/M-07: applyDomainRuralDeltaToHexLayers preserves halfOverrides on a full-hex territory piece', () => {
@@ -1182,7 +1182,7 @@ describe('Wave 2 code-review regression tests (Simulation & Multiscale Correctne
         demographicRules: DEMO_RULES,
       });
       expect(applied.appliedDelta).toBe(20);
-      const outDemo = applied.hexLayers.hexes6mi['0,0'].demographics!;
+      const outDemo = applied.hexLayers.hexes6mi['0,0']!.demographics!;
       expect(outDemo.halfOverrides).not.toBeNull();
       expect(outDemo.halfOverrides?.axis).toBe('vertical');
       expect(outDemo.halfOverrides?.negative.churchSharePct).toBe(25);

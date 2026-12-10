@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
+import { formatSigned } from '../utils/formatters';
 import { DraftNumberInput } from './DraftNumberInput';
 import { DOMAIN_COLOR_PALETTE, type DomainRecord } from '../politics/domains';
 import {
@@ -34,11 +35,7 @@ interface RulersPanelProps {
   onClose: () => void;
 }
 
-function formatSigned(v: number): string {
-  return `${v >= 0 ? '+' : ''}${v}`;
-}
-
-export function RulersPanel({
+export const RulersPanel = memo(function RulersPanel({
   rulers,
   domains,
   realmNetwork,
@@ -806,4 +803,4 @@ export function RulersPanel({
       </div>
     </aside>
   );
-}
+});

@@ -341,7 +341,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     const capDefault = computeHexCarryingCapacity({
       coord: { q: 4, r: 4 },
       resolution: 6,
-      hexRecord: hexLayers.hexes6mi['4,4'],
+      hexRecord: hexLayers.hexes6mi['4,4']!,
       hexLayers,
       domains: [domain],
       territories,
@@ -357,7 +357,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     const capHalf = computeHexCarryingCapacity({
       coord: { q: 4, r: 4 },
       resolution: 6,
-      hexRecord: hexLayers.hexes6mi['4,4'],
+      hexRecord: hexLayers.hexes6mi['4,4']!,
       hexLayers,
       domains: [domain],
       territories,
@@ -469,7 +469,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     expect(townImmunityEval.effectiveActiveLrGp).toBe(9);
 
     // Ruling #6: Woodland Charcoal Sustainability Cap (100 FT / 200 Seasonal in forested hexes)
-    hexLayers.hexes6mi['4,4'].terrain = 'forest';
+    hexLayers.hexes6mi['4,4']!.terrain = 'forest';
     const sustainableIron: MineRecord = {
       ...createDefaultMineRecord({ id: 'm-fe-ok', x: center.x, y: center.y, depositType: 'iron', laborRegime: 'human_seasonal' }),
       assignedFamilies: 200, // 200 * 0.5 = 100 FT-eq === cap
@@ -537,7 +537,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
       one_third_serf: 200,
       freeholder: 0,
     };
-    hexLayers.hexes6mi['4,4'].demographics = demo;
+    hexLayers.hexes6mi['4,4']!.demographics = demo;
 
     const bergstadt: SettlementRecord = {
       id: 'stl-bergstadt',

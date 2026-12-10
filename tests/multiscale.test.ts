@@ -73,13 +73,13 @@ describe('Stage 4 non-nesting multiscale spatial intersection and area conservat
     );
     expect(overlaps).toHaveLength(7);
     // Centered 3-mile hex (0,0) covers exact 25% of 6-mile hex (100% of itself)
-    expect(overlaps[0].coord).toEqual({ q: 0, r: 0 });
-    expect(overlaps[0].sourceFraction).toBeCloseTo(0.25, 9);
-    expect(overlaps[0].targetFraction).toBeCloseTo(1.0, 9);
+    expect(overlaps[0]!.coord).toEqual({ q: 0, r: 0 });
+    expect(overlaps[0]!.sourceFraction).toBeCloseTo(0.25, 9);
+    expect(overlaps[0]!.targetFraction).toBeCloseTo(1.0, 9);
     // 6 surrounding 3-mile hexes each cover exact 12.5% of 6-mile hex (50% of themselves)
     for (let i = 1; i < 7; i++) {
-      expect(overlaps[i].sourceFraction).toBeCloseTo(0.125, 9);
-      expect(overlaps[i].targetFraction).toBeCloseTo(0.5, 9);
+      expect(overlaps[i]!.sourceFraction).toBeCloseTo(0.125, 9);
+      expect(overlaps[i]!.targetFraction).toBeCloseTo(0.5, 9);
     }
   });
 
@@ -116,8 +116,8 @@ describe('Stage 4 non-nesting multiscale spatial intersection and area conservat
     );
     expect(straddle3.straddlesBoundary).toBe(true);
     expect(straddle3.parentOverlaps).toHaveLength(2);
-    expect(straddle3.parentOverlaps[0].sourceFraction).toBeCloseTo(0.5, 9);
-    expect(straddle3.parentOverlaps[1].sourceFraction).toBeCloseTo(0.5, 9);
+    expect(straddle3.parentOverlaps[0]!.sourceFraction).toBeCloseTo(0.5, 9);
+    expect(straddle3.parentOverlaps[1]!.sourceFraction).toBeCloseTo(0.5, 9);
 
     // Adding a 1-mile fine override (e.g. a knightly forest estate) overrides ONLY that 1-mile hex
     layers.hexes1mi = updateHexRecords(layers.hexes1mi, [{ q: 0, r: 0 }], (r) => ({
@@ -149,8 +149,8 @@ describe('Stage 4 non-nesting multiscale spatial intersection and area conservat
     expect(parent6.provenance).toBe('direct');
     expect(parent6.record.terrain).toBe('farmland');
     expect(parent6.fineOverrides).toHaveLength(1);
-    expect(parent6.fineOverrides[0].resolutionMiles).toBe(1);
-    expect(parent6.fineOverrides[0].sourceFraction).toBeCloseTo(1 / 36, 9);
+    expect(parent6.fineOverrides[0]!.resolutionMiles).toBe(1);
+    expect(parent6.fineOverrides[0]!.sourceFraction).toBeCloseTo(1 / 36, 9);
   });
 });
 

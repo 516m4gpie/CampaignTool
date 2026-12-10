@@ -420,7 +420,7 @@ describe('Wave 1 code-review regression tests', () => {
 
       expect(cleaned.domains.map((d) => d.id)).toEqual(['dom-b']);
       expect(cleaned.territories).toHaveLength(0);
-      expect(cleaned.settlements[0].domainIdOverride).toBeNull();
+      expect(cleaned.settlements[0]!.domainIdOverride).toBeNull();
 
       const m1 = cleaned.mines.find((m) => m.id === 'min-1')!;
       expect(m1.regalianDomainId).toBeNull();

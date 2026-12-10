@@ -1666,7 +1666,7 @@ export function HexDemographicsSection({
   }
 
   // Single Hex Mode
-  const coord = selectedCoords[0];
+  const coord = selectedCoords[0]!;
   const inspection = singleInspection!;
 
   const directRec = activeLayer[hexKey(coord)];
@@ -1684,9 +1684,10 @@ export function HexDemographicsSection({
       p.r === coord.r &&
       p.part.kind === 'half',
   );
+  const firstHalfPiece = directHalfPieces[0];
   const splitAxisFromTerritory: HexSplitAxis | null =
-    directHalfPieces.length > 0 && directHalfPieces[0].part.kind === 'half'
-      ? directHalfPieces[0].part.axis
+    firstHalfPiece && firstHalfPiece.part.kind === 'half'
+      ? firstHalfPiece.part.axis
       : storedDemo.halfOverrides?.axis ?? null;
   const isHexSplit = splitAxisFromTerritory !== null;
 

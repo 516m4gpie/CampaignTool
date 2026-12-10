@@ -256,8 +256,9 @@ export function formatFamilyRange(meta: SettlementTypeMeta): string {
 export function classifySettlementByFamilies(urbanFamilies: number): SettlementTypeId {
   const n = Number.isFinite(urbanFamilies) ? Math.max(0, Math.floor(urbanFamilies)) : 0;
   for (let i = SETTLEMENT_TYPE_CATALOG.length - 1; i >= 0; i--) {
-    if (n >= SETTLEMENT_TYPE_CATALOG[i].minFamilies) {
-      return SETTLEMENT_TYPE_CATALOG[i].id;
+    const entry = SETTLEMENT_TYPE_CATALOG[i];
+    if (entry && n >= entry.minFamilies) {
+      return entry.id;
     }
   }
   return 'hamlet';

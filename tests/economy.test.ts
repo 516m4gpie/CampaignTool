@@ -883,20 +883,20 @@ describe('Ecclesiastical Side-Readout, Free Cities, Stronghold Maintenance & Urb
     // Free City exclusion check
     expect(ledger.includedSettlements).toHaveLength(1);
     expect(ledger.excludedFreeCities).toHaveLength(1);
-    expect(ledger.excludedFreeCities[0].settlementId).toBe('stl-free-city');
-    expect(ledger.excludedFreeCities[0].isFreeCity).toBe(true);
-    expect(ledger.excludedFreeCities[0].grossRevenueGp).toBeGreaterThan(0);
+    expect(ledger.excludedFreeCities[0]!.settlementId).toBe('stl-free-city');
+    expect(ledger.excludedFreeCities[0]!.isFreeCity).toBe(true);
+    expect(ledger.excludedFreeCities[0]!.grossRevenueGp).toBeGreaterThan(0);
     expect(ledger.urbanFamilies).toBe(1000); // Free city's 2000 NOT included
 
     // Custom urban tax check (3 gp instead of 2 gp)
-    expect(ledger.includedSettlements[0].isCustomUrbanTaxRate).toBe(true);
-    expect(ledger.includedSettlements[0].effectiveUrbanTaxRateGp).toBe(3);
+    expect(ledger.includedSettlements[0]!.isCustomUrbanTaxRate).toBe(true);
+    expect(ledger.includedSettlements[0]!.effectiveUrbanTaxRateGp).toBe(3);
     expect(ledger.urbanTaxRevenueGp).toBe(3000);
 
     // Non-stacking racial trade bonus check: 1.5 base + 0.5 racial = 2.0 (NEVER 2.5!)
-    expect(ledger.includedSettlements[0].baseTradeRateGp).toBe(1.5);
-    expect(ledger.includedSettlements[0].racialTradeBonusGp).toBe(0.5);
-    expect(ledger.includedSettlements[0].effectiveTradeRateGp).toBe(2.0);
+    expect(ledger.includedSettlements[0]!.baseTradeRateGp).toBe(1.5);
+    expect(ledger.includedSettlements[0]!.racialTradeBonusGp).toBe(0.5);
+    expect(ledger.includedSettlements[0]!.effectiveTradeRateGp).toBe(2.0);
     expect(ledger.tradeRevenueGp).toBe(2000);
 
     // Stronghold maintenance check: 100,000 * 0.005 = 500 gp/mo added to upkeep

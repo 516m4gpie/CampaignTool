@@ -89,7 +89,7 @@ export function getDaysInMonth(
   if (m === 2 && isLeapYear(year)) {
     return 29;
   }
-  return STANDARD_MONTH_DAYS[m - 1];
+  return STANDARD_MONTH_DAYS[m - 1] ?? 30;
 }
 
 export function sanitizeCampaignDate(
@@ -173,7 +173,7 @@ export function parseCampaignDateInput(
 ): CampaignDate | null {
   const trimmed = raw.trim();
   const match = /^(\d{1,2})[-/.](\d{1,2})[-/.](-?\d{1,5})$/.exec(trimmed);
-  if (!match) return null;
+  if (!match || !match[1] || !match[2] || !match[3]) return null;
   const day = Number.parseInt(match[1], 10);
   const month = Number.parseInt(match[2], 10);
   const year = Number.parseInt(match[3], 10);
@@ -749,8 +749,9 @@ export function appendCampaignSnapshot(
   const existingIdx = nextList.findIndex(
     (s) => areCampaignDatesEqual(s.date, next.date) && s.label === next.label,
   );
-  if (existingIdx >= 0) {
-    nextList[existingIdx] = { ...next, id: nextList[existingIdx].id };
+  const existing = existingIdx >= 0 ? nextList[existingIdx] : undefined;
+  if (existing) {
+    nextList[existingIdx] = { ...next, id: existing.id };
   } else {
     nextList.push(next);
   }

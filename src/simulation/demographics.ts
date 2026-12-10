@@ -155,7 +155,7 @@ function apportionHamilton(weights: readonly number[], targetTotal: number): num
   let floorSum = 0;
 
   for (let i = 0; i < n; i++) {
-    const exact = (clean[i] * target) / weightSum;
+    const exact = (clean[i]! * target) / weightSum;
     const fl = Math.floor(exact);
     floors[i] = fl;
     floorSum += fl;
@@ -171,7 +171,8 @@ function apportionHamilton(weights: readonly number[], targetTotal: number): num
       return a.index - b.index;
     });
     for (let i = 0; i < deficit && i < n; i++) {
-      floors[remainders[i].index] += 1;
+      const idx = remainders[i]!.index;
+      floors[idx] = (floors[idx] ?? 0) + 1;
     }
   } else if (deficit < 0) {
     remainders.sort((a, b) => {
@@ -181,9 +182,9 @@ function apportionHamilton(weights: readonly number[], targetTotal: number): num
       return b.index - a.index;
     });
     for (let i = 0; i < n && deficit < 0; i++) {
-      const idx = remainders[i].index;
-      if (floors[idx] > 0) {
-        floors[idx] -= 1;
+      const idx = remainders[i]!.index;
+      if ((floors[idx] ?? 0) > 0) {
+        floors[idx] = floors[idx]! - 1;
         deficit += 1;
       }
     }
@@ -223,10 +224,10 @@ export function normalizeSerfdomCounts(
 
   const apportioned = apportionHamilton(weights, target);
   return {
-    full_serf: apportioned[0],
-    two_thirds_serf: apportioned[1],
-    one_third_serf: apportioned[2],
-    freeholder: apportioned[3],
+    full_serf: apportioned[0] ?? 0,
+    two_thirds_serf: apportioned[1] ?? 0,
+    one_third_serf: apportioned[2] ?? 0,
+    freeholder: apportioned[3] ?? 0,
   };
 }
 
@@ -495,10 +496,11 @@ export function normalizeRaceComposition(
         apply: (d: number) => { o.pct = Math.max(0, o.pct + d); },
       })),
     ];
-    let best = candidates[0];
+    let best = candidates[0]!;
     for (let i = 1; i < candidates.length; i++) {
-      if (candidates[i].value > best.value) {
-        best = candidates[i];
+      const cand = candidates[i]!;
+      if (cand.value > best.value) {
+        best = cand;
       }
     }
     best.apply(diff);
@@ -603,14 +605,14 @@ export function raceCountsFromComposition(
   const counts = apportionHamilton(weights, target);
 
   return {
-    humans: counts[0],
-    elves: counts[1],
-    dwarves: counts[2],
-    halflings: counts[3],
+    humans: counts[0] ?? 0,
+    elves: counts[1] ?? 0,
+    dwarves: counts[2] ?? 0,
+    halflings: counts[3] ?? 0,
     other: otherMeta.map((o, idx) => ({
       id: o.id,
       label: o.label,
-      count: counts[4 + idx],
+      count: counts[4 + idx] ?? 0,
     })),
   };
 }
@@ -714,20 +716,20 @@ function splitSerfdomCountsExact(
   }
 
   const aArr = apportionHamilton(clean, clampedA);
-  const bArr = clean.map((v, idx) => v - aArr[idx]);
+  const bArr = clean.map((v, idx) => v - (aArr[idx] ?? 0));
 
   return {
     a: {
-      full_serf: aArr[0],
-      two_thirds_serf: aArr[1],
-      one_third_serf: aArr[2],
-      freeholder: aArr[3],
+      full_serf: aArr[0] ?? 0,
+      two_thirds_serf: aArr[1] ?? 0,
+      one_third_serf: aArr[2] ?? 0,
+      freeholder: aArr[3] ?? 0,
     },
     b: {
-      full_serf: bArr[0],
-      two_thirds_serf: bArr[1],
-      one_third_serf: bArr[2],
-      freeholder: bArr[3],
+      full_serf: bArr[0] ?? 0,
+      two_thirds_serf: bArr[1] ?? 0,
+      one_third_serf: bArr[2] ?? 0,
+      freeholder: bArr[3] ?? 0,
     },
   };
 }
@@ -1115,15 +1117,15 @@ export function computeHexCarryingCapacity(params: {
         if (aSide !== bSide) return aSide - bSide;
         return a.id.localeCompare(b.id);
       });
-      const domA = domainById.get(sorted[0].domainId)!;
-      const domB = domainById.get(sorted[1].domainId)!;
+      const domA = domainById.get(sorted[0]!.domainId)!;
+      const domB = domainById.get(sorted[1]!.domainId)!;
       const capA = safeNonNeg(rules.growthLimitsPer6Mi[domA.classification]);
       const capB = safeNonNeg(rules.growthLimitsPer6Mi[domB.classification]);
       classification = domA.classification;
       classificationSource = 'domain';
       baseCapPer6Mi = (capA + capB) / 2;
     } else if (directPieces.length === 1) {
-      const onlyPiece = directPieces[0];
+      const onlyPiece = directPieces[0]!;
       const dom = domainById.get(onlyPiece.domainId)!;
       classification = dom.classification;
       classificationSource = 'domain';
@@ -1370,7 +1372,7 @@ export function consumeMinesInUncarvedPoly(
   let sum = 0;
   for (let i = 0; i < activeMines.length; i++) {
     if (consumed.has(i)) continue;
-    const m = activeMines[i];
+    const m = activeMines[i]!;
     if (
       m.x < subject.box.minX - 1e-6 ||
       m.x > subject.box.maxX + 1e-6 ||
@@ -1769,13 +1771,14 @@ function buildCapacityAtoms(
         directRec?.demographics == null &&
         hasDirectCapRecord;
 
-      const isLoneHalf = directPieces.length === 1 && directPieces[0].part.kind === 'half';
+      const [p0, p1] = directPieces;
+      const isLoneHalf = directPieces.length === 1 && p0 !== undefined && p0.part.kind === 'half';
 
       // Case A: Lone half-hex claim with NO direct hex record at this resolution.
       // Emit ONLY the claimed half atom so the complementary half stays uncarved and
       // keeps the exact classification of any coarser owning domain(s).
-      if (isLoneHalf && !hasDirectCapRecord) {
-        const piece = directPieces[0];
+      if (isLoneHalf && p0 && !hasDirectCapRecord) {
+        const piece = p0;
         const center = hexToImagePoint(coord, cfg, calibration);
         const halfPoly = getHexPartPolygon(fullVerts, center, piece.part);
         const entry = makePolyEntry(halfPoly);
@@ -1811,10 +1814,11 @@ function buildCapacityAtoms(
       // and no hex-level classification/cap override -> evaluate each half under its own owner
       if (
         isLoneHalf &&
+        p0 &&
         hexRecord.demographics?.classificationOverride == null &&
         hexRecord.demographics?.maxRuralFamiliesOverride == null
       ) {
-        const piece = directPieces[0];
+        const piece = p0;
         const piecePart = piece.part as { kind: 'half'; axis: HexSplitAxis; side: HexHalfSide };
         const center = hexToImagePoint(coord, cfg, calibration);
 
@@ -1906,15 +1910,19 @@ function buildCapacityAtoms(
       // mine ag-cap deductions stay isolated to the owning half) and no hex-level override
       const isTwoHalfSplit =
         directPieces.length === 2 &&
-        directPieces[0].part.kind === 'half' &&
-        directPieces[1].part.kind === 'half' &&
-        directPieces[0].part.axis === directPieces[1].part.axis;
+        p0 !== undefined &&
+        p1 !== undefined &&
+        p0.part.kind === 'half' &&
+        p1.part.kind === 'half' &&
+        p0.part.axis === p1.part.axis;
       const shouldEmitHalfAtoms =
         isTwoHalfSplit &&
+        p0 !== undefined &&
+        p1 !== undefined &&
         hexRecord.demographics?.classificationOverride == null &&
         hexRecord.demographics?.maxRuralFamiliesOverride == null &&
-        (domainById.get(directPieces[0].domainId)!.classification !==
-          domainById.get(directPieces[1].domainId)!.classification ||
+        (domainById.get(p0.domainId)!.classification !==
+          domainById.get(p1.domainId)!.classification ||
           mineCellKeysByRes[res].has(key));
 
       if (shouldEmitHalfAtoms) {
@@ -3422,7 +3430,7 @@ export function evaluateHexOverlayDemographicsFast(
         ) {
           return cap.effectiveMaxRuralFamilies / 2;
         }
-        let piece =
+        const piece =
           directPieces.find(
             (p) => p.part.kind === 'half' && p.part.axis === axis && p.part.side === side,
           ) ?? directPieces.find((p) => p.part.kind === 'full');

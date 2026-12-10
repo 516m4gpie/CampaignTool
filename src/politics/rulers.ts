@@ -105,7 +105,7 @@ export const MONTHLY_XP_THRESHOLD_BY_LEVEL: readonly number[] = [
 
 export function getRulerMonthlyXpThreshold(level: number): number {
   const idx = clampInt(level, 0, 14);
-  return MONTHLY_XP_THRESHOLD_BY_LEVEL[idx];
+  return MONTHLY_XP_THRESHOLD_BY_LEVEL[idx] ?? 0;
 }
 
 /**
@@ -143,7 +143,8 @@ export function computePersonalAuthorityModifier(
   const income = Number.isFinite(monthlyDomainIncomeGp) ? Math.max(0, monthlyDomainIncomeGp) : 0;
   let colIdx = 0;
   for (let i = 0; i < PERSONAL_AUTHORITY_COLUMN_MAX_GP.length; i++) {
-    if (income <= PERSONAL_AUTHORITY_COLUMN_MAX_GP[i]) {
+    const colMax = PERSONAL_AUTHORITY_COLUMN_MAX_GP[i];
+    if (colMax !== undefined && income <= colMax) {
       colIdx = i;
       break;
     }
@@ -205,7 +206,7 @@ export function deriveNobleTitleTier(
   const d = Number.isFinite(totalDomainsRuled) ? Math.max(1, Math.floor(totalDomainsRuled)) : 1;
   for (let i = NOBLE_TITLE_TIER_CATALOG.length - 1; i >= 0; i--) {
     const tier = NOBLE_TITLE_TIER_CATALOG[i];
-    if (f >= tier.minRealmFamilies || d >= tier.minDomainsRuled) {
+    if (tier && (f >= tier.minRealmFamilies || d >= tier.minDomainsRuled)) {
       return tier.id;
     }
   }
@@ -309,7 +310,7 @@ export function pickNextRulerColor(existingRulers: readonly RulerCharacterRecord
       return color;
     }
   }
-  return DOMAIN_COLOR_PALETTE[existingRulers.length % DOMAIN_COLOR_PALETTE.length];
+  return DOMAIN_COLOR_PALETTE[existingRulers.length % DOMAIN_COLOR_PALETTE.length] ?? '#c9a66b';
 }
 
 export function sanitizeRulerRecord(
@@ -747,7 +748,7 @@ export function getRecommendedSenateBounds(realmFamilies: number): SenateSizeBra
       return bracket;
     }
   }
-  return SENATE_SIZE_TABLE[SENATE_SIZE_TABLE.length - 1];
+  return SENATE_SIZE_TABLE[SENATE_SIZE_TABLE.length - 1]!;
 }
 
 export interface SenateCharacteristicsEval {
@@ -763,7 +764,7 @@ export function getSenateCharacteristics(
   rulerLevel: number | null,
 ): SenateCharacteristicsEval {
   const seats = Number.isFinite(totalSeats) ? Math.max(1, Math.round(totalSeats)) : 4;
-  let tier = SENATE_CHARACTERISTICS_TABLE[0];
+  let tier = SENATE_CHARACTERISTICS_TABLE[0]!;
   for (const row of SENATE_CHARACTERISTICS_TABLE) {
     if (seats <= row.maxSeats) {
       tier = row;
@@ -874,11 +875,12 @@ export function evaluateSenateSummary(
     : null;
   let leadingFaction: SenateFactionTally | null = null;
   let tiedLeadingFactionIds: string[] = [];
-  if (!seatAllocationInvalid && !rulingFaction && factionTallies.length > 0 && factionTallies[0].votes > 0) {
-    const topVotes = factionTallies[0].votes;
+  const topTally = factionTallies[0];
+  if (!seatAllocationInvalid && !rulingFaction && topTally && topTally.votes > 0) {
+    const topVotes = topTally.votes;
     const topFactions = factionTallies.filter((f) => f.votes === topVotes);
     if (topFactions.length === 1) {
-      leadingFaction = topFactions[0];
+      leadingFaction = topFactions[0] ?? null;
     } else {
       tiedLeadingFactionIds = topFactions.map((f) => f.factionId);
     }
@@ -1580,8 +1582,8 @@ export function projectPoliticalMapGeometries(params: {
 
         const edgeMap = acc.edgeMaps[poly.piece.resolution];
         for (let i = 0; i < poly.vertices.length; i++) {
-          const a = poly.vertices[i];
-          const b = poly.vertices[(i + 1) % poly.vertices.length];
+          const a = poly.vertices[i]!;
+          const b = poly.vertices[(i + 1) % poly.vertices.length]!;
           if (Math.hypot(b.x - a.x, b.y - a.y) < 0.25) continue;
           const ek = canonicalEdgeKey(a, b);
           const existing = edgeMap.get(ek);

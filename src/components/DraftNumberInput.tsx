@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type InputHTMLAttributes } from 'react';
+import { useCallback, useEffect, useRef, useState, type InputHTMLAttributes } from 'react';
 
 export interface DraftNumberParseOptions {
   min?: number;
@@ -123,10 +123,13 @@ export function DraftNumberInput({
   onKeyDown,
   ...rest
 }: DraftNumberInputProps) {
-  const formatPropValue = (v: number | null): string => {
-    if (v === null || !Number.isFinite(v)) return '';
-    return formatValue ? formatValue(v) : String(v);
-  };
+  const formatPropValue = useCallback(
+    (v: number | null): string => {
+      if (v === null || !Number.isFinite(v)) return '';
+      return formatValue ? formatValue(v) : String(v);
+    },
+    [formatValue],
+  );
 
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState<string>(() => formatPropValue(value));
@@ -136,7 +139,7 @@ export function DraftNumberInput({
     if (!isFocused) {
       setDraft(formatPropValue(value));
     }
-  }, [isFocused, value]);
+  }, [isFocused, value, formatPropValue]);
 
   const commitCurrentDraft = (raw: string) => {
     const res = parseDraftNumber(raw, { min, max, integer, allowEmpty }, 'commit');

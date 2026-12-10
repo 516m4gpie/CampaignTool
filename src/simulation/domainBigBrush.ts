@@ -291,14 +291,14 @@ export function allocateIntegersProportionally(
     return { idx, base, frac: exact - base };
   });
 
-  let rem = target - entries.reduce((acc, e) => acc + e.base, 0);
+  const rem = target - entries.reduce((acc, e) => acc + e.base, 0);
   entries.sort((a, b) => {
     if (Math.abs(b.frac - a.frac) > 1e-12) return b.frac - a.frac;
     return a.idx - b.idx;
   });
 
   for (let i = 0; i < rem && i < entries.length; i++) {
-    entries[i].base += 1;
+    entries[i]!.base += 1;
   }
 
   const out = new Array<number>(n).fill(0);
@@ -323,10 +323,10 @@ function scaleSerfdomCountsExact(counts: SerfdomCounts, desired: number): Serfdo
     keys.map((k) => Math.max(0, counts[k])),
   );
   return {
-    full_serf: alloc[0],
-    two_thirds_serf: alloc[1],
-    one_third_serf: alloc[2],
-    freeholder: alloc[3],
+    full_serf: alloc[0] ?? 0,
+    two_thirds_serf: alloc[1] ?? 0,
+    one_third_serf: alloc[2] ?? 0,
+    freeholder: alloc[3] ?? 0,
   };
 }
 
@@ -435,10 +435,12 @@ function equalRaceCompositions(
   const ob = (nb.other ?? []).filter((o) => o.pct > 1e-4).sort((x, y) => x.id.localeCompare(y.id));
   if (oa.length !== ob.length) return false;
   for (let i = 0; i < oa.length; i++) {
+    const itemA = oa[i]!;
+    const itemB = ob[i]!;
     if (
-      oa[i].id !== ob[i].id ||
-      oa[i].label !== ob[i].label ||
-      Math.abs(oa[i].pct - ob[i].pct) > 1e-4
+      itemA.id !== itemB.id ||
+      itemA.label !== itemB.label ||
+      Math.abs(itemA.pct - itemB.pct) > 1e-4
     ) {
       return false;
     }
@@ -632,12 +634,12 @@ export function distributeUrbanFamiliesByPriority(params: {
     const storedPinned = s.pinnedInDomainBrush === true;
     const isPinned =
       s.id in settlementPinOverrides ? Boolean(settlementPinOverrides[s.id]) : storedPinned;
-    const hasUrbanOverride =
-      applyUrban &&
-      Object.prototype.hasOwnProperty.call(settlementUrbanOverrides, s.id) &&
-      Number.isFinite(settlementUrbanOverrides[s.id]);
+    const rawUrbanOverride = Object.prototype.hasOwnProperty.call(settlementUrbanOverrides, s.id)
+      ? settlementUrbanOverrides[s.id]
+      : undefined;
+    const hasUrbanOverride = applyUrban && typeof rawUrbanOverride === 'number' && Number.isFinite(rawUrbanOverride);
     const initialPlanned = hasUrbanOverride
-      ? Math.max(0, Math.round(settlementUrbanOverrides[s.id]))
+      ? Math.max(0, Math.round(rawUrbanOverride))
       : current;
     return {
       settlement: s,
@@ -679,7 +681,7 @@ export function distributeUrbanFamiliesByPriority(params: {
           editable.map((e) => e.current),
         );
         for (let i = 0; i < editable.length; i++) {
-          editable[i].planned = scaled[i];
+          editable[i]!.planned = scaled[i]!;
         }
       } else {
         // Priority-list allocator by required tier population size
@@ -700,13 +702,13 @@ export function distributeUrbanFamiliesByPriority(params: {
           if (sumToDefaults > 0) {
             if (rem >= sumToDefaults) {
               for (let i = 0; i < editable.length; i++) {
-                editable[i].planned += toDefaults[i];
+                editable[i]!.planned += toDefaults[i]!;
               }
               rem -= sumToDefaults;
             } else {
               const adds = allocateIntegersProportionally(rem, toDefaults);
               for (let i = 0; i < editable.length; i++) {
-                editable[i].planned += adds[i];
+                editable[i]!.planned += adds[i]!;
               }
               rem = 0;
             }
@@ -729,14 +731,14 @@ export function distributeUrbanFamiliesByPriority(params: {
             if (totalHeadroom <= 0) break;
             if (rem >= totalHeadroom) {
               for (let i = 0; i < active.length; i++) {
-                active[i].planned += headrooms[i];
+                active[i]!.planned += headrooms[i]!;
               }
               rem -= totalHeadroom;
               break;
             }
             const adds = allocateIntegersProportionally(rem, headrooms);
             for (let i = 0; i < active.length; i++) {
-              active[i].planned += adds[i];
+              active[i]!.planned += adds[i]!;
             }
             rem = 0;
             break;
@@ -751,17 +753,18 @@ export function distributeUrbanFamiliesByPriority(params: {
           const adds = allocateIntegersProportionally(rem, weights);
           let leftover = 0;
           for (let i = 0; i < active.length; i++) {
-            const e = active[i];
+            const e = active[i]!;
+            const addAmt = adds[i]!;
             if (e.meta.maxFamilies !== null) {
               const room = Math.max(0, e.meta.maxFamilies - e.planned);
-              if (adds[i] > room) {
+              if (addAmt > room) {
                 e.planned += room;
-                leftover += adds[i] - room;
+                leftover += addAmt - room;
               } else {
-                e.planned += adds[i];
+                e.planned += addAmt;
               }
             } else {
-              e.planned += adds[i];
+              e.planned += addAmt;
             }
           }
           if (leftover === rem) break;
@@ -779,13 +782,12 @@ export function distributeUrbanFamiliesByPriority(params: {
             topTier.map((e) => Math.max(1, e.meta.defaultFamilies)),
           );
           for (let i = 0; i < topTier.length; i++) {
-            topTier[i].planned += overflowAdds[i];
+            topTier[i]!.planned += overflowAdds[i]!;
           }
           const topNames = topTier.map((e) => `${e.settlement.name} (${e.meta.label})`).join(', ');
           warnings.push(
             `Urban total (${target.toLocaleString()} fam) exceeds combined settlement tier caps (${capSum.toLocaleString()} fam); +${rem.toLocaleString()} overflow assigned to highest-priority tier (${topNames}).`,
           );
-          rem = 0;
         }
       }
 
@@ -1181,12 +1183,13 @@ export function planDomainBigBrush(params: {
       const isPinned =
         slotId in slotPinOverrides ? Boolean(slotPinOverrides[slotId]) : storedPinned;
 
+      const rawRuralOverride = Object.prototype.hasOwnProperty.call(slotRuralOverrides, slotId)
+        ? slotRuralOverrides[slotId]
+        : undefined;
       const hasRuralOverride =
-        applyRural &&
-        Object.prototype.hasOwnProperty.call(slotRuralOverrides, slotId) &&
-        Number.isFinite(slotRuralOverrides[slotId]);
+        applyRural && typeof rawRuralOverride === 'number' && Number.isFinite(rawRuralOverride);
       const initialPlannedRawRural = hasRuralOverride
-        ? Math.max(0, Math.round(slotRuralOverrides[slotId]))
+        ? Math.max(0, Math.round(rawRuralOverride))
         : currentRawRural;
       const initialPlannedEffectiveRural = initialPlannedRawRural * uncarvedFraction;
 
@@ -1420,13 +1423,19 @@ export function planDomainBigBrush(params: {
               ? Boolean(slotPinOverrides[cand.slotId])
               : storedPinned;
 
+          const rawRuralOverride = Object.prototype.hasOwnProperty.call(
+            slotRuralOverrides,
+            cand.slotId,
+          )
+            ? slotRuralOverrides[cand.slotId]
+            : undefined;
           const hasRuralOverride =
             !isReadOnlyShared &&
             applyRural &&
-            Object.prototype.hasOwnProperty.call(slotRuralOverrides, cand.slotId) &&
-            Number.isFinite(slotRuralOverrides[cand.slotId]);
+            typeof rawRuralOverride === 'number' &&
+            Number.isFinite(rawRuralOverride);
           const initialPlannedRawRural = hasRuralOverride
-            ? Math.max(0, Math.round(slotRuralOverrides[cand.slotId]))
+            ? Math.max(0, Math.round(rawRuralOverride))
             : currentRawRural;
           const initialPlannedEffectiveRural = initialPlannedRawRural * ownedFrac;
 
@@ -1574,8 +1583,8 @@ export function planDomainBigBrush(params: {
         let carvedDrift = 0;
 
         for (let i = 0; i < editableRuralSlots.length; i++) {
-          const slot = editableRuralSlots[i];
-          const desiredEffective = effectiveAllocs[i];
+          const slot = editableRuralSlots[i]!;
+          const desiredEffective = effectiveAllocs[i]!;
           if (slot.uncarvedFraction < 1 - 1e-6) {
             const rawStorage = Math.max(0, Math.round(desiredEffective / slot.uncarvedFraction));
             slot.plannedRawRural = rawStorage;
@@ -1592,19 +1601,21 @@ export function planDomainBigBrush(params: {
         const driftInt = Math.round(carvedDrift);
         if (driftInt !== 0 && uncarvedIndices.length > 0) {
           const currentUncarvedSum = uncarvedIndices.reduce(
-            (acc, idx) => acc + editableRuralSlots[idx].plannedRawRural,
+            (acc, idx) => acc + editableRuralSlots[idx]!.plannedRawRural,
             0,
           );
           const adjustedUncarvedBudget = Math.max(0, currentUncarvedSum - driftInt);
-          const uncarvedWeights = uncarvedIndices.map((idx) => weights[idx]);
+          const uncarvedWeights = uncarvedIndices.map((idx) => weights[idx] ?? 0);
           const reallocated = allocateIntegersProportionally(
             adjustedUncarvedBudget,
             uncarvedWeights,
           );
           for (let j = 0; j < uncarvedIndices.length; j++) {
-            const slot = editableRuralSlots[uncarvedIndices[j]];
-            slot.plannedRawRural = reallocated[j];
-            slot.plannedEffectiveRural = reallocated[j];
+            const slotIdx = uncarvedIndices[j]!;
+            const slot = editableRuralSlots[slotIdx]!;
+            const alloc = reallocated[j]!;
+            slot.plannedRawRural = alloc;
+            slot.plannedEffectiveRural = alloc;
           }
         }
       }
@@ -2077,7 +2088,7 @@ export function collectForeignEnclaveFreezes(params: {
 
     seenFreezeCells.add(fId);
     const cellPieces = finePiecesByCell.get(fId) ?? [piece];
-    const isLoneForeignHalf = cellPieces.length === 1 && cellPieces[0].part.kind === 'half';
+    const isLoneForeignHalf = cellPieces.length === 1 && cellPieces[0]?.part.kind === 'half';
     const loneForeignHalf =
       isLoneForeignHalf && piece.part.kind === 'half'
         ? { axis: piece.part.axis, side: piece.part.side }

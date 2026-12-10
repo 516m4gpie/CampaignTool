@@ -182,10 +182,10 @@ describe('editing & persistence stability (review findings #6, #12, #13)', () =>
       livePosFirst = assignTerritoryPieces(livePosFirst, domWest.id, [
         { resolution: 6, coord, part: { kind: 'half', axis: 'vertical', side: 'negative' } },
       ]);
-      expect(livePosFirst[0].part).toEqual({ kind: 'half', axis: 'vertical', side: 'positive' });
+      expect(livePosFirst[0]!.part).toEqual({ kind: 'half', axis: 'vertical', side: 'positive' });
 
       // Also build reversed order (NEGATIVE first, then POSITIVE)
-      const liveNegFirst = [livePosFirst[1], livePosFirst[0]];
+      const liveNegFirst: DomainTerritoryPiece[] = [livePosFirst[1]!, livePosFirst[0]!];
 
       // Round-trip through campaign JSON serializer (which sorts negative before positive)
       const doc = createInitialCampaignDocument({
@@ -197,7 +197,7 @@ describe('editing & persistence stability (review findings #6, #12, #13)', () =>
         demographicRules: RULES,
       });
       const reparsed = parseAndMigrateCampaignDocument(serializeCampaignDocument(doc));
-      expect(reparsed.domainTerritories[0].part).toEqual({
+      expect(reparsed.domainTerritories[0]!.part).toEqual({
         kind: 'half',
         axis: 'vertical',
         side: 'negative',

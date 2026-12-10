@@ -53,7 +53,7 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
     ]);
     const both = rollValuableOrDangerousEncounter('valuable', rngBoth, 'unsettled');
     expect(both.map((f) => f.subtypeId)).toEqual(['valuable:fountain', 'valuable:ruin']);
-    expect(both[1].name).toBe('Ruin (Castle)');
+    expect(both[1]!.name).toBe('Ruin (Castle)');
 
     // 2. Valuable 12 (Double) -> rerolls (12, 3) -> discards BOTH and rolls 1x Unique (6=Magical Resource)
     const rngEscalate = makeSequenceRng([
@@ -67,9 +67,9 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
     ]);
     const escalated = rollValuableOrDangerousEncounter('valuable', rngEscalate, 'unsettled');
     expect(escalated.length).toBe(1);
-    expect(escalated[0].category).toBe('unique');
-    expect(escalated[0].subtypeId).toBe('unique:magical_resource');
-    expect(escalated[0].name).toContain('12,000 gp');
+    expect(escalated[0]!.category).toBe('unique');
+    expect(escalated[0]!.subtypeId).toBe('unique:magical_resource');
+    expect(escalated[0]!.name).toContain('12,000 gp');
 
     // 3. Dangerous 12 (Double) -> rerolls (5, 12) -> discards BOTH and rolls 1x Unique (9=Portal)
     const rngDangEsc = makeSequenceRng([
@@ -99,7 +99,7 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
       'unique:place_of_power',
       'unique:portal',
     ]);
-    expect(uniqueDouble[0].name).toBe('Supreme Place of Power (Sinkhole of Evil)');
+    expect(uniqueDouble[0]!.name).toBe('Supreme Place of Power (Sinkhole of Evil)');
   });
 
   it('resolves exact JJ p. 63 1d100 Ore sub-table and integrates cleanly with Stage 10 economy ore grading', () => {
@@ -120,7 +120,7 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
       { roll: 6, sides: 12 },   // Ore
       { roll: 100, sides: 100 }, // Gold
     ]);
-    const goldDraft = rollValuableOrDangerousEncounter('valuable', rngGold, 'unsettled')[0];
+    const goldDraft = rollValuableOrDangerousEncounter('valuable', rngGold, 'unsettled')[0]!;
     const goldFeature: GeoFeatureRecord = {
       id: 'ftr-gold-1',
       ...goldDraft,
@@ -134,7 +134,7 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
       { roll: 6, sides: 12 },  // Ore
       { roll: 50, sides: 100 }, // Iron
     ]);
-    const ironDraft = rollValuableOrDangerousEncounter('valuable', rngIron, 'unsettled')[0];
+    const ironDraft = rollValuableOrDangerousEncounter('valuable', rngIron, 'unsettled')[0]!;
     const ironFeature: GeoFeatureRecord = {
       id: 'ftr-iron-1',
       ...ironDraft,

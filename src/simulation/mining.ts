@@ -799,14 +799,14 @@ export function evaluateMine(
   let secularSurfaceErbkuxGp = 0;
   let churchSurfaceErbkuxGp = 0;
 
-  let territorialDirectGrossGp = 0;
-  let territorialGarrisonExpenseGp = normalizeZero(N * G);
-  let territorialLiturgyExpenseGp = 0;
-  let territorialTitheExpenseGp = 0;
-  let territorialUpkeepExpenseGp = 0;
+  let territorialDirectGrossGp: number;
+  const territorialGarrisonExpenseGp = normalizeZero(N * G);
+  let territorialLiturgyExpenseGp: number;
+  let territorialTitheExpenseGp: number;
+  let territorialUpkeepExpenseGp: number;
   let externalRegalianRevenueGp = 0;
   let externalSurfaceRevenueGp = 0;
-  let privateGewerkenSurplusGp = 0;
+  let privateGewerkenSurplusGp: number;
 
   const bergregalRates = getEffectiveBergregalRates(rules);
 
@@ -847,7 +847,7 @@ export function evaluateMine(
 
     let zPerFam = 0;
     let mPerFam = 0;
-    let ePerFam = 0;
+    let ePerFam: number;
 
     if (meta.isRegalian) {
       zPerFam = bergregalRates.zehntRate * grossForRegalPerFam;
