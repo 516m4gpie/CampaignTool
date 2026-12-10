@@ -1,4 +1,5 @@
 import {
+  createDefaultHexRecord,
   hexKey,
   normalizeTags,
   type HexRecord,
@@ -28,7 +29,8 @@ import {
   type DomainRecord,
   type DomainTerritoryPiece,
 } from '../politics/domains';
-import { createSeededRng, rollDie } from './moraleSimulation';
+import { rollDie } from './moraleSimulation';
+import { createSeededRng, shortSeedHash } from './prng';
 
 // ---------------------------------------------------------------------------
 // ACKS II Judges Journal (2nd Printing) Chapter 2 Random Feature Generation
@@ -591,11 +593,13 @@ export function rollHexSlotCount(params: {
 
   let multiplier = 1;
   if (territoryClass === 'civilized') {
-    multiplier = allowCivilizedStocking
-      ? claimedPolicy === 'jj_settled_max'
-        ? 1 / 3
-        : 1
-      : 0;
+    multiplier = !allowCivilizedStocking
+      ? 0
+      : claimedPolicy === 'jj_unclaimed_only'
+        ? 0
+        : claimedPolicy === 'jj_settled_max'
+          ? 1 / 3
+          : 1;
   } else if (territoryClass === 'borderlands') {
     multiplier =
       claimedPolicy === 'jj_unclaimed_only'
@@ -666,7 +670,7 @@ function materializeDraftsOnHex(params: {
   const cfg = gridConfigForResolution(baseConfig, resolution);
   const center = hexToImagePoint(coord, cfg, calibration);
   const { radiusPx } = computeHexMetrics(cfg.hexMiles, calibration.pixelsPerMile);
-  const safeMaxRadius = Math.max(4, Math.min(34, radiusPx * 0.42));
+  const safeMaxRadius = Math.max(0, Math.min(34, radiusPx * 0.42));
   const baseAngle = rng() * Math.PI * 2;
   const totalCount = existingCountInHex + drafts.length;
 
@@ -693,15 +697,6 @@ function materializeDraftsOnHex(params: {
       notes: draft.notes,
     };
   });
-}
-
-function shortSeedHash(seed: string): string {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(36).slice(0, 6);
 }
 
 // ---------------------------------------------------------------------------
@@ -821,8 +816,14 @@ export function planSingleHexFeatureGeneration(params: {
     seedPrefix: seedTag,
     rng,
   }).map((f, idx) => {
-    if (!existingIds.has(f.id)) return f;
-    return { ...f, id: `${f.id}-${existingCount + idx + 1}` };
+    let candidateId = f.id;
+    let suffix = existingCount + idx + 1;
+    while (existingIds.has(candidateId)) {
+      candidateId = `${f.id}-${suffix}`;
+      suffix += 1;
+    }
+    existingIds.add(candidateId);
+    return candidateId === f.id ? f : { ...f, id: candidateId };
   });
 
   return {
@@ -1018,16 +1019,8 @@ export function planBulkOutlandsFeatureGeneration(params: {
       coord,
       6,
       rec ?? {
-        id: key,
-        q: coord.q,
-        r: coord.r,
-        civilized: false,
-        domainEnabled: false,
+        ...createDefaultHexRecord(coord),
         terrain,
-        hasRiver: false,
-        isMaritime: false,
-        tags: [],
-        notes: '',
       },
       domains,
       territories,
@@ -1088,10 +1081,13 @@ export function planBulkOutlandsFeatureGeneration(params: {
     });
 
     for (const ftr of created) {
-      let finalFtr = ftr;
-      if (existingIds.has(finalFtr.id)) {
-        finalFtr = { ...finalFtr, id: `${finalFtr.id}-b${featuresToCreate.length + 1}` };
+      let candidateId = ftr.id;
+      let suffix = featuresToCreate.length + 1;
+      while (existingIds.has(candidateId)) {
+        candidateId = `${ftr.id}-b${suffix}`;
+        suffix += 1;
       }
+      const finalFtr = candidateId === ftr.id ? ftr : { ...ftr, id: candidateId };
       existingIds.add(finalFtr.id);
       if (finalFtr.category !== 'custom') {
         countsByCategory[finalFtr.category] += 1;

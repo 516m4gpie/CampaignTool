@@ -40,6 +40,7 @@ import {
 import {
   getEffectiveDomainType,
   getTerritoryPiecePolygon,
+  sanitizeDomainFiscalSettings,
   type DomainRecord,
   type DomainTerritoryPiece,
 } from '../politics/domains';
@@ -58,41 +59,33 @@ import {
   type DemographicRulesConfig,
   type DomainDemographicSummary,
   type HexDemographics,
+  type RoundingMode,
   type RuralDemographicProfile,
 } from './demographicTypes';
 import {
+  applyRoundingMode,
   buildDisjointCarvingAtResolution,
   computeUncarvedAreaPx2,
   makePolyEntry,
   mergeHalfDemographicsIntoWhole,
-  normalizeRaceComposition,
   normalizeSerfdomCounts,
   sampleInheritedDemographicsForHex,
   splitWholeDemographicsToHalves,
-  type InheritedDemographicsSample,
   type PolyEntry,
 } from './demographics';
+import {
+  applyForeignEnclaveFreezes,
+  buildHexDemographicsFromInheritedSample,
+  collectForeignEnclaveFreezes,
+} from './domainBigBrush';
 import type { DomainFiscalLedger } from './economyTypes';
+import { createSeededRng } from './prng';
+
+export { createSeededRng };
 
 // ---------------------------------------------------------------------------
 // 1. Seeded Deterministic PRNG & ACKS II Dice Helpers
 // ---------------------------------------------------------------------------
-
-/** FNV-1a 32-bit string hash -> mulberry32 seeded PRNG returning floats in [0, 1). */
-export function createSeededRng(seed: string): () => number {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < seed.length; i++) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  let state = h || 0x9e3779b9;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 export function rollDie(sides: number, rng: () => number): number {
   return Math.floor(rng() * sides) + 1;
@@ -439,12 +432,24 @@ export function resolveMoraleRoll(params: {
   baseMorale: number;
   isRepressed: boolean;
 }): MoraleRollEvaluation {
-  const { die1, die2, modifierBreakdown, isRepressed } = params;
+  const { isRepressed } = params;
+  const die1 = Number.isFinite(params.die1)
+    ? Math.max(1, Math.min(6, Math.round(params.die1)))
+    : 3;
+  const die2 = Number.isFinite(params.die2)
+    ? Math.max(1, Math.min(6, Math.round(params.die2)))
+    : 4;
+  const modifierBreakdown = params.modifierBreakdown.map((m) => ({
+    label: m.label,
+    value: Number.isFinite(m.value) ? m.value : 0,
+  }));
   const startingMorale = clampMoraleScore(params.startingMorale);
   const baseMorale = clampMoraleScore(params.baseMorale);
   const naturalTotal = die1 + die2;
   const totalModifier = modifierBreakdown.reduce((acc, m) => acc + m.value, 0);
-  const adjustedTotal = naturalTotal + totalModifier;
+  const adjustedTotal = Number.isFinite(naturalTotal + totalModifier)
+    ? naturalTotal + totalModifier
+    : naturalTotal;
 
   let moraleDelta = 0;
   let outcomeNote = '';
@@ -512,12 +517,21 @@ export function buildDomainMonthlyMoraleModifiers(params: {
   titheRateGp: number;
   inputs: DomainMonthlyTurnInputs;
 }): Array<{ label: string; value: number }> {
-  const { garrisonRateGp, liturgyRateGp, taxRateGp, titheRateGp, inputs } = params;
+  const { inputs } = params;
+  const garrisonRateGp = Number.isFinite(params.garrisonRateGp)
+    ? Math.max(0, params.garrisonRateGp)
+    : 2;
+  const liturgyRateGp = Number.isFinite(params.liturgyRateGp)
+    ? Math.max(0, params.liturgyRateGp)
+    : 1;
+  const taxRateGp = Number.isFinite(params.taxRateGp) ? Math.max(0, params.taxRateGp) : 2;
+  const titheRateGp = Number.isFinite(params.titheRateGp) ? Math.max(0, params.titheRateGp) : 1;
   const mods: Array<{ label: string; value: number }> = [];
 
   if (garrisonRateGp < 2) {
-    const pen = -Math.round((2 - garrisonRateGp) * 10) / 10;
-    if (pen !== 0) mods.push({ label: `Low garrison (${garrisonRateGp} gp/fam)`, value: Math.trunc(pen) || -1 });
+    const shortfall = Math.round((2 - garrisonRateGp) * 1000) / 1000;
+    const pen = -Math.ceil(shortfall);
+    if (pen !== 0) mods.push({ label: `Low garrison (${garrisonRateGp} gp/fam)`, value: pen });
   }
   const litDiff = Math.round(liturgyRateGp - 1);
   if (litDiff !== 0) {
@@ -534,27 +548,33 @@ export function buildDomainMonthlyMoraleModifiers(params: {
   if (inputs.rulerAdministersDomain) {
     mods.push({ label: 'Ruler administers domain', value: 1 });
   }
-  const repGp = Math.max(0, Math.floor(inputs.repressingTroopsGpPerFam));
+  const rawRep = Number.isFinite(inputs.repressingTroopsGpPerFam)
+    ? inputs.repressingTroopsGpPerFam
+    : 0;
+  const repGp = Math.max(0, Math.floor(rawRep));
   if (repGp > 0) {
     mods.push({ label: `Repressing peasantry (${repGp} gp/fam)`, value: repGp });
   }
+  const rawOcc = Number.isFinite(inputs.occupationMonths) ? inputs.occupationMonths : 0;
   if (inputs.pillagedThisMonth) {
     mods.push({ label: 'Pillaged by enemy army', value: -4 });
-  } else if (inputs.occupationMonths >= 2) {
+  } else if (rawOcc >= 2) {
     // RR p. 349: 0 in month 1, then -1/mo starting month 2 up to -4
-    const occPen = -Math.min(4, Math.floor(inputs.occupationMonths) - 1);
-    mods.push({ label: `Enemy occupation (mo ${Math.floor(inputs.occupationMonths)})`, value: occPen });
+    const occPen = -Math.min(4, Math.floor(rawOcc) - 1);
+    mods.push({ label: `Enemy occupation (mo ${Math.floor(rawOcc)})`, value: occPen });
   }
   if (inputs.newReligionMode === 'first_month') {
     mods.push({ label: 'New alignment religion (1st mo)', value: -4 });
   } else if (inputs.newReligionMode === 'ongoing') {
     mods.push({ label: 'New alignment religion (ongoing)', value: -2 });
   }
-  if (inputs.calamityPenalty !== 0) {
-    mods.push({ label: 'Calamity', value: Math.max(-4, Math.min(0, Math.round(inputs.calamityPenalty))) });
+  const rawCalamity = Number.isFinite(inputs.calamityPenalty) ? inputs.calamityPenalty : 0;
+  if (rawCalamity !== 0) {
+    mods.push({ label: 'Calamity', value: Math.max(-4, Math.min(0, Math.round(rawCalamity))) });
   }
-  if (inputs.customMoraleRollMod !== 0) {
-    mods.push({ label: 'GM custom mod', value: Math.round(inputs.customMoraleRollMod) });
+  const rawCustom = Number.isFinite(inputs.customMoraleRollMod) ? inputs.customMoraleRollMod : 0;
+  if (rawCustom !== 0) {
+    mods.push({ label: 'GM custom mod', value: Math.round(rawCustom) });
   }
 
   return mods;
@@ -659,6 +679,8 @@ export function proposeDomainMonthlyTurn(params: {
   const growthRng = createSeededRng(`${seed}|dom:${domain.id}|growth`);
   const domainType = getEffectiveDomainType(domain);
 
+  const effectiveFiscal = ledger?.fiscal ?? sanitizeDomainFiscalSettings(domain.fiscal);
+
   // 1. Base Morale (RR pp. 347–348, 355 + Stage 8 Freedom)
   const baseMoraleBreakdown = evaluateDomainBaseMorale({
     domain,
@@ -669,7 +691,7 @@ export function proposeDomainMonthlyTurn(params: {
     monthlyDomainIncomeGp: ledger?.incomeForXpPurposesGp ?? 0,
     totalStrongholdValueGp: ledger?.totalStrongholdValueGp ?? 0,
     minimumStrongholdValueGp: ledger?.minimumStrongholdValueGp ?? 0,
-    garrisonRateGp: ledger?.fiscal.garrisonRateGp ?? 2,
+    garrisonRateGp: effectiveFiscal.garrisonRateGp,
     freedomMoraleMod: demo?.freedomMorale.moraleModifier ?? null,
     politicsRules,
   });
@@ -682,10 +704,10 @@ export function proposeDomainMonthlyTurn(params: {
 
   // 2. Monthly 2d6 Domain Morale Roll (RR pp. 348–349)
   const modBreakdown = buildDomainMonthlyMoraleModifiers({
-    garrisonRateGp: ledger?.fiscal.garrisonRateGp ?? 2,
-    liturgyRateGp: ledger?.fiscal.liturgyRateGp ?? 1,
-    taxRateGp: ledger?.fiscal.ruralTaxRateGp ?? 2,
-    titheRateGp: ledger?.fiscal.titheRateGp ?? 1,
+    garrisonRateGp: effectiveFiscal.garrisonRateGp,
+    liturgyRateGp: effectiveFiscal.liturgyRateGp,
+    taxRateGp: effectiveFiscal.ruralTaxRateGp,
+    titheRateGp: effectiveFiscal.titheRateGp,
     inputs,
   });
   const die1 = rollDie(6, rng);
@@ -874,16 +896,17 @@ export function proposeCityMonthlyTurn(params: {
       ? clampMoraleScore(settlement.currentMoraleScore)
       : baseMorale;
 
+  const fallbackFiscal = sanitizeDomainFiscalSettings(owningDomain?.fiscal);
   const taxRateGp =
     typeof settlement.customUrbanTaxRateGp === 'number' &&
     Number.isFinite(settlement.customUrbanTaxRateGp)
       ? settlement.customUrbanTaxRateGp
-      : (owningDomainLedger?.fiscal.defaultUrbanTaxRateGp ?? 2);
+      : (owningDomainLedger?.fiscal.defaultUrbanTaxRateGp ?? fallbackFiscal.defaultUrbanTaxRateGp);
   const liturgyRateGp = settlement.selfPaidLiturgies
     ? 1
-    : (owningDomainLedger?.fiscal.liturgyRateGp ?? 1);
-  const garrisonRateGp = owningDomainLedger?.fiscal.garrisonRateGp ?? 2;
-  const titheRateGp = owningDomainLedger?.fiscal.titheRateGp ?? 1;
+    : (owningDomainLedger?.fiscal.liturgyRateGp ?? fallbackFiscal.liturgyRateGp);
+  const garrisonRateGp = owningDomainLedger?.fiscal.garrisonRateGp ?? fallbackFiscal.garrisonRateGp;
+  const titheRateGp = owningDomainLedger?.fiscal.titheRateGp ?? fallbackFiscal.titheRateGp;
 
   const modBreakdown = buildDomainMonthlyMoraleModifiers({
     garrisonRateGp,
@@ -925,101 +948,80 @@ export function proposeCityMonthlyTurn(params: {
 export function scaleRuralProfileToFamilies(
   profile: RuralDemographicProfile,
   targetRuralFamilies: number,
+  roundingMode: RoundingMode = 'round',
 ): RuralDemographicProfile {
-  const target = Math.max(0, Math.round(targetRuralFamilies));
+  const safeTarget = Number.isFinite(targetRuralFamilies) ? targetRuralFamilies : 0;
+  const target = Math.max(0, Math.round(safeTarget));
+  const safeSharePct = Number.isFinite(profile.churchSharePct)
+    ? Math.max(0, Math.min(100, profile.churchSharePct))
+    : 0;
+
   if (target === 0) {
     return {
       ...profile,
       ruralFamilies: 0,
       churchFamilies: 0,
+      churchSharePct: profile.churchMode === 'percent' ? safeSharePct : 0,
       secularSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
       churchSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
     };
   }
 
-  const oldTotal = Math.max(0, profile.ruralFamilies);
+  const oldTotal = Number.isFinite(profile.ruralFamilies) ? Math.max(0, profile.ruralFamilies) : 0;
+  const oldChurch = Number.isFinite(profile.churchFamilies)
+    ? Math.max(0, profile.churchFamilies)
+    : 0;
   const churchTarget =
     profile.churchMode === 'percent'
-      ? Math.max(0, Math.min(target, Math.round((target * profile.churchSharePct) / 100)))
+      ? Math.max(
+          0,
+          Math.min(target, applyRoundingMode((target * safeSharePct) / 100, roundingMode)),
+        )
       : oldTotal > 0
-        ? Math.max(0, Math.min(target, Math.round((profile.churchFamilies / oldTotal) * target)))
-        : Math.max(0, Math.min(target, Math.round(profile.churchFamilies)));
+        ? Math.max(
+            0,
+            Math.min(target, applyRoundingMode((oldChurch / oldTotal) * target, roundingMode)),
+          )
+        : Math.max(0, Math.min(target, applyRoundingMode(oldChurch, roundingMode)));
   const secularTarget = target - churchTarget;
-
-  const scaleSerfdom = (
-    counts: RuralDemographicProfile['secularSerfdom'],
-    desired: number,
-  ): RuralDemographicProfile['secularSerfdom'] => {
-    const sum =
-      counts.full_serf + counts.two_thirds_serf + counts.one_third_serf + counts.freeholder;
-    if (desired <= 0) {
-      return { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 };
-    }
-    if (sum <= 0) {
-      return { full_serf: desired, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 };
-    }
-    const keys = ['full_serf', 'two_thirds_serf', 'one_third_serf', 'freeholder'] as const;
-    const raw = keys.map((k) => ({ k, exact: (counts[k] / sum) * desired }));
-    const floored = raw.map((r) => ({ k: r.k, v: Math.floor(r.exact), frac: r.exact - Math.floor(r.exact) }));
-    let rem = desired - floored.reduce((acc, r) => acc + r.v, 0);
-    floored.sort((a, b) => b.frac - a.frac);
-    for (let i = 0; i < rem && i < floored.length; i++) {
-      floored[i].v += 1;
-    }
-    const out = { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 };
-    for (const r of floored) out[r.k] = r.v;
-    return out;
-  };
+  const nextChurchSharePct =
+    profile.churchMode === 'percent'
+      ? safeSharePct
+      : Math.round((churchTarget / target) * 1000) / 10;
 
   return {
     ...profile,
     ruralFamilies: target,
     churchFamilies: churchTarget,
-    secularSerfdom: scaleSerfdom(profile.secularSerfdom, secularTarget),
-    churchSerfdom: scaleSerfdom(profile.churchSerfdom, churchTarget),
+    churchSharePct: nextChurchSharePct,
+    secularSerfdom: normalizeSerfdomCounts(profile.secularSerfdom, secularTarget),
+    churchSerfdom: normalizeSerfdomCounts(profile.churchSerfdom, churchTarget),
   };
 }
 
-function buildHexDemographicsFromInheritedSample(
-  sample: InheritedDemographicsSample,
-  resolution: HexResolutionMiles,
-): HexDemographics {
-  const ruralInt = Math.max(0, Math.round(sample.ruralFamilies));
-  const churchInt = Math.min(ruralInt, Math.max(0, Math.round(sample.churchFamilies)));
-  const secularInt = Math.max(0, ruralInt - churchInt);
-  const churchSharePct = ruralInt > 0 ? Math.round((churchInt / ruralInt) * 1000) / 10 : 0;
-  return {
-    whole: {
-      ruralFamilies: ruralInt,
-      churchMode: churchInt > 0 ? 'families' : 'percent',
-      churchSharePct,
-      churchFamilies: churchInt,
-      secularSerfdom: normalizeSerfdomCounts(sample.secularSerfdom, secularInt),
-      churchSerfdom: normalizeSerfdomCounts(sample.churchSerfdom, churchInt),
-      raceComposition: normalizeRaceComposition(sample.raceComposition),
-    },
-    halfOverrides: null,
-    classificationOverride: null,
-    minerFamilies: 0,
-    maxRuralFamiliesOverride: null,
-    ...(resolution < 6 ? { explicitOverride: true } : {}),
-  };
+function roundSymmetric(value: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const rounded = value < 0 ? -Math.round(-value) : Math.round(value);
+  return rounded === 0 ? 0 : rounded;
 }
 
 /**
  * Applies an approved integer rural family delta for a domain proportionally across
- * its owned territory pieces in `hexLayers`, preserving exact serfdom & church ratios
- * and never leaking growth across split hexes or multiscale enclaves.
+ * its owned territory pieces (and exclusively-owned fine demographic override cells)
+ * in `hexLayers`, preserving exact serfdom & church ratios and never leaking growth
+ * across split hexes or multiscale enclaves.
  *
  * - Split hexes without `halfOverrides` materialize exact per-half allocations via
  *   `splitWholeDemographicsToHalves` so complementary halves stay untouched.
  * - Finer (`3-mi` / `1-mi`) pieces inheriting population from coarser layers materialize
  *   their baseline inherited demographics (`explicitOverride: true`), automatically
  *   conserving parent-layer population via `demographics.ts` inclusion-exclusion carving.
+ * - Exclusively-owned fine (`3-mi` / `1-mi`) demographic overrides inside coarser
+ *   territory pieces participate directly so fully overridden coarse hexes never drop growth.
  * - Empty owned pieces can accept positive growth (e.g. investment / GM override).
- * - Modifying a coarser hex first freezes any overlapping un-materialized finer enclave
- *   belonging to another domain and accounts for carved area so the target domain receives
- *   its approved delta without leaking across scales.
+ * - Shrinkage clamped at 0 redistributes leftover negative delta to remaining positive slots.
+ * - Modifying a coarser hex uses shared `collectForeignEnclaveFreezes` / `applyForeignEnclaveFreezes`
+ *   so 0-family enclaves and lone foreign halves are frozen accurately without leaking.
  *
  * Returns updated `hexLayers`, `appliedDelta`, and `unallocatedDelta`.
  */
@@ -1033,7 +1035,7 @@ export function applyDomainRuralDeltaToHexLayers(params: {
   demographicRules?: DemographicRulesConfig;
 }): { hexLayers: MultiscaleHexLayers; appliedDelta: number; unallocatedDelta: number } {
   const { domainId, territories, hexLayers, baseConfig, calibration, demographicRules } = params;
-  const delta = Math.round(params.deltaFamilies);
+  const delta = Number.isFinite(params.deltaFamilies) ? roundSymmetric(params.deltaFamilies) : 0;
   if (delta === 0) {
     return { hexLayers, appliedDelta: 0, unallocatedDelta: 0 };
   }
@@ -1045,19 +1047,21 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     res === 6 ? hexLayers.hexes6mi : res === 3 ? hexLayers.hexes3mi : hexLayers.hexes1mi;
 
   // Pre-build carving polygons when multiscale geometry context is available
+  const demoKeys3 = new Set(
+    Object.entries(hexLayers.hexes3mi)
+      .filter(([, r]) => r?.demographics != null)
+      .map(([k]) => k),
+  );
+  const demoKeys1 = new Set(
+    Object.entries(hexLayers.hexes1mi)
+      .filter(([, r]) => r?.demographics != null)
+      .map(([k]) => k),
+  );
+  let terrPolys3: Array<PolyEntry & { piece: DomainTerritoryPiece }> = [];
+  let terrPolys1: Array<PolyEntry & { piece: DomainTerritoryPiece }> = [];
   let carve3For6: PolyEntry[] = [];
   let carve1ForCoarse: PolyEntry[] = [];
   if (hasGeoContext && baseConfig && calibration) {
-    const demoKeys3 = new Set(
-      Object.entries(hexLayers.hexes3mi)
-        .filter(([, r]) => r?.demographics != null)
-        .map(([k]) => k),
-    );
-    const demoKeys1 = new Set(
-      Object.entries(hexLayers.hexes1mi)
-        .filter(([, r]) => r?.demographics != null)
-        .map(([k]) => k),
-    );
     const terrPolysForRes = (res: HexResolutionMiles) => {
       const out: Array<PolyEntry & { piece: DomainTerritoryPiece }> = [];
       for (const p of territories) {
@@ -1067,17 +1071,19 @@ export function applyDomainRuralDeltaToHexLayers(params: {
       }
       return out;
     };
+    terrPolys3 = terrPolysForRes(3);
+    terrPolys1 = terrPolysForRes(1);
     carve3For6 = buildDisjointCarvingAtResolution(
       3,
       demoKeys3,
-      terrPolysForRes(3),
+      terrPolys3,
       baseConfig,
       calibration,
     );
     carve1ForCoarse = buildDisjointCarvingAtResolution(
       1,
       demoKeys1,
-      terrPolysForRes(1),
+      terrPolys1,
       baseConfig,
       calibration,
     );
@@ -1167,9 +1173,6 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     const seededDemo = directDemo ? null : getSeededDemo(piece.resolution, piece.q, piece.r, key);
     const effectiveDemo = directDemo ?? seededDemo;
 
-    const uncarvedFraction = computeSlotUncarvedFraction(piece);
-    if (uncarvedFraction <= 1e-6) continue;
-
     const cellId = `${piece.resolution}:${key}`;
     const ownedHalves = ownedSidesByCell.get(cellId);
     const ownsBothHalves =
@@ -1178,7 +1181,46 @@ export function applyDomainRuralDeltaToHexLayers(params: {
       ownedHalves.axis === piece.part.axis &&
       ownedHalves.sides.size >= 2;
 
-    if (piece.part.kind === 'half' && (!ownsBothHalves || effectiveDemo?.halfOverrides != null)) {
+    if (piece.part.kind === 'full' && effectiveDemo?.halfOverrides != null) {
+      const axis = effectiveDemo.halfOverrides.axis;
+      for (const side of ['negative', 'positive'] as const) {
+        const slotKey = `${piece.resolution}:${key}:${side}`;
+        if (seen.has(slotKey)) continue;
+        seen.add(slotKey);
+
+        const halfPiece: DomainTerritoryPiece = {
+          ...piece,
+          part: { kind: 'half', axis, side },
+        };
+        const halfUncarvedFraction = computeSlotUncarvedFraction(halfPiece);
+        if (halfUncarvedFraction <= 1e-6) continue;
+
+        const rawHalfFamilies = Math.max(
+          0,
+          Math.round(effectiveDemo.halfOverrides[side].ruralFamilies),
+        );
+        const effectiveFamilies = rawHalfFamilies * halfUncarvedFraction;
+        if (effectiveFamilies > 1e-6 || delta > 0) {
+          slots.push({
+            resolution: piece.resolution,
+            key,
+            q: piece.q,
+            r: piece.r,
+            halfSide: side,
+            splitAxis: axis,
+            currentFamilies: effectiveFamilies,
+            uncarvedFraction: halfUncarvedFraction,
+            seededDemo,
+          });
+        }
+      }
+    } else if (
+      piece.part.kind === 'half' &&
+      (!ownsBothHalves || effectiveDemo?.halfOverrides != null)
+    ) {
+      const uncarvedFraction = computeSlotUncarvedFraction(piece);
+      if (uncarvedFraction <= 1e-6) continue;
+
       const side = piece.part.side;
       const slotKey = `${piece.resolution}:${key}:${side}`;
       if (seen.has(slotKey)) continue;
@@ -1211,6 +1253,9 @@ export function applyDomainRuralDeltaToHexLayers(params: {
         });
       }
     } else {
+      const uncarvedFraction = computeSlotUncarvedFraction(piece);
+      if (uncarvedFraction <= 1e-6) continue;
+
       const slotKey = `${piece.resolution}:${key}:whole`;
       if (seen.has(slotKey)) continue;
       seen.add(slotKey);
@@ -1235,24 +1280,199 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     }
   }
 
+  // H-01: Also discover exclusively-owned fine (3-mi / 1-mi) demographic override cells
+  // sitting under this domain's coarser territory pieces (matching planDomainBigBrush)
+  // so 100%-overridden coarse hexes never drop monthly rural growth or shrinkage.
+  if (hasGeoContext && baseConfig && calibration && (demoKeys3.size > 0 || demoKeys1.size > 0)) {
+    const domainCoarsePolys: Array<{ res: HexResolutionMiles; poly: PolyEntry }> = [];
+    for (const piece of domainPieces) {
+      if (piece.resolution === 1) continue;
+      const entry = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
+      if (entry) domainCoarsePolys.push({ res: piece.resolution, poly: entry });
+    }
+
+    if (domainCoarsePolys.length > 0) {
+      const emptySet = new Set<string>();
+      const carve3TerrOnly = buildDisjointCarvingAtResolution(
+        3,
+        emptySet,
+        terrPolys3,
+        baseConfig,
+        calibration,
+      );
+      const carve1TerrOnly = buildDisjointCarvingAtResolution(
+        1,
+        emptySet,
+        terrPolys1,
+        baseConfig,
+        calibration,
+      );
+
+      for (const fineRes of [3, 1] as const) {
+        const fineLayer = origLayerFor(fineRes);
+        const fineKeys = fineRes === 3 ? demoKeys3 : demoKeys1;
+        if (fineKeys.size === 0) continue;
+        const relevantCoarse = domainCoarsePolys.filter((cp) => cp.res > fineRes);
+        if (relevantCoarse.length === 0) continue;
+        const fineCfg = gridConfigForResolution(baseConfig, fineRes);
+
+        for (const fKey of fineKeys) {
+          const rec = fineLayer[fKey];
+          if (!rec?.demographics) continue;
+          const wholeSlotKey = `${fineRes}:${fKey}:whole`;
+          if (seen.has(wholeSlotKey)) continue;
+
+          const coord = { q: rec.q, r: rec.r };
+          const fullVerts = getHexVertices(coord, fineCfg, calibration);
+          const centerPt = hexToImagePoint(coord, fineCfg, calibration);
+
+          const candidates: Array<{
+            slotKey: string;
+            halfSide: 'whole' | HexHalfSide;
+            splitAxis: HexSplitAxis | null;
+            poly: PolyEntry;
+            rawFamilies: number;
+          }> = [];
+
+          if (rec.demographics.halfOverrides) {
+            const { axis, negative, positive } = rec.demographics.halfOverrides;
+            for (const side of ['negative', 'positive'] as const) {
+              const subKey = `${fineRes}:${fKey}:${side}`;
+              if (seen.has(subKey)) continue;
+              const halfPoly = makePolyEntry(
+                getHexPartPolygon(fullVerts, centerPt, { kind: 'half', axis, side }),
+              );
+              if (!halfPoly || halfPoly.areaPx2 <= 1e-6) continue;
+              const prof = side === 'negative' ? negative : positive;
+              candidates.push({
+                slotKey: subKey,
+                halfSide: side,
+                splitAxis: axis,
+                poly: halfPoly,
+                rawFamilies: Math.max(0, Math.round(prof.ruralFamilies)),
+              });
+            }
+          } else {
+            const finePoly = makePolyEntry(fullVerts);
+            if (finePoly && finePoly.areaPx2 > 1e-6) {
+              candidates.push({
+                slotKey: wholeSlotKey,
+                halfSide: 'whole',
+                splitAxis: null,
+                poly: finePoly,
+                rawFamilies: Math.max(0, Math.round(rec.demographics.whole.ruralFamilies)),
+              });
+            }
+          }
+
+          for (const cand of candidates) {
+            let ownedAreaPx2 = 0;
+            for (const cp of relevantCoarse) {
+              if (!boxesOverlap(cp.poly.box, cand.poly.box)) continue;
+              const clipped = makePolyEntry(clipConvexPolygon(cp.poly.polygon, cand.poly.polygon));
+              if (!clipped || clipped.areaPx2 <= 1e-6) continue;
+              const carve3 = cp.res === 6 ? carve3TerrOnly : [];
+              const carve1 = fineRes === 3 ? carve1ForCoarse : carve1TerrOnly;
+              const eff =
+                carve3.length > 0 || carve1.length > 0
+                  ? computeUncarvedAreaPx2(clipped, carve3, carve1)
+                  : clipped.areaPx2;
+              ownedAreaPx2 += eff;
+            }
+            const ownedFrac = Math.max(0, Math.min(1, ownedAreaPx2 / cand.poly.areaPx2));
+            // Only mutate fine override cells exclusively inside this domain (never mutate shared neighbor cells)
+            if (ownedFrac < 1 - 1e-3) continue;
+
+            seen.add(cand.slotKey);
+            const effectiveFamilies = cand.rawFamilies * ownedFrac;
+            if (effectiveFamilies > 1e-6 || delta > 0) {
+              slots.push({
+                resolution: fineRes,
+                key: fKey,
+                q: rec.q,
+                r: rec.r,
+                halfSide: cand.halfSide,
+                splitAxis: cand.splitAxis,
+                currentFamilies: effectiveFamilies,
+                uncarvedFraction: ownedFrac,
+                seededDemo: null,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
   if (slots.length === 0) {
     return { hexLayers, appliedDelta: 0, unallocatedDelta: delta };
   }
 
-  const totalWeight = slots.reduce((acc, s) => acc + s.currentFamilies, 0);
-  const allocations = slots.map((s) => {
-    const share =
-      totalWeight > 0 ? (s.currentFamilies / totalWeight) * delta : delta / slots.length;
-    const base = share >= 0 ? Math.floor(share) : Math.ceil(share);
-    return { slot: s, add: base, frac: Math.abs(share - base) };
-  });
+  // Distribute integer delta across slots proportionally. For shrinkage (delta < 0),
+  // iteratively clamp slots at 0 and redistribute leftover negative delta across remaining
+  // positive slots so domain-wide shrinkage is never prematurely dropped (M-03).
+  const allocAddBySlot = new Array<number>(slots.length).fill(0);
+  if (delta > 0) {
+    const totalWeight = slots.reduce((acc, s) => acc + s.currentFamilies, 0);
+    const items = slots.map((s, idx) => {
+      const share =
+        totalWeight > 0 ? (s.currentFamilies / totalWeight) * delta : delta / slots.length;
+      const base = Math.floor(share);
+      return { idx, add: base, frac: share - base };
+    });
+    let rem = delta - items.reduce((acc, a) => acc + a.add, 0);
+    items.sort((a, b) => b.frac - a.frac);
+    for (let i = 0; rem > 0 && i < items.length; i++) {
+      items[i].add += 1;
+      rem -= 1;
+    }
+    for (const item of items) {
+      allocAddBySlot[item.idx] = item.add;
+    }
+  } else {
+    let remainingToRemove = -delta;
+    const capacityBySlot = slots.map((s) => Math.max(0, roundSymmetric(s.currentFamilies)));
+    const removedBySlot = new Array<number>(slots.length).fill(0);
 
-  let rem = delta - allocations.reduce((acc, a) => acc + a.add, 0);
-  allocations.sort((a, b) => b.frac - a.frac);
-  const step = rem > 0 ? 1 : -1;
-  for (let i = 0; rem !== 0 && i < allocations.length; i++) {
-    allocations[i].add += step;
-    rem -= step;
+    for (let pass = 0; pass < slots.length + 1 && remainingToRemove > 0; pass++) {
+      const eligible: number[] = [];
+      let totalRemCap = 0;
+      for (let i = 0; i < slots.length; i++) {
+        const avail = capacityBySlot[i] - removedBySlot[i];
+        if (avail > 0) {
+          eligible.push(i);
+          totalRemCap += avail;
+        }
+      }
+      if (eligible.length === 0 || totalRemCap <= 0) break;
+
+      const stepBudget = Math.min(remainingToRemove, totalRemCap);
+      const items = eligible.map((idx) => {
+        const avail = capacityBySlot[idx] - removedBySlot[idx];
+        const exact = (avail / totalRemCap) * stepBudget;
+        const base = Math.min(avail, Math.floor(exact));
+        return { idx, take: base, avail, frac: exact - base };
+      });
+      let rem = stepBudget - items.reduce((acc, it) => acc + it.take, 0);
+      items.sort((a, b) => b.frac - a.frac);
+      for (let i = 0; rem > 0 && i < items.length; i++) {
+        if (items[i].take < items[i].avail) {
+          items[i].take += 1;
+          rem -= 1;
+        }
+      }
+      let tookThisPass = 0;
+      for (const it of items) {
+        removedBySlot[it.idx] += it.take;
+        tookThisPass += it.take;
+      }
+      remainingToRemove -= tookThisPass;
+      if (tookThisPass === 0) break;
+    }
+
+    for (let i = 0; i < slots.length; i++) {
+      allocAddBySlot[i] = removedBySlot[i] > 0 ? -removedBySlot[i] : 0;
+    }
   }
 
   const next6 = { ...hexLayers.hexes6mi };
@@ -1261,62 +1481,28 @@ export function applyDomainRuralDeltaToHexLayers(params: {
   const layerFor = (res: HexResolutionMiles): Record<string, HexRecord> =>
     res === 6 ? next6 : res === 3 ? next3 : next1;
 
-  // Before mutating any coarse hex, freeze baseline inherited demographics on any overlapping
-  // finer territory pieces belonging to OTHER domains that lack direct demographics so coarse
-  // growth cannot leak into finer enclaves.
-  if (hasGeoContext && baseConfig && calibration) {
-    const modifiedCoarsePolys: Array<{ res: HexResolutionMiles; poly: PolyEntry }> = [];
-    for (const { slot, add } of allocations) {
-      if (add === 0 || slot.resolution === 1) continue;
-      const cfg = gridConfigForResolution(baseConfig, slot.resolution);
-      const coord = { q: slot.q, r: slot.r };
-      const fullVerts = getHexVertices(coord, cfg, calibration);
-      const polyVerts =
-        slot.halfSide === 'whole' || !slot.splitAxis
-          ? fullVerts
-          : getHexPartPolygon(fullVerts, hexToImagePoint(coord, cfg, calibration), {
-              kind: 'half',
-              axis: slot.splitAxis,
-              side: slot.halfSide,
-            });
-      const entry = makePolyEntry(polyVerts);
-      if (entry) modifiedCoarsePolys.push({ res: slot.resolution, poly: entry });
-    }
-
-    if (modifiedCoarsePolys.length > 0) {
-      const frozenCells = new Set<string>();
-      for (const piece of territories) {
-        if (piece.domainId === domainId || piece.resolution === 6) continue;
-        const pKey = hexKey({ q: piece.q, r: piece.r });
-        const fId = `${piece.resolution}:${pKey}`;
-        if (frozenCells.has(fId)) continue;
-        const fineLayer = layerFor(piece.resolution);
-        if (fineLayer[pKey]?.demographics != null) continue;
-
-        const pPoly = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
-        if (!pPoly) continue;
-        const overlapsModifiedCoarse = modifiedCoarsePolys.some((mc) => {
-          if (mc.res <= piece.resolution) return false;
-          if (!boxesOverlap(mc.poly.box, pPoly.box)) return false;
-          const clipped = makePolyEntry(clipConvexPolygon(mc.poly.polygon, pPoly.polygon));
-          return clipped !== null && clipped.areaPx2 > 1e-6;
-        });
-        if (!overlapsModifiedCoarse) continue;
-
-        const baseline = getSeededDemo(piece.resolution, piece.q, piece.r, pKey);
-        if (!baseline) continue;
-        frozenCells.add(fId);
-        const existingRec = fineLayer[pKey] ?? createDefaultHexRecord({ q: piece.q, r: piece.r });
-        fineLayer[pKey] = {
-          ...existingRec,
-          demographics: baseline,
-        };
-      }
-    }
-  }
+  // Before mutating any coarse hex, collect shared foreign-enclave freeze snapshots
+  // (including 0-family foreign enclaves and lone foreign halves — H-01).
+  const modifiedCoarseSlots = slots.filter(
+    (slot, idx) => allocAddBySlot[idx] !== 0 && slot.resolution > 1,
+  );
+  const pendingFreezes =
+    hasGeoContext && baseConfig && calibration && modifiedCoarseSlots.length > 0
+      ? collectForeignEnclaveFreezes({
+          domainId,
+          modifiedSlots: modifiedCoarseSlots,
+          territories,
+          hexLayers,
+          baseConfig,
+          calibration,
+          roundingMode,
+        })
+      : [];
 
   let appliedDelta = 0;
-  for (const { slot, add } of allocations) {
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    const add = allocAddBySlot[i];
     if (add === 0) continue;
     const layer = layerFor(slot.resolution);
     const coord = parseHexKey(slot.key) ?? { q: slot.q, r: slot.r };
@@ -1328,7 +1514,7 @@ export function applyDomainRuralDeltaToHexLayers(params: {
 
     // Convert desired effective delta on this slot to whole/half storage delta when partially carved
     const rawStorageAdd =
-      slot.uncarvedFraction < 1 - 1e-6 ? Math.round(add / slot.uncarvedFraction) : add;
+      slot.uncarvedFraction < 1 - 1e-6 ? roundSymmetric(add / slot.uncarvedFraction) : add;
 
     if (slot.halfSide === 'whole') {
       const oldFam = Math.max(0, Math.round(baseDemo.whole.ruralFamilies));
@@ -1337,14 +1523,14 @@ export function applyDomainRuralDeltaToHexLayers(params: {
       if (storageActual === 0) continue;
       const effectiveActual =
         slot.uncarvedFraction < 1 - 1e-6
-          ? Math.round(storageActual * slot.uncarvedFraction)
+          ? roundSymmetric(storageActual * slot.uncarvedFraction)
           : storageActual;
       appliedDelta += effectiveActual;
       layer[slot.key] = {
         ...existingRec,
         demographics: {
           ...baseDemo,
-          whole: scaleRuralProfileToFamilies(baseDemo.whole, newFam),
+          whole: scaleRuralProfileToFamilies(baseDemo.whole, newFam, roundingMode),
           halfOverrides: null,
           ...(slot.resolution < 6 ? { explicitOverride: true } : {}),
         },
@@ -1362,12 +1548,12 @@ export function applyDomainRuralDeltaToHexLayers(params: {
       if (storageActual === 0) continue;
       const effectiveActual =
         slot.uncarvedFraction < 1 - 1e-6
-          ? Math.round(storageActual * slot.uncarvedFraction)
+          ? roundSymmetric(storageActual * slot.uncarvedFraction)
           : storageActual;
       appliedDelta += effectiveActual;
       const nextHalf = {
         ...existingHalves,
-        [slot.halfSide]: scaleRuralProfileToFamilies(oldProf, newFam),
+        [slot.halfSide]: scaleRuralProfileToFamilies(oldProf, newFam, roundingMode),
       };
       layer[slot.key] = {
         ...existingRec,
@@ -1381,9 +1567,20 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     }
   }
 
+  // Materialize foreign enclave freezes after coarse writes (H-01)
+  if (hasGeoContext && baseConfig && calibration && pendingFreezes.length > 0) {
+    applyForeignEnclaveFreezes({
+      pendingFreezes,
+      nextLayers: { hexes6mi: next6, hexes3mi: next3, hexes1mi: next1 },
+      baseConfig,
+      calibration,
+      roundingMode,
+    });
+  }
+
   return {
     hexLayers: { hexes6mi: next6, hexes3mi: next3, hexes1mi: next1 },
-    appliedDelta,
-    unallocatedDelta: delta - appliedDelta,
+    appliedDelta: appliedDelta === 0 ? 0 : appliedDelta,
+    unallocatedDelta: delta - appliedDelta === 0 ? 0 : delta - appliedDelta,
   };
 }

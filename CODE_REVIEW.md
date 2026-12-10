@@ -4,7 +4,7 @@
 **Reviewed Revision:** `3fb59c6` (`main`)  
 **Scope:** Complete line-by-line review of all application code (`src/` — 45 TypeScript/React modules + `src/index.css`, ~49,300 LOC), build/server configuration (`vite.config.ts`, `tsconfig.json`, `package.json`, `index.html`), and test coverage (`tests/` — 22 files, ~13,100 LOC).  
 **Excluded by request:** Homebrew game design, balance, lore, and ACKS II rules design choices. Only code correctness, data integrity, React/Canvas behavior, performance, security/server robustness, accessibility, maintainability, and test coverage are reviewed.  
-**Status:** Wave 1 remediated (16/16 Wave 1 items checked off); Waves 2–4 open.
+**Status:** Waves 1–2 remediated (16/16 Wave 1 + 20/20 Wave 2 items checked off); Waves 3–4 open.
 
 ---
 
@@ -62,7 +62,7 @@ Executed against `3fb59c6` before writing this review:
 
 ### 3.1 Simulation & Multiscale Correctness
 
-- [ ] **H-01 — Monthly rural delta application drops fine-override growth, leaks into 0-family foreign enclaves, and over-freezes lone foreign halves**
+- [x] **H-01 — Monthly rural delta application drops fine-override growth, leaks into 0-family foreign enclaves, and over-freezes lone foreign halves**
   - **Location:** `src/simulation/moraleSimulation.ts:1086-1237, 1267-1316` (`applyDomainRuralDeltaToHexLayers`)
   - **Issues:**
     1. Only iterates `territories.filter(p => p.domainId === domainId)` and never discovers `3-mi`/`1-mi` demographic override cells owned implicitly under a `6-mi` territory piece (unlike `planDomainBigBrush` L1191-1412). If a `6-mi` hex is 100% covered by `3-mi` demographic overrides, `uncarvedFraction` drops to `0`, `slots` is empty, and **100% of monthly population growth/shrinkage is dropped** (`appliedDelta: 0`).
@@ -70,26 +70,26 @@ Executed against `3fb59c6` before writing this review:
     3. Lines `1288-1314`: Freezes the entire fine cell even when a foreign domain owns only one half of it, freezing the target domain's own complementary half.
   - **Fix direction:** Extract and share multiscale slot discovery and foreign-enclave freezing helpers with `src/simulation/domainBigBrush.ts`.
 
-- [ ] **H-02 — Fine `HexRecord` short-circuit wipes inherited `terrain`, `hasRiver`, and `civilized` in carrying capacity and Land Value**
+- [x] **H-02 — Fine `HexRecord` short-circuit wipes inherited `terrain`, `hasRiver`, and `civilized` in carrying capacity and Land Value**
   - **Location:** `src/simulation/demographics.ts:1499-1564` (`resolveHexRecordForCap`); `src/simulation/economy.ts:331-370` (`resolveHexTerrainAndLandValue`)
   - **Issues:**
     1. `demographics.ts:1508` (`if (direct) return direct;`) short-circuits whenever ANY `HexRecord` exists on `hexes3mi`/`hexes1mi`. Writing demographics/Big Brush/monthly growth (which creates `createDefaultHexRecord(coord)` with `terrain: null, hasRiver: false, civilized: false`) on a fine hex inside a `6-mi` water, river, or civilized hex wipes out those inherited flags—e.g. giving a `3-mi` water hex full agricultural carrying capacity.
     2. At `1-mi`, both functions stop at `hexes3mi` if ANY `rec3` exists (even one with only notes/demographics and `terrain: null`), never falling through to `hexes6mi`.
   - **Fix direction:** Resolve `terrain`, `hasRiver`, `hasMaritimeAccess`, `civilized`, and `landValue` property-by-property down `1-mi → 3-mi → 6-mi`.
 
-- [ ] **H-03 — Mine agricultural carrying-capacity deductions leak across unrelated hexes, split wrongly on half-hexes, and double-deduct across scales**
+- [x] **H-03 — Mine agricultural carrying-capacity deductions leak across unrelated hexes, split wrongly on half-hexes, and double-deduct across scales**
   - **Location:** `src/simulation/demographics.ts:1572-1845, 2890-2915, 3141-3155`; `src/simulation/domainBigBrush.ts:1107-1123, 1287-1308`
   - **Issues:**
     1. `computeDomainDemographics` (L2910) and `computeRegionalDemographicsSummary` (L3150) subtract mine `agSlots` from the *aggregate* domain/regional cap after hex caps are summed. A mine on a water hex, a hex with `maxRuralFamiliesOverride`, a hex whose cap `< agSlots`, or an unclaimed wild hex illegally subtracts capacity from unrelated hexes.
     2. `planDomainBigBrush` (L1107-1123) passes `mines` into `computeHexCarryingCapacity` and multiplies by `halfAreaFactor * uncarvedFraction`: a mine in Domain A's half of a split hex is split 50/50 onto Domain B, and a mine inside a `3-mi` enclave inside a `6-mi` hex is matched and deducted at **both** `6-mi` and `3-mi`.
   - **Fix direction:** Deduct each mine's `agSlots` strictly against the single finest owning capacity atom/slot containing `(mine.x, mine.y)`, honoring water and `maxRuralFamiliesOverride` and flooring that atom at `0`.
 
-- [ ] **H-04 — `computeDomainDemographics` drops second-half cap warnings when one domain owns both halves of a split hex**
+- [x] **H-04 — `computeDomainDemographics` drops second-half cap warnings when one domain owns both halves of a split hex**
   - **Location:** `src/simulation/demographics.ts:2844-2888` (`computeDomainDemographics`)
   - **Issue:** Deduplicates inspected pieces via `cellId = \`${piece.resolution}:${piece.q},${piece.r}\`` without `piece.part.side`. If a domain owns both halves of a hex with `halfOverrides` and only the second half exceeds cap, `seen.has(cellId)` skips it and drops its warning.
   - **Fix direction:** Include `piece.part.kind === 'half' ? piece.part.side : 'whole'` in the `seen` key.
 
-- [ ] **H-05 — `evaluateMine` ignores `halfOverrides`/fine layers for church share, lacks `fiscal` sanitization, and breaks conservation on unclaimed hexes**
+- [x] **H-05 — `evaluateMine` ignores `halfOverrides`/fine layers for church share, lacks `fiscal` sanitization, and breaks conservation on unclaimed hexes**
   - **Location:** `src/simulation/mining.ts:536-566, 854-880` (`evaluateMine`)
   - **Issues:**
     1. Reads church share only from 6-mi `whole` demographics (ignoring `halfOverrides` on split hexes, 3-mi/1-mi overrides, and falling back to stale `churchSharePct` when `churchMode === 'families'` and `ruralFamilies === 0`). Non-finite `churchSharePct` propagates `NaN`.
@@ -97,22 +97,22 @@ Executed against `3fb59c6` before writing this review:
     3. Line `855`: `const regalianUnified = regalianDomainId === territorialDomainId;` evaluates `null === null` as `true` on unclaimed hexes, attributing `regalianTotal` to a nonexistent territorial domain. Meanwhile, when `surfaceOwnerDomainId === null`, `secularSurfaceErbkuxGp` is omitted from both territorial and external revenue yet subtracted in `totalPublicNet` (L878), breaking the conservation identity documented at L483-485.
   - **Fix direction:** Sanitize `fiscal`; compute church share from the exact half/resolution at `(mine.x, mine.y)`; require `territorialDomainId !== null && regalianDomainId === territorialDomainId`.
 
-- [ ] **H-06 — `planBulkOutlandsFeatureGeneration` constructs malformed `HexRecord` objects (masked by `tsconfig.json`)**
+- [x] **H-06 — `planBulkOutlandsFeatureGeneration` constructs malformed `HexRecord` objects (masked by `tsconfig.json`)**
   - **Location:** `src/simulation/featureGenerator.ts:1017-1036` (`planBulkOutlandsFeatureGeneration`)
   - **Issue:** For unedited 6-mi hexes (`rec === undefined`), the `??` fallback builds `{ id, q, r, civilized: false, domainEnabled: false, terrain, hasRiver: false, isMaritime: false, tags: [], notes: '' }` — using nonexistent fields (`domainEnabled`, `isMaritime`) and omitting required `HexRecord` fields (`name`, `domainsEnabledOverride`, `hasMaritimeAccess`). This only compiles because `noUncheckedIndexedAccess` is disabled, so `rec` is typed as non-nullable `HexRecord`.
   - **Fix direction:** Use `createDefaultHexRecord(coord)` merged with `{ terrain }`, and enable `noUncheckedIndexedAccess` (or guard record lookups).
 
-- [ ] **H-07 — `rollHexSlotCount` awards 100% wilderness stocking to Civilized hexes under `'jj_unclaimed_only'`**
+- [x] **H-07 — `rollHexSlotCount` awards 100% wilderness stocking to Civilized hexes under `'jj_unclaimed_only'`**
   - **Location:** `src/simulation/featureGenerator.ts:592-614` (`rollHexSlotCount`)
   - **Issue:** When `allowCivilizedStocking === true` (single-hex `'stock_hex'` mode) and `claimedPolicy === 'jj_unclaimed_only'`, `borderlands` and `outlands` receive `multiplier = 0`, while `civilized` falls into `: 1` and gets 100% wilderness stocking.
   - **Fix direction:** Handle `claimedPolicy === 'jj_unclaimed_only'` consistently across all three claimed territory classes.
 
-- [ ] **H-08 — Generated feature ID collision fallback can emit duplicate persistent IDs**
+- [x] **H-08 — Generated feature ID collision fallback can emit duplicate persistent IDs**
   - **Location:** `src/simulation/featureGenerator.ts:812-826, 1090-1095` (`planSingleHexFeatureGeneration`, `planBulkOutlandsFeatureGeneration`)
   - **Issue:** Collision handling appends `-${existingCount + idx + 1}` once without checking whether the suffixed ID already exists in `existingIds` or inserting emitted IDs into `existingIds`. Re-rolling a hex after deleting an earlier feature can emit duplicate IDs.
   - **Fix direction:** Loop with a counter while `existingIds.has(candidate)` and call `existingIds.add(candidate)` for every generated feature.
 
-- [ ] **H-09 — `computeDomainEconomies` fiscal ledger contract mismatches (`directNetIncomeBeforeTributeGp`, `< 75` hamlets, mine override sub-totals)**
+- [x] **H-09 — `computeDomainEconomies` fiscal ledger contract mismatches (`directNetIncomeBeforeTributeGp`, `< 75` hamlets, mine override sub-totals)**
   - **Location:** `src/simulation/economy.ts:1221-1234, 1258-1273, 1448-1456, 1486, 1533`; `src/simulation/economyTypes.ts:277`
   - **Issues:**
     1. Line `1452` passes `directNetIncomeBeforeTributeGp: directGross` (gross revenue, not net).
@@ -218,57 +218,57 @@ Executed against `3fb59c6` before writing this review:
 
 ### 4.1 Simulation Modules
 
-- [ ] **M-01 — `fallbackExpectedTerrainLV` in `mining.ts` diverges from `economy.ts` on 5 terrain cases**
+- [x] **M-01 — `fallbackExpectedTerrainLV` in `mining.ts` diverges from `economy.ts` on 5 terrain cases**
   - **Location:** `src/simulation/mining.ts:441-463` vs. `src/simulation/economy.ts:161-245`
   - **Issue:** Currently both live call sites (`economy.ts:1240` and `MiningControls.tsx:375`) pass `resolveHexLandValue`, so the fallback is dormant in the UI, but any direct caller/test omitting `resolveHexLandValue` gets wrong LV on `forest` (`5` vs `6`), `dense_forest` (`4` vs `6`), `scrubland` (`5` vs `6`), `marsh` (`4` vs `5`), and `null` (`6` vs `0`).
   - **Fix direction:** Move `getTerrainLandValueDice` to `economyTypes.ts` and reuse it in `mining.ts`.
 
-- [ ] **M-02 — `NaN` in any morale modifier or fiscal rate silently awards `+2 Morale`**
+- [x] **M-02 — `NaN` in any morale modifier or fiscal rate silently awards `+2 Morale`**
   - **Location:** `src/simulation/moraleSimulation.ts:458-481, 518-561` (`resolveMoraleRoll`, `buildDomainMonthlyMoraleModifiers`)
   - **Issue:** Unchecked `NaN` propagates into `adjustedTotal`; every `<=` comparison evaluates `false`, falling through to the final `else` branch (`moraleDelta = +2`). Also, L518-521 `Math.trunc(pen) || -1` gives `garrisonRateGp = 0.5` a `-1` penalty (same as `1.9`) while `0.0` jumps to `-2`.
   - **Fix direction:** Sanitize all numeric inputs with `Number.isFinite` and validate `adjustedTotal` before branching.
 
-- [ ] **M-03 — `Math.round(-0.5) === -0` & missing shrinkage redistribution in `applyDomainRuralDeltaToHexLayers`**
+- [x] **M-03 — `Math.round(-0.5) === -0` & missing shrinkage redistribution in `applyDomainRuralDeltaToHexLayers`**
   - **Location:** `src/simulation/moraleSimulation.ts:1330-1370`
   - **Issue:** For negative deltas on partially carved hexes (`storageActual = -1, uncarvedFraction = 0.5`), `Math.round(-0.5)` returns `-0`, reporting `appliedDelta: 0` and `unallocatedDelta: -1` despite removing a storage family. Also, when shrinkage clamps a slot at `0`, leftover negative delta is not redistributed to remaining populated slots.
   - **Fix direction:** Use sign-symmetric rounding and redistribute clamped negative remainders across remaining positive slots.
 
-- [ ] **M-04 — `scaleRuralProfileToFamilies` ignores `churchRoundingMode`, leaves `churchSharePct` stale, and lacks `NaN` guards**
+- [x] **M-04 — `scaleRuralProfileToFamilies` ignores `churchRoundingMode`, leaves `churchSharePct` stale, and lacks `NaN` guards**
   - **Location:** `src/simulation/moraleSimulation.ts:925-981`
   - **Issue:** Hardcodes `Math.round`, does not update `churchSharePct` when `churchMode === 'families'`, lacks `Number.isFinite` checks, and re-implements Hamilton apportionment instead of calling `normalizeSerfdomCounts`.
   - **Fix direction:** Accept `roundingMode`, keep `churchSharePct` synced, and reuse `normalizeSerfdomCounts`.
 
-- [ ] **M-05 — `proposeDomainMonthlyTurn` & `proposeCityMonthlyTurn` ignore `domain.fiscal` when `ledger` is `null`**
+- [x] **M-05 — `proposeDomainMonthlyTurn` & `proposeCityMonthlyTurn` ignore `domain.fiscal` when `ledger` is `null`**
   - **Location:** `src/simulation/moraleSimulation.ts:684-690, 877-886`
   - **Issue:** Falls back to hardcoded `2/1/2/1` rates instead of `sanitizeDomainFiscalSettings(domain.fiscal)` when `ledger === null`.
   - **Fix direction:** Fall back to `sanitizeDomainFiscalSettings(domain?.fiscal)`.
 
-- [ ] **M-06 — `planDomainBigBrush` carved-slot rounding drift & `loneForeignHalf` whole-hex sampling distortion**
+- [x] **M-06 — `planDomainBigBrush` carved-slot rounding drift & `loneForeignHalf` whole-hex sampling distortion**
   - **Location:** `src/simulation/domainBigBrush.ts:1478-1488, 2100-2126`
   - **Issue:** Rounding `desiredEffective / uncarvedFraction` introduces up to `±0.5 * uncarvedFraction` drift per carved slot without compensating on uncarved slots. When freezing a `loneForeignHalf`, `sampleInheritedDemographicsForHex` samples the entire fine hex rather than clipping strictly to the complementary half-polygon.
   - **Fix direction:** Compensate carved-slot drift across uncarved slots; clip `loneForeignHalf` sampling against the complementary half-polygon.
 
-- [ ] **M-07 — `planHexRuralRedistribution` `slotId` mismatch on uncustomized owned-both-halves hexes**
+- [x] **M-07 — `planHexRuralRedistribution` `slotId` mismatch on uncustomized owned-both-halves hexes**
   - **Location:** `src/simulation/domainBigBrush.ts:1067-1072, 2262, 2302-2316`
   - **Issue:** A domain owning both halves without `halfOverrides` collapses to a `:whole` slot; passing `halfSide: 'negative' | 'positive'` fails to find `slotId` and returns `canRedistribute: false`.
   - **Fix direction:** Materialize `halfOverrides` in `buildWorkingHexLayersForHexRedistribution` when `halfSide !== 'whole'`, or document and normalize to `'whole'`.
 
-- [ ] **M-08 — `evaluateHexOverlayDemographicsFast` omits `mines` and coarser-domain fallback on split fine hexes**
+- [x] **M-08 — `evaluateHexOverlayDemographicsFast` omits `mines` and coarser-domain fallback on split fine hexes**
   - **Location:** `src/simulation/demographics.ts:3203-3359`
   - **Issue:** `pop_density` overlay ignores mine carrying-capacity deductions, and `computeHalfMax` (L3245-3268) checks only `directPieces` without the coarser-territory `findDirectDomainAtPoint` fallback used in `inspectHexDemographics` (L2228-2248).
   - **Fix direction:** Accept optional `mines`/`miningRules` and share half-cap resolution with `inspectHexDemographics`.
 
-- [ ] **M-09 — `materializeDraftsOnHex` `4 px` radius floor can place `1-mi` generated features outside the hex**
+- [x] **M-09 — `materializeDraftsOnHex` `4 px` radius floor can place `1-mi` generated features outside the hex**
   - **Location:** `src/simulation/featureGenerator.ts:669-682`
   - **Issue:** `Math.max(4, Math.min(34, radiusPx * 0.42))` can exceed the inscribed circle radius (`radiusPx * √3 / 2`) when `radiusPx < 4`, placing features into adjacent `1-mi` hexes.
   - **Fix direction:** Remove the `4 px` floor (clamp strictly below `radiusPx * 0.75`).
 
-- [ ] **M-10 — `mining.ts` `assignedFamilies` rounding/`NaN` inconsistency, zero-family override flag, and misleading improvement warning**
+- [x] **M-10 — `mining.ts` `assignedFamilies` rounding/`NaN` inconsistency, zero-family override flag, and misleading improvement warning**
   - **Location:** `src/simulation/mining.ts:147, 359, 380-390, 567, 701-708, 714-772`
   - **Issue:** `evaluateMine` floors `assignedFamilies`, while `getMineAgCapSlotsDeducted` and `evaluateWoodlandCoppice` do not (and `evaluateWoodlandCoppice` lacks `Number.isFinite` guards); `N === 0` returns `0` cash while setting `isOverridden: mine.manualRevenueOverrideGp !== null`; L701-708 always warns that hydraulic tech is disabled when `bonus > cap` on `human_full_time` even when `humanHydraulicTechUnlocked === true` (e.g., bonus `3` clamped to `2`).
   - **Fix direction:** Normalize `assignedFamilies` consistently; align `isOverridden` with `N === 0`; tailor the improvement cap warning.
 
-- [ ] **M-11 — `computeDomainEconomies` computes `weightedAverageLV` after Transitional discount and calls adjustment twice**
+- [x] **M-11 — `computeDomainEconomies` computes `weightedAverageLV` after Transitional discount and calls adjustment twice**
   - **Location:** `src/simulation/economy.ts:1425, 1490, 1496-1498`
   - **Issue:** `weightedAverageLV` divides post-discount `ruralLandRevenueGp` by `serfEquivalent`, understating average hex LV relative to `ruralContributions`; `computeTransitionalRuralLandAdjustment` runs twice identically per domain.
   - **Fix direction:** Cache the adjustment result once per domain and compute `weightedAverageLV` from raw LV (or expose both raw and effective LV).
@@ -502,6 +502,6 @@ Several modules have grown past comfortable maintenance thresholds and combine u
 ## 9. Suggested Remediation Waves (For Later Sessions)
 
 1. **Wave 1 — Quick High-Impact Bug Fixes (Small, Localized) [Completed]:** CR-01, CR-02, CR-03, H-10, H-11, H-12, H-13, H-16, H-19, H-20, H-21, H-22, M-16, M-17, M-18, M-24.
-2. **Wave 2 — Simulation & Multiscale Correctness:** H-01, H-02, H-03, H-04, H-05, H-06, H-07, H-08, H-09, M-01..M-11, plus extracting shared PRNG / Hamilton / multiscale carving helpers.
+2. **Wave 2 — Simulation & Multiscale Correctness [Completed]:** H-01, H-02, H-03, H-04, H-05, H-06, H-07, H-08, H-09, M-01..M-11, plus extracting shared PRNG / multiscale carving / enclave-freeze helpers.
 3. **Wave 3 — Input Ergonomics, Canvas & Performance:** H-14, H-15, H-17, H-18, M-12..M-15, M-25..M-28, P-01..P-05 (shared draft numeric input, cursor HUD isolation, `MapViewport` pointer/focus hardening, spatial indexing).
 4. **Wave 4 — Structural Maintainability & Verification:** Split `App.tsx` & mega-panels, add ESLint (`react-hooks`) + `noUncheckedIndexedAccess`, add React/Playwright smoke tests for core GM workflows, and upgrade `vitest` to clear dev-only audit advisories.

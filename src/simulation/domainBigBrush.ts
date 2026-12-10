@@ -53,10 +53,12 @@ import {
 import {
   addSerfdomCounts,
   applyRoundingMode,
+  buildActiveMineCapSlots,
   buildDisjointCarvingAtResolution,
   computeFreedomMorale,
   computeHexCarryingCapacity,
   computeUncarvedAreaPx2,
+  consumeMinesInUncarvedPoly,
   makePolyEntry,
   mergeHalfDemographicsIntoWhole,
   mergeWeightedRaceCompositions,
@@ -328,24 +330,30 @@ function scaleSerfdomCountsExact(counts: SerfdomCounts, desired: number): Serfdo
   };
 }
 
-function buildHexDemographicsFromInheritedSample(
+export function buildRuralProfileFromInheritedSample(
   sample: InheritedDemographicsSample,
-  resolution: HexResolutionMiles,
-): HexDemographics {
+): RuralDemographicProfile {
   const ruralInt = Math.max(0, Math.round(sample.ruralFamilies));
   const churchInt = Math.min(ruralInt, Math.max(0, Math.round(sample.churchFamilies)));
   const secularInt = Math.max(0, ruralInt - churchInt);
   const churchSharePct = ruralInt > 0 ? Math.round((churchInt / ruralInt) * 1000) / 10 : 0;
   return {
-    whole: {
-      ruralFamilies: ruralInt,
-      churchMode: churchInt > 0 ? 'families' : 'percent',
-      churchSharePct,
-      churchFamilies: churchInt,
-      secularSerfdom: normalizeSerfdomCounts(sample.secularSerfdom, secularInt),
-      churchSerfdom: normalizeSerfdomCounts(sample.churchSerfdom, churchInt),
-      raceComposition: normalizeRaceComposition(sample.raceComposition),
-    },
+    ruralFamilies: ruralInt,
+    churchMode: churchInt > 0 ? 'families' : 'percent',
+    churchSharePct,
+    churchFamilies: churchInt,
+    secularSerfdom: normalizeSerfdomCounts(sample.secularSerfdom, secularInt),
+    churchSerfdom: normalizeSerfdomCounts(sample.churchSerfdom, churchInt),
+    raceComposition: normalizeRaceComposition(sample.raceComposition),
+  };
+}
+
+export function buildHexDemographicsFromInheritedSample(
+  sample: InheritedDemographicsSample,
+  resolution: HexResolutionMiles,
+): HexDemographics {
+  return {
+    whole: buildRuralProfileFromInheritedSample(sample),
     halfOverrides: null,
     classificationOverride: null,
     minerFamilies: 0,
@@ -1021,6 +1029,13 @@ export function planDomainBigBrush(params: {
     uncarvedFraction: number;
     areaWeight: number;
     carryingCapacity: number;
+    isWaterHex: boolean;
+    hasMaxOverride: boolean;
+    slotPolys: Array<{
+      poly: PolyEntry;
+      carve3: readonly PolyEntry[];
+      carve1: readonly PolyEntry[];
+    }>;
     currentProfile: RuralDemographicProfile;
     currentRawRural: number;
     currentEffectiveRural: number;
@@ -1067,125 +1082,160 @@ export function planDomainBigBrush(params: {
     const useHalfSlot =
       piece.part.kind === 'half' && (!ownsBothHalves || effectiveDemo?.halfOverrides != null);
 
-    const halfSide: 'whole' | HexHalfSide = useHalfSlot && piece.part.kind === 'half' ? piece.part.side : 'whole';
-    const splitAxis: HexSplitAxis | null = useHalfSlot && piece.part.kind === 'half' ? piece.part.axis : null;
-    const slotId = `${piece.resolution}:${key}:${halfSide}`;
-    if (seenSlots.has(slotId)) continue;
-    seenSlots.add(slotId);
+    // Build 1 slot (whole or single half) — OR 2 half slots when a full piece carries `halfOverrides`
+    const pieceSubSlots: Array<{
+      halfSide: 'whole' | HexHalfSide;
+      splitAxis: HexSplitAxis | null;
+      pieceForGeom: DomainTerritoryPiece;
+    }> =
+      piece.part.kind === 'full' && effectiveDemo?.halfOverrides != null
+        ? (['negative', 'positive'] as const).map((side) => ({
+            halfSide: side,
+            splitAxis: effectiveDemo.halfOverrides!.axis,
+            pieceForGeom: {
+              ...piece,
+              part: { kind: 'half', axis: effectiveDemo.halfOverrides!.axis, side },
+            },
+          }))
+        : [
+            {
+              halfSide: useHalfSlot && piece.part.kind === 'half' ? piece.part.side : 'whole',
+              splitAxis: useHalfSlot && piece.part.kind === 'half' ? piece.part.axis : null,
+              pieceForGeom: piece,
+            },
+          ];
 
-    const uncarvedFraction =
-      halfSide === 'whole'
-        ? computeWholeCellUncarvedFraction(piece.resolution, piece.q, piece.r)
-        : computeSlotUncarvedFraction(piece);
-    if (uncarvedFraction <= 1e-6) continue;
+    for (const sub of pieceSubSlots) {
+      const { halfSide, splitAxis, pieceForGeom } = sub;
+      const slotId = `${piece.resolution}:${key}:${halfSide}`;
+      if (seenSlots.has(slotId)) continue;
+      seenSlots.add(slotId);
 
-    let currentProfile: RuralDemographicProfile;
-    if (halfSide === 'whole') {
-      currentProfile = effectiveDemo ? effectiveDemo.whole : createDefaultRuralProfile(0);
-    } else if (effectiveDemo?.halfOverrides && effectiveDemo.halfOverrides.axis === splitAxis) {
-      currentProfile = effectiveDemo.halfOverrides[halfSide];
-    } else if (effectiveDemo && splitAxis) {
-      currentProfile = splitWholeDemographicsToHalves(
-        effectiveDemo.whole,
+      const uncarvedFraction =
+        halfSide === 'whole'
+          ? computeWholeCellUncarvedFraction(piece.resolution, piece.q, piece.r)
+          : computeSlotUncarvedFraction(pieceForGeom);
+      if (uncarvedFraction <= 1e-6) continue;
+
+      let currentProfile: RuralDemographicProfile;
+      if (halfSide === 'whole') {
+        currentProfile = effectiveDemo ? effectiveDemo.whole : createDefaultRuralProfile(0);
+      } else if (effectiveDemo?.halfOverrides && effectiveDemo.halfOverrides.axis === splitAxis) {
+        currentProfile = effectiveDemo.halfOverrides[halfSide];
+      } else if (effectiveDemo && splitAxis) {
+        currentProfile = splitWholeDemographicsToHalves(
+          effectiveDemo.whole,
+          splitAxis,
+          roundingMode,
+        )[halfSide];
+      } else {
+        currentProfile = createDefaultRuralProfile(0);
+      }
+
+      // For split half-hexes without a hex-level classification/max override, evaluate the
+      // owning domain's own classification (matching buildCapacityAtoms) rather than averaging
+      // with the complementary half's domain/unowned classification.
+      const capTerritories: readonly DomainTerritoryPiece[] =
+        halfSide !== 'whole' &&
+        hexRecordForCap.demographics?.classificationOverride == null &&
+        hexRecordForCap.demographics?.maxRuralFamiliesOverride == null
+          ? [{ ...piece, part: { kind: 'full' } }]
+          : territories;
+
+      const capInfo = computeHexCarryingCapacity({
+        coord: { q: piece.q, r: piece.r },
+        resolution: piece.resolution,
+        hexRecord: hexRecordForCap,
+        hexLayers,
+        domains,
+        territories: capTerritories,
+        baseConfig,
+        calibration,
+        rules: demographicRules,
+      });
+      const halfAreaFactor = halfSide === 'whole' ? 1 : 0.5;
+      const resAreaFactor = piece.resolution === 6 ? 1 : piece.resolution === 3 ? 0.25 : 1 / 36;
+      const carryingCapacity =
+        capInfo.effectiveMaxRuralFamilies * halfAreaFactor * uncarvedFraction;
+
+      const pieceCfg = gridConfigForResolution(baseConfig, piece.resolution);
+      const slotPolyEntry =
+        halfSide === 'whole'
+          ? makePolyEntry(getHexVertices({ q: piece.q, r: piece.r }, pieceCfg, calibration))
+          : makePolyEntry(getTerritoryPiecePolygon(pieceForGeom, baseConfig, calibration));
+      const slotCarve3 = piece.resolution === 6 ? carve3For6 : [];
+      const slotCarve1 = piece.resolution > 1 ? carve1ForCoarse : [];
+
+      const splitNow = resolveChurchSplit(currentProfile, roundingMode);
+      const currentRawRural = splitNow.ruralFamilies;
+      const currentEffectiveRural = currentRawRural * uncarvedFraction;
+      const currentEffectiveChurch = splitNow.churchFamilies * uncarvedFraction;
+      const currentChurchPct =
+        currentRawRural > 0
+          ? roundTo(splitNow.effectiveChurchSharePct, 2)
+          : currentProfile.churchMode === 'percent'
+            ? roundTo(clamp(currentProfile.churchSharePct, 0, 100), 2)
+            : 0;
+
+      const storedPinned = currentProfile.pinnedInDomainBrush === true;
+      const isPinned =
+        slotId in slotPinOverrides ? Boolean(slotPinOverrides[slotId]) : storedPinned;
+
+      const hasRuralOverride =
+        applyRural &&
+        Object.prototype.hasOwnProperty.call(slotRuralOverrides, slotId) &&
+        Number.isFinite(slotRuralOverrides[slotId]);
+      const initialPlannedRawRural = hasRuralOverride
+        ? Math.max(0, Math.round(slotRuralOverrides[slotId]))
+        : currentRawRural;
+      const initialPlannedEffectiveRural = initialPlannedRawRural * uncarvedFraction;
+
+      const isRuralFixed =
+        !applyRural ||
+        hasRuralOverride ||
+        (respectPinned && isPinned) ||
+        (ruralMode === 'fill_empty' && currentEffectiveRural > 1e-6);
+      const isChurchFixed = !applyChurchPct || (respectPinned && isPinned);
+
+      const partLabel =
+        halfSide === 'whole' || !splitAxis
+          ? `${piece.resolution}-mi`
+          : `${piece.resolution}-mi · ${formatHexPartLabel({ kind: 'half', axis: splitAxis, side: halfSide })}`;
+
+      workingSlots.push({
+        slotId,
+        resolution: piece.resolution,
+        key,
+        q: piece.q,
+        r: piece.r,
+        halfSide,
         splitAxis,
-        roundingMode,
-      )[halfSide];
-    } else {
-      currentProfile = createDefaultRuralProfile(0);
+        partLabel,
+        uncarvedFraction,
+        areaWeight: resAreaFactor * halfAreaFactor * uncarvedFraction,
+        carryingCapacity,
+        isWaterHex: capInfo.isWaterHex,
+        hasMaxOverride: capInfo.isOverridden,
+        slotPolys: slotPolyEntry
+          ? [{ poly: slotPolyEntry, carve3: slotCarve3, carve1: slotCarve1 }]
+          : [],
+        currentProfile,
+        currentRawRural,
+        currentEffectiveRural,
+        currentEffectiveChurch,
+        currentChurchPct,
+        plannedRawRural: initialPlannedRawRural,
+        plannedEffectiveRural: initialPlannedEffectiveRural,
+        plannedChurchPct: currentChurchPct,
+        plannedEffectiveChurch: currentEffectiveChurch,
+        storedPinned,
+        isPinned,
+        isRuralFixed,
+        isChurchFixed,
+        seededDemo,
+        isReadOnlyShared: false,
+      });
     }
-
-    // For split half-hexes without a hex-level classification/max override, evaluate the
-    // owning domain's own classification (matching buildCapacityAtoms) rather than averaging
-    // with the complementary half's domain/unowned classification.
-    const capTerritories: readonly DomainTerritoryPiece[] =
-      halfSide !== 'whole' &&
-      hexRecordForCap.demographics?.classificationOverride == null &&
-      hexRecordForCap.demographics?.maxRuralFamiliesOverride == null
-        ? [{ ...piece, part: { kind: 'full' } }]
-        : territories;
-
-    const capInfo = computeHexCarryingCapacity({
-      coord: { q: piece.q, r: piece.r },
-      resolution: piece.resolution,
-      hexRecord: hexRecordForCap,
-      hexLayers,
-      domains,
-      territories: capTerritories,
-      baseConfig,
-      calibration,
-      rules: demographicRules,
-      mines,
-      miningRules,
-    });
-    const halfAreaFactor = halfSide === 'whole' ? 1 : 0.5;
-    const resAreaFactor = piece.resolution === 6 ? 1 : piece.resolution === 3 ? 0.25 : 1 / 36;
-    const carryingCapacity =
-      capInfo.effectiveMaxRuralFamilies * halfAreaFactor * uncarvedFraction;
-
-    const splitNow = resolveChurchSplit(currentProfile, roundingMode);
-    const currentRawRural = splitNow.ruralFamilies;
-    const currentEffectiveRural = currentRawRural * uncarvedFraction;
-    const currentEffectiveChurch = splitNow.churchFamilies * uncarvedFraction;
-    const currentChurchPct =
-      currentRawRural > 0
-        ? roundTo(splitNow.effectiveChurchSharePct, 2)
-        : currentProfile.churchMode === 'percent'
-          ? roundTo(clamp(currentProfile.churchSharePct, 0, 100), 2)
-          : 0;
-
-    const storedPinned = currentProfile.pinnedInDomainBrush === true;
-    const isPinned =
-      slotId in slotPinOverrides ? Boolean(slotPinOverrides[slotId]) : storedPinned;
-
-    const hasRuralOverride =
-      applyRural &&
-      Object.prototype.hasOwnProperty.call(slotRuralOverrides, slotId) &&
-      Number.isFinite(slotRuralOverrides[slotId]);
-    const initialPlannedRawRural = hasRuralOverride
-      ? Math.max(0, Math.round(slotRuralOverrides[slotId]))
-      : currentRawRural;
-    const initialPlannedEffectiveRural = initialPlannedRawRural * uncarvedFraction;
-
-    const isRuralFixed =
-      !applyRural ||
-      hasRuralOverride ||
-      (respectPinned && isPinned) ||
-      (ruralMode === 'fill_empty' && currentEffectiveRural > 1e-6);
-    const isChurchFixed = !applyChurchPct || (respectPinned && isPinned);
-
-    const partLabel =
-      halfSide === 'whole' || !splitAxis
-        ? `${piece.resolution}-mi`
-        : `${piece.resolution}-mi · ${formatHexPartLabel({ kind: 'half', axis: splitAxis, side: halfSide })}`;
-
-    workingSlots.push({
-      slotId,
-      resolution: piece.resolution,
-      key,
-      q: piece.q,
-      r: piece.r,
-      halfSide,
-      splitAxis,
-      partLabel,
-      uncarvedFraction,
-      areaWeight: resAreaFactor * halfAreaFactor * uncarvedFraction,
-      carryingCapacity,
-      currentProfile,
-      currentRawRural,
-      currentEffectiveRural,
-      currentEffectiveChurch,
-      currentChurchPct,
-      plannedRawRural: initialPlannedRawRural,
-      plannedEffectiveRural: initialPlannedEffectiveRural,
-      plannedChurchPct: currentChurchPct,
-      plannedEffectiveChurch: currentEffectiveChurch,
-      storedPinned,
-      isPinned,
-      isRuralFixed,
-      isChurchFixed,
-      seededDemo,
-      isReadOnlyShared: false,
-    });
   }
 
   // Also include fine-layer (3-mi / 1-mi) demographic override cells sitting inside
@@ -1281,13 +1331,20 @@ export function planDomainBigBrush(params: {
 
         if (candidates.length === 0) continue;
 
+        const resolvedFineCapRec = resolveHexRecordForCap(
+          coord,
+          fineRes,
+          hexLayers,
+          baseConfig,
+          calibration,
+        );
         let capInfoCache: ReturnType<typeof computeHexCarryingCapacity> | null = null;
         const getFineCapInfo = () => {
           if (!capInfoCache) {
             capInfoCache = computeHexCarryingCapacity({
               coord,
               resolution: fineRes,
-              hexRecord: rec,
+              hexRecord: resolvedFineCapRec,
               hexLayers,
               domains,
               territories: [
@@ -1303,8 +1360,6 @@ export function planDomainBigBrush(params: {
               baseConfig,
               calibration,
               rules: demographicRules,
-              mines,
-              miningRules,
             });
           }
           return capInfoCache;
@@ -1313,6 +1368,11 @@ export function planDomainBigBrush(params: {
         for (const cand of candidates) {
           // Compute effective area owned by `domainId` via coarser territories (matching computeDomainDemographics)
           let ownedAreaPx2 = 0;
+          const ownedClippedPolys: Array<{
+            poly: PolyEntry;
+            carve3: readonly PolyEntry[];
+            carve1: readonly PolyEntry[];
+          }> = [];
           for (const cp of relevantCoarse) {
             if (!boxesOverlap(cp.poly.box, cand.poly.box)) continue;
             const clipped = makePolyEntry(clipConvexPolygon(cp.poly.polygon, cand.poly.polygon));
@@ -1323,7 +1383,10 @@ export function planDomainBigBrush(params: {
               carve3.length > 0 || carve1.length > 0
                 ? computeUncarvedAreaPx2(clipped, carve3, carve1)
                 : clipped.areaPx2;
-            ownedAreaPx2 += eff;
+            if (eff > 1e-6) {
+              ownedAreaPx2 += eff;
+              ownedClippedPolys.push({ poly: clipped, carve3, carve1 });
+            }
           }
           const ownedFrac = clamp(ownedAreaPx2 / cand.poly.areaPx2, 0, 1);
           if (ownedFrac <= 1e-6) continue;
@@ -1390,6 +1453,9 @@ export function planDomainBigBrush(params: {
             uncarvedFraction: ownedFrac,
             areaWeight: resAreaFactor * cand.halfAreaFactor * ownedFrac,
             carryingCapacity,
+            isWaterHex: capInfo.isWaterHex,
+            hasMaxOverride: capInfo.isOverridden,
+            slotPolys: ownedClippedPolys,
             currentProfile,
             currentRawRural,
             currentEffectiveRural,
@@ -1407,6 +1473,34 @@ export function planDomainBigBrush(params: {
             isReadOnlyShared,
           });
         }
+      }
+    }
+  }
+
+  // Deduct coordinate-anchored mine ag-cap slots strictly once against the single finest
+  // uncarved slot polygon containing each mine (H-03: no cross-half or cross-scale leakage).
+  const activeMines = buildActiveMineCapSlots(mines, miningRules);
+  if (activeMines.length > 0 && workingSlots.length > 0) {
+    const consumedMines = new Set<number>();
+    const finestFirst = workingSlots.slice().sort((a, b) => {
+      if (a.resolution !== b.resolution) return a.resolution - b.resolution;
+      if (a.q !== b.q) return a.q - b.q;
+      if (a.r !== b.r) return a.r - b.r;
+      return a.halfSide.localeCompare(b.halfSide);
+    });
+    for (const slot of finestFirst) {
+      let localMineSlots = 0;
+      for (const entry of slot.slotPolys) {
+        localMineSlots += consumeMinesInUncarvedPoly(
+          entry.poly,
+          entry.carve3,
+          entry.carve1,
+          activeMines,
+          consumedMines,
+        );
+      }
+      if (localMineSlots > 0 && !slot.isWaterHex && !slot.hasMaxOverride) {
+        slot.carryingCapacity = Math.max(0, slot.carryingCapacity - localMineSlots);
       }
     }
   }
@@ -1476,15 +1570,42 @@ export function planDomainBigBrush(params: {
         }
 
         const effectiveAllocs = allocateIntegersProportionally(remainingBudget, weights);
+        const uncarvedIndices: number[] = [];
+        let carvedDrift = 0;
+
         for (let i = 0; i < editableRuralSlots.length; i++) {
           const slot = editableRuralSlots[i];
           const desiredEffective = effectiveAllocs[i];
-          const rawStorage =
-            slot.uncarvedFraction < 1 - 1e-6
-              ? Math.max(0, Math.round(desiredEffective / slot.uncarvedFraction))
-              : desiredEffective;
-          slot.plannedRawRural = rawStorage;
-          slot.plannedEffectiveRural = rawStorage * slot.uncarvedFraction;
+          if (slot.uncarvedFraction < 1 - 1e-6) {
+            const rawStorage = Math.max(0, Math.round(desiredEffective / slot.uncarvedFraction));
+            slot.plannedRawRural = rawStorage;
+            slot.plannedEffectiveRural = rawStorage * slot.uncarvedFraction;
+            carvedDrift += slot.plannedEffectiveRural - desiredEffective;
+          } else {
+            uncarvedIndices.push(i);
+            slot.plannedRawRural = desiredEffective;
+            slot.plannedEffectiveRural = desiredEffective;
+          }
+        }
+
+        // Compensate carved-slot rounding drift across uncarved editable slots so domain total matches targetRural
+        const driftInt = Math.round(carvedDrift);
+        if (driftInt !== 0 && uncarvedIndices.length > 0) {
+          const currentUncarvedSum = uncarvedIndices.reduce(
+            (acc, idx) => acc + editableRuralSlots[idx].plannedRawRural,
+            0,
+          );
+          const adjustedUncarvedBudget = Math.max(0, currentUncarvedSum - driftInt);
+          const uncarvedWeights = uncarvedIndices.map((idx) => weights[idx]);
+          const reallocated = allocateIntegersProportionally(
+            adjustedUncarvedBudget,
+            uncarvedWeights,
+          );
+          for (let j = 0; j < uncarvedIndices.length; j++) {
+            const slot = editableRuralSlots[uncarvedIndices[j]];
+            slot.plannedRawRural = reallocated[j];
+            slot.plannedEffectiveRural = reallocated[j];
+          }
         }
       }
     }
@@ -1857,6 +1978,206 @@ export function planDomainBigBrush(params: {
  * - Sets `explicitOverride: true` on `3-mi`/`1-mi` owned hexes.
  * - Updates direct settlements' `urbanFamilies` and persisted pin flags cleanly.
  */
+export interface ModifiedCoarseSlotRef {
+  resolution: HexResolutionMiles;
+  q: number;
+  r: number;
+  halfSide: 'whole' | HexHalfSide;
+  splitAxis: HexSplitAxis | null;
+}
+
+export interface PendingForeignFineFreeze {
+  resolution: HexResolutionMiles;
+  key: string;
+  q: number;
+  r: number;
+  /** When non-null, ONLY this single half of the fine cell is owned by a foreign fine piece. */
+  loneForeignHalf: { axis: HexSplitAxis; side: HexHalfSide } | null;
+  /** Pre-edit inherited sample clipped to the whole cell (or strictly to `loneForeignHalf`). */
+  preEditSample: InheritedDemographicsSample | null;
+}
+
+/**
+ * Shared multiscale foreign-enclave freeze collector (used by both `applyDomainBigBrush`
+ * and `applyDomainRuralDeltaToHexLayers`). Identifies un-materialized finer enclaves
+ * belonging to OTHER domains overlapping modified coarse slots and snapshots their
+ * pre-edit inherited baselines (including 0-family cells and exact half-polygon clipping
+ * for lone foreign halves) BEFORE coarser hexes are mutated.
+ */
+export function collectForeignEnclaveFreezes(params: {
+  domainId: string;
+  modifiedSlots: readonly ModifiedCoarseSlotRef[];
+  territories: readonly DomainTerritoryPiece[];
+  hexLayers: MultiscaleHexLayers;
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  roundingMode: RoundingMode;
+}): PendingForeignFineFreeze[] {
+  const {
+    domainId,
+    modifiedSlots,
+    territories,
+    hexLayers,
+    baseConfig,
+    calibration,
+    roundingMode,
+  } = params;
+
+  const modifiedCoarsePolys: Array<{ res: HexResolutionMiles; poly: PolyEntry }> = [];
+  for (const slot of modifiedSlots) {
+    if (slot.resolution === 1) continue;
+    const cfg = gridConfigForResolution(baseConfig, slot.resolution);
+    const coord = { q: slot.q, r: slot.r };
+    const fullVerts = getHexVertices(coord, cfg, calibration);
+    const polyVerts =
+      slot.halfSide === 'whole' || !slot.splitAxis
+        ? fullVerts
+        : getHexPartPolygon(fullVerts, hexToImagePoint(coord, cfg, calibration), {
+            kind: 'half',
+            axis: slot.splitAxis,
+            side: slot.halfSide,
+          });
+    const entry = makePolyEntry(polyVerts);
+    if (entry) modifiedCoarsePolys.push({ res: slot.resolution, poly: entry });
+  }
+
+  if (modifiedCoarsePolys.length === 0) return [];
+
+  const finePiecesByCell = new Map<string, DomainTerritoryPiece[]>();
+  for (const p of territories) {
+    if (p.resolution === 6) continue;
+    const cId = `${p.resolution}:${hexKey({ q: p.q, r: p.r })}`;
+    const list = finePiecesByCell.get(cId);
+    if (list) list.push(p);
+    else finePiecesByCell.set(cId, [p]);
+  }
+
+  const layerFor = (res: HexResolutionMiles): Record<string, HexRecord> =>
+    res === 6 ? hexLayers.hexes6mi : res === 3 ? hexLayers.hexes3mi : hexLayers.hexes1mi;
+
+  const pendingFreezes: PendingForeignFineFreeze[] = [];
+  const seenFreezeCells = new Set<string>();
+  for (const piece of territories) {
+    if (piece.domainId === domainId || piece.resolution === 6) continue;
+    const pKey = hexKey({ q: piece.q, r: piece.r });
+    const fId = `${piece.resolution}:${pKey}`;
+    if (seenFreezeCells.has(fId)) continue;
+    const fineLayer = layerFor(piece.resolution);
+    if (fineLayer[pKey]?.demographics != null) continue;
+
+    const pPoly = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
+    if (!pPoly) continue;
+    const overlapsModifiedCoarse = modifiedCoarsePolys.some((mc) => {
+      if (mc.res <= piece.resolution) return false;
+      if (!boxesOverlap(mc.poly.box, pPoly.box)) return false;
+      const clipped = makePolyEntry(clipConvexPolygon(mc.poly.polygon, pPoly.polygon));
+      return clipped !== null && clipped.areaPx2 > 1e-6;
+    });
+    if (!overlapsModifiedCoarse) continue;
+
+    seenFreezeCells.add(fId);
+    const cellPieces = finePiecesByCell.get(fId) ?? [piece];
+    const isLoneForeignHalf = cellPieces.length === 1 && cellPieces[0].part.kind === 'half';
+    const loneForeignHalf =
+      isLoneForeignHalf && piece.part.kind === 'half'
+        ? { axis: piece.part.axis, side: piece.part.side }
+        : null;
+
+    // For a lone foreign half, sample strictly clipped to the foreign half-polygon (M-06)
+    const preEditSample = sampleInheritedDemographicsForHex(
+      { q: piece.q, r: piece.r },
+      piece.resolution,
+      hexLayers,
+      baseConfig,
+      calibration,
+      roundingMode,
+      loneForeignHalf ? { kind: 'half', axis: loneForeignHalf.axis, side: loneForeignHalf.side } : { kind: 'full' },
+    );
+
+    pendingFreezes.push({
+      resolution: piece.resolution,
+      key: pKey,
+      q: piece.q,
+      r: piece.r,
+      loneForeignHalf,
+      preEditSample,
+    });
+  }
+
+  return pendingFreezes;
+}
+
+/**
+ * Materializes frozen pre-edit baselines on foreign finer enclaves AFTER coarser
+ * edits have been written into `nextLayers`:
+ * - Whole foreign enclaves (including 0-family cells) lock at `preEditSample` (or explicit 0).
+ * - Lone foreign half-hexes lock ONLY the foreign half to its clipped `preEditSample` while
+ *   sampling the complementary half strictly against its post-edit complementary half-polygon.
+ */
+export function applyForeignEnclaveFreezes(params: {
+  pendingFreezes: readonly PendingForeignFineFreeze[];
+  nextLayers: MultiscaleHexLayers;
+  baseConfig: HexGridConfig;
+  calibration: ScaleCalibration;
+  roundingMode: RoundingMode;
+}): void {
+  const { pendingFreezes, nextLayers, baseConfig, calibration, roundingMode } = params;
+  if (pendingFreezes.length === 0) return;
+
+  const layerFor = (res: HexResolutionMiles): Record<string, HexRecord> =>
+    res === 6 ? nextLayers.hexes6mi : res === 3 ? nextLayers.hexes3mi : nextLayers.hexes1mi;
+
+  for (const freeze of pendingFreezes) {
+    const fineLayer = layerFor(freeze.resolution);
+    if (fineLayer[freeze.key]?.demographics != null) continue;
+    const existingRec =
+      fineLayer[freeze.key] ?? createDefaultHexRecord({ q: freeze.q, r: freeze.r });
+
+    if (!freeze.loneForeignHalf) {
+      const preDemo = freeze.preEditSample
+        ? buildHexDemographicsFromInheritedSample(freeze.preEditSample, freeze.resolution)
+        : createDefaultHexDemographics(0, { explicitOverride: true });
+      fineLayer[freeze.key] = {
+        ...existingRec,
+        demographics: preDemo,
+      };
+    } else {
+      const { axis, side } = freeze.loneForeignHalf;
+      const oppositeSide: HexHalfSide = side === 'negative' ? 'positive' : 'negative';
+      const foreignHalfProfile = freeze.preEditSample
+        ? buildRuralProfileFromInheritedSample(freeze.preEditSample)
+        : createDefaultRuralProfile(0);
+      const postCompSample = sampleInheritedDemographicsForHex(
+        { q: freeze.q, r: freeze.r },
+        freeze.resolution,
+        nextLayers,
+        baseConfig,
+        calibration,
+        roundingMode,
+        { kind: 'half', axis, side: oppositeSide },
+      );
+      const compHalfProfile = postCompSample
+        ? buildRuralProfileFromInheritedSample(postCompSample)
+        : createDefaultRuralProfile(0);
+      const combinedHalves =
+        side === 'negative'
+          ? { axis, negative: foreignHalfProfile, positive: compHalfProfile }
+          : { axis, negative: compHalfProfile, positive: foreignHalfProfile };
+      fineLayer[freeze.key] = {
+        ...existingRec,
+        demographics: {
+          whole: mergeHalfDemographicsIntoWhole(combinedHalves, roundingMode),
+          halfOverrides: combinedHalves,
+          classificationOverride: null,
+          minerFamilies: 0,
+          maxRuralFamiliesOverride: null,
+          explicitOverride: true,
+        },
+      };
+    }
+  }
+}
+
 export function applyDomainBigBrush(params: {
   request: DomainBigBrushRequest;
   domains: readonly DomainRecord[];
@@ -1914,93 +2235,18 @@ export function applyDomainBigBrush(params: {
 
   // 1. Identify overlapping un-materialized finer enclaves belonging to OTHER domains
   //    and snapshot their pre-edit inherited baseline BEFORE mutating coarser hexes.
-  interface PendingForeignFineFreeze {
-    resolution: HexResolutionMiles;
-    key: string;
-    q: number;
-    r: number;
-    /** When non-null, ONLY this single half of the fine cell is owned by a foreign fine piece. */
-    loneForeignHalf: { axis: HexSplitAxis; side: HexHalfSide } | null;
-    preEditSample: InheritedDemographicsSample | null;
-  }
-  const pendingFreezes: PendingForeignFineFreeze[] = [];
-
-  if (changedRuralSlots.length > 0) {
-    const modifiedCoarsePolys: Array<{ res: HexResolutionMiles; poly: PolyEntry }> = [];
-    for (const slot of changedRuralSlots) {
-      if (slot.resolution === 1) continue;
-      const cfg = gridConfigForResolution(baseConfig, slot.resolution);
-      const coord = { q: slot.q, r: slot.r };
-      const fullVerts = getHexVertices(coord, cfg, calibration);
-      const polyVerts =
-        slot.halfSide === 'whole' || !slot.splitAxis
-          ? fullVerts
-          : getHexPartPolygon(fullVerts, hexToImagePoint(coord, cfg, calibration), {
-              kind: 'half',
-              axis: slot.splitAxis,
-              side: slot.halfSide,
-            });
-      const entry = makePolyEntry(polyVerts);
-      if (entry) modifiedCoarsePolys.push({ res: slot.resolution, poly: entry });
-    }
-
-    if (modifiedCoarsePolys.length > 0) {
-      // Index all fine-layer territory pieces by cell so we know if a foreign half-hex is lone
-      const finePiecesByCell = new Map<string, DomainTerritoryPiece[]>();
-      for (const p of territories) {
-        if (p.resolution === 6) continue;
-        const cId = `${p.resolution}:${hexKey({ q: p.q, r: p.r })}`;
-        const list = finePiecesByCell.get(cId);
-        if (list) list.push(p);
-        else finePiecesByCell.set(cId, [p]);
-      }
-
-      const seenFreezeCells = new Set<string>();
-      for (const piece of territories) {
-        if (piece.domainId === request.domainId || piece.resolution === 6) continue;
-        const pKey = hexKey({ q: piece.q, r: piece.r });
-        const fId = `${piece.resolution}:${pKey}`;
-        if (seenFreezeCells.has(fId)) continue;
-        const fineLayer = layerFor(piece.resolution);
-        if (fineLayer[pKey]?.demographics != null) continue;
-
-        const pPoly = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
-        if (!pPoly) continue;
-        const overlapsModifiedCoarse = modifiedCoarsePolys.some((mc) => {
-          if (mc.res <= piece.resolution) return false;
-          if (!boxesOverlap(mc.poly.box, pPoly.box)) return false;
-          const clipped = makePolyEntry(clipConvexPolygon(mc.poly.polygon, pPoly.polygon));
-          return clipped !== null && clipped.areaPx2 > 1e-6;
-        });
-        if (!overlapsModifiedCoarse) continue;
-
-        seenFreezeCells.add(fId);
-        const cellPieces = finePiecesByCell.get(fId) ?? [piece];
-        const isLoneForeignHalf =
-          cellPieces.length === 1 && cellPieces[0].part.kind === 'half';
-        const preEditSample = sampleInheritedDemographicsForHex(
-          { q: piece.q, r: piece.r },
-          piece.resolution,
+  const pendingFreezes =
+    changedRuralSlots.length > 0
+      ? collectForeignEnclaveFreezes({
+          domainId: request.domainId,
+          modifiedSlots: changedRuralSlots,
+          territories,
           hexLayers,
           baseConfig,
           calibration,
           roundingMode,
-        );
-
-        pendingFreezes.push({
-          resolution: piece.resolution,
-          key: pKey,
-          q: piece.q,
-          r: piece.r,
-          loneForeignHalf:
-            isLoneForeignHalf && piece.part.kind === 'half'
-              ? { axis: piece.part.axis, side: piece.part.side }
-              : null,
-          preEditSample,
-        });
-      }
-    }
-  }
+        })
+      : [];
 
   // 2. Write every changed rural slot (whole or half-hex) cleanly
   for (const slot of changedRuralSlots) {
@@ -2070,62 +2316,15 @@ export function applyDomainBigBrush(params: {
   }
 
   // 2b. Materialize frozen baselines on overlapping foreign finer enclaves now that
-  //     coarser edits are written:
-  //     - Whole foreign enclaves (including previously 0-family cells) lock at preEditSample
-  //       (or explicit 0) so inspector/overlays/demographics never inherit the new coarse rate.
-  //     - Lone foreign half-hexes preserve their frozen preEditSample on the foreign half while
-  //       mirroring the post-edit coarse sample on the complementary half so the edited domain's
-  //       complementary half conserves its new population & church share.
+  //     coarser edits are written.
   if (pendingFreezes.length > 0) {
-    const postCoarseLayers: MultiscaleHexLayers = {
-      hexes6mi: next6,
-      hexes3mi: next3,
-      hexes1mi: next1,
-    };
-    for (const freeze of pendingFreezes) {
-      const fineLayer = layerFor(freeze.resolution);
-      if (fineLayer[freeze.key]?.demographics != null) continue;
-      const existingRec =
-        fineLayer[freeze.key] ?? createDefaultHexRecord({ q: freeze.q, r: freeze.r });
-      const preDemo = freeze.preEditSample
-        ? buildHexDemographicsFromInheritedSample(freeze.preEditSample, freeze.resolution)
-        : createDefaultHexDemographics(0, { explicitOverride: true });
-
-      if (!freeze.loneForeignHalf) {
-        fineLayer[freeze.key] = {
-          ...existingRec,
-          demographics: preDemo,
-        };
-      } else {
-        const { axis, side } = freeze.loneForeignHalf;
-        const preHalves = splitWholeDemographicsToHalves(preDemo.whole, axis, roundingMode);
-        const postSample = sampleInheritedDemographicsForHex(
-          { q: freeze.q, r: freeze.r },
-          freeze.resolution,
-          postCoarseLayers,
-          baseConfig,
-          calibration,
-          roundingMode,
-        );
-        const postDemo = postSample
-          ? buildHexDemographicsFromInheritedSample(postSample, freeze.resolution)
-          : createDefaultHexDemographics(0, { explicitOverride: true });
-        const postHalves = splitWholeDemographicsToHalves(postDemo.whole, axis, roundingMode);
-        const combinedHalves =
-          side === 'negative'
-            ? { axis, negative: preHalves.negative, positive: postHalves.positive }
-            : { axis, negative: postHalves.negative, positive: preHalves.positive };
-        fineLayer[freeze.key] = {
-          ...existingRec,
-          demographics: {
-            ...preDemo,
-            whole: mergeHalfDemographicsIntoWhole(combinedHalves, roundingMode),
-            halfOverrides: combinedHalves,
-            explicitOverride: true,
-          },
-        };
-      }
-    }
+    applyForeignEnclaveFreezes({
+      pendingFreezes,
+      nextLayers: { hexes6mi: next6, hexes3mi: next3, hexes1mi: next1 },
+      baseConfig,
+      calibration,
+      roundingMode,
+    });
   }
 
   // 3. Apply changed settlement urban allocations, racial compositions & pins
@@ -2195,33 +2394,89 @@ export interface HexRuralRedistributionApplyResult {
 function buildWorkingHexLayersForHexRedistribution(params: {
   resolution: HexResolutionMiles;
   coord: AxialCoord;
+  halfSide: 'whole' | HexHalfSide;
+  domainId: string;
+  territories: readonly DomainTerritoryPiece[];
   hexLayers: MultiscaleHexLayers;
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
   roundingMode: RoundingMode;
 }): MultiscaleHexLayers {
-  const { resolution, coord, hexLayers, baseConfig, calibration, roundingMode } = params;
-  if (resolution === 6) return hexLayers;
-  const key = hexKey(coord);
-  const existingLayer = resolution === 3 ? hexLayers.hexes3mi : hexLayers.hexes1mi;
-  if (existingLayer[key]?.demographics != null) return hexLayers;
-
-  const sample = sampleInheritedDemographicsForHex(
-    coord,
+  const {
     resolution,
+    coord,
+    halfSide,
+    domainId,
+    territories,
     hexLayers,
     baseConfig,
     calibration,
     roundingMode,
-  );
-  const seededDemo = sample
-    ? buildHexDemographicsFromInheritedSample(sample, resolution)
-    : createDefaultHexDemographics(0, { explicitOverride: true });
-  const existingRec = existingLayer[key] ?? createDefaultHexRecord(coord);
-  const nextRec: HexRecord = {
-    ...existingRec,
-    demographics: { ...seededDemo, explicitOverride: true },
+  } = params;
+  const key = hexKey(coord);
+  const existingLayer =
+    resolution === 6
+      ? hexLayers.hexes6mi
+      : resolution === 3
+        ? hexLayers.hexes3mi
+        : hexLayers.hexes1mi;
+  const existingRec = existingLayer[key];
+  const needsFineSeed = resolution < 6 && existingRec?.demographics == null;
+  const needsHalfMaterialize =
+    halfSide !== 'whole' && existingRec?.demographics?.halfOverrides == null;
+
+  if (!needsFineSeed && !needsHalfMaterialize) {
+    return hexLayers;
+  }
+
+  let baseDemo: HexDemographics;
+  if (existingRec?.demographics != null) {
+    baseDemo = existingRec.demographics;
+  } else if (resolution < 6) {
+    const sample = sampleInheritedDemographicsForHex(
+      coord,
+      resolution,
+      hexLayers,
+      baseConfig,
+      calibration,
+      roundingMode,
+    );
+    baseDemo = sample
+      ? buildHexDemographicsFromInheritedSample(sample, resolution)
+      : createDefaultHexDemographics(0, { explicitOverride: true });
+  } else {
+    baseDemo = createDefaultHexDemographics(0);
+  }
+
+  let nextDemo: HexDemographics = {
+    ...baseDemo,
+    ...(resolution < 6 ? { explicitOverride: true } : {}),
   };
+
+  if (needsHalfMaterialize && nextDemo.halfOverrides == null) {
+    const halfPiece = territories.find(
+      (p) =>
+        p.domainId === domainId &&
+        p.resolution === resolution &&
+        p.q === coord.q &&
+        p.r === coord.r &&
+        p.part.kind === 'half',
+    );
+    const axis: HexSplitAxis =
+      halfPiece && halfPiece.part.kind === 'half' ? halfPiece.part.axis : 'vertical';
+    nextDemo = {
+      ...nextDemo,
+      halfOverrides: splitWholeDemographicsToHalves(nextDemo.whole, axis, roundingMode),
+    };
+  }
+
+  const nextRec: HexRecord = {
+    ...(existingRec ?? createDefaultHexRecord(coord)),
+    demographics: nextDemo,
+  };
+  if (resolution === 6) {
+    return { ...hexLayers, hexes6mi: { ...hexLayers.hexes6mi, [key]: nextRec } };
+  }
   return resolution === 3
     ? { ...hexLayers, hexes3mi: { ...hexLayers.hexes3mi, [key]: nextRec } }
     : { ...hexLayers, hexes1mi: { ...hexLayers.hexes1mi, [key]: nextRec } };
@@ -2268,6 +2523,9 @@ export function planHexRuralRedistribution(params: {
   const workingHexLayers = buildWorkingHexLayersForHexRedistribution({
     resolution: request.resolution,
     coord: request.coord,
+    halfSide: request.halfSide,
+    domainId: request.domainId,
+    territories,
     hexLayers,
     baseConfig,
     calibration,
@@ -2441,6 +2699,9 @@ export function applyHexRuralRedistribution(params: {
   const workingHexLayers = buildWorkingHexLayersForHexRedistribution({
     resolution: request.resolution,
     coord: request.coord,
+    halfSide: request.halfSide,
+    domainId: request.domainId,
+    territories,
     hexLayers,
     baseConfig,
     calibration,

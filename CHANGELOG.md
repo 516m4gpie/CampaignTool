@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.15.9 — 2026-12-09 (Code Review Wave 2: Simulation & Multiscale Correctness)
+
+- **Shared Simulation Utilities (`src/simulation/prng.ts`, `src/simulation/economyTypes.ts`, `src/geometry/polygonIntersection.ts`):**
+  - Extracted shared deterministic FNV-1a + Mulberry32 PRNG helpers (`hashFnv1a32`, `mulberry32`, `createSeededRng`, `shortSeedHash`) into `src/simulation/prng.ts` and deduplicated across `economy.ts`, `mining.ts`, `moraleSimulation.ts`, and `featureGenerator.ts`.
+  - Moved authoritative `getTerrainLandValueDice` into `src/simulation/economyTypes.ts` (re-exported via `economy.ts`) and added `isPointInConvexPolygon` to `src/geometry/polygonIntersection.ts`.
+- **Demographics, Multiscale Inheritance & Carrying Capacity (`src/simulation/demographics.ts`, `src/simulation/domainBigBrush.ts`, `src/App.tsx`):**
+  - **H-02:** Resolved `terrain`, `hasRiver`, `hasMaritimeAccess`, `civilized`, `demographics`, and `landValue` property-by-property down `1-mi → 3-mi → 6-mi` in `resolveHexRecordForCap` and `resolveHexTerrainAndLandValue` so sparse fine records (e.g., demographics-only or notes-only) never wipe inherited water, river, or civilized flags.
+  - **H-03:** Deducted coordinate-anchored mine agricultural carrying-capacity slots strictly once against the single finest uncarved owning capacity atom/slot polygon across `computeDomainDemographics`, `computeRegionalDemographicsSummary`, `inspectHexDemographics`, and `planDomainBigBrush` (honoring water hexes, `maxRuralFamiliesOverride`, split half-hexes, and multiscale enclaves with zero cross-hex or cross-scale leakage).
+  - **H-04:** Included half-hex side in `computeDomainDemographics` warning deduplication and checked both halves when a full territory piece carries `halfOverrides`.
+  - **M-08:** Extended `evaluateHexOverlayDemographicsFast` (and its `App.tsx` call site) with optional `mines`/`miningRules`, inherited geography resolution, coarser-domain half fallback, and per-half mine deductions.
+- **Monthly Turn Simulation & Domain Big Brush (`src/simulation/moraleSimulation.ts`, `src/simulation/domainBigBrush.ts`):**
+  - **H-01 & M-06:** Extracted shared `collectForeignEnclaveFreezes` / `applyForeignEnclaveFreezes` with exact half-polygon clipping for `loneForeignHalf` enclaves (and explicit 0-family enclave freezing), added exclusive fine-override slot discovery to `applyDomainRuralDeltaToHexLayers`, and compensated carved-slot rounding drift across uncarved editable slots in `planDomainBigBrush`.
+  - **M-02, M-03, M-04, M-05:** Hardened `resolveMoraleRoll` and `buildDomainMonthlyMoraleModifiers` against `NaN` (and fixed fractional low-garrison penalty rounding via `-Math.ceil`); added sign-symmetric rounding and iterative shrinkage redistribution in `applyDomainRuralDeltaToHexLayers`; updated `scaleRuralProfileToFamilies` to respect `RoundingMode`, sync `churchSharePct`, guard `NaN`, and reuse `normalizeSerfdomCounts`; fell back to `sanitizeDomainFiscalSettings(domain.fiscal)` when `ledger` is `null`.
+  - **M-07:** Materialized `halfOverrides` in `buildWorkingHexLayersForHexRedistribution` and emitted per-half slots on full pieces carrying `halfOverrides` in `planDomainBigBrush` so single-half redistribution succeeds on merged/both-halves hexes.
+- **Mining, Economy & Feature Generator (`src/simulation/mining.ts`, `src/simulation/economy.ts`, `src/simulation/featureGenerator.ts`):**
+  - **H-05, M-01, M-10:** Reused `getTerrainLandValueDice` in `evaluateMine`, resolved fine/half-hex church shares with `NaN` guards, sanitized `territorialDomain.fiscal`, fixed `regalianUnified` and Tier 3/4 conservation on unclaimed hexes, floored `assignedFamilies` consistently across mining helpers, aligned `isOverridden: false` when `assignedFamilies === 0`, and tailored the hydraulic improvement cap warning.
+  - **H-09 & M-11:** Passed real pre-tribute net income (`directNetIncomeBeforeTributeGp`) and excluded `< 75` unfortified hamlets from vassal tribute base in `computeDomainEconomies`; reconciled territorial mine override sub-totals and overridden `totalXpIncomeGp`; cached Transitional adjustment once per domain and computed `weightedAverageLV` pre-discount.
+  - **H-06, H-07, H-08, M-09:** Fixed `planBulkOutlandsFeatureGeneration` unedited hex fallback with `createDefaultHexRecord`, enforced `jj_unclaimed_only` on civilized hexes in `rollHexSlotCount`, deduplicated generated feature IDs with uniqueness loops, and removed the `4 px` placement radius floor in `materializeDraftsOnHex`.
+- **Verification (`tests/wave2Fixes.test.ts`):** Added 20 deterministic regression tests covering all 20 Wave 2 items and reviewer audit edge cases (`24/24` test files, `207/207` tests passing, clean `npm run typecheck` and `npm run build`).
+
 ## 0.15.8 — 2026-12-09 (Code Review Wave 1: High-Impact Bug Fixes)
 
 - **Simulation, Politics & Dev Server (`src/simulation/economy.ts`, `src/politics/rulers.ts`, `src/politics/domains.ts`, `vite.config.ts`):**

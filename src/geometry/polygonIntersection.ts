@@ -198,3 +198,26 @@ export function getHexPartPolygon(
     normal.y * sign,
   );
 }
+
+/**
+ * Returns true if `point` lies inside or on the boundary of convex polygon `poly`
+ * (works regardless of CW or CCW vertex winding).
+ */
+export function isPointInConvexPolygon(
+  point: Point,
+  poly: readonly Point[],
+  eps = 1e-6,
+): boolean {
+  if (poly.length < 3) return false;
+  let hasPos = false;
+  let hasNeg = false;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const cross = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+    if (cross > eps) hasPos = true;
+    else if (cross < -eps) hasNeg = true;
+    if (hasPos && hasNeg) return false;
+  }
+  return true;
+}

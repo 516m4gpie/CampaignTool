@@ -26,11 +26,13 @@ import {
   boxesOverlap,
   clipConvexPolygon,
   getHexPartPolygon,
+  isPointInConvexPolygon,
   polygonArea,
   polygonBoundingBox,
   polygonIntersectionArea,
   type BoundingBox,
   type HexHalfSide,
+  type HexPartSelector,
   type HexSplitAxis,
 } from '../geometry/polygonIntersection';
 import type { Point } from '../map/viewport';
@@ -39,6 +41,7 @@ import {
   formatHexPartLabel,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
+  resolveHalfSideForPoint,
   type DomainClassification,
   type DomainRecord,
   type DomainTerritoryPiece,
@@ -1310,8 +1313,80 @@ interface CapacityAtom extends PolyEntry {
   resolution: HexResolutionMiles;
   cellKey: string;
   carryingCapacity: number;
+  isWaterHex: boolean;
+  hasMaxOverride: boolean;
   /** True when created solely from a fine terrain/river/civilized edit with no direct territory or demographics. */
   isTerrainOnlyOverride?: boolean;
+}
+
+export interface ActiveMineCapSlot {
+  x: number;
+  y: number;
+  agSlots: number;
+}
+
+/** Precomputes positive agricultural carrying-capacity deductions for all coordinate-anchored mines. */
+export function buildActiveMineCapSlots(
+  mines: readonly MineRecord[],
+  miningRules: MiningRulesConfig = DEFAULT_MINING_RULES,
+): ActiveMineCapSlot[] {
+  const out: ActiveMineCapSlot[] = [];
+  for (const mine of mines) {
+    const agSlots = getMineAgCapSlotsDeducted(mine, miningRules);
+    if (agSlots > EPS && Number.isFinite(mine.x) && Number.isFinite(mine.y)) {
+      out.push({ x: mine.x, y: mine.y, agSlots });
+    }
+  }
+  return out;
+}
+
+function pointInsideAnyPoly(point: Point, polys: readonly PolyEntry[]): boolean {
+  for (const p of polys) {
+    if (
+      point.x < p.box.minX - 1e-6 ||
+      point.x > p.box.maxX + 1e-6 ||
+      point.y < p.box.minY - 1e-6 ||
+      point.y > p.box.maxY + 1e-6
+    ) {
+      continue;
+    }
+    if (isPointInConvexPolygon(point, p.polygon)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Sums and marks as consumed every unconsumed mine falling inside `subject`
+ * and outside all finer carving polygons (`carve3` / `carve1`).
+ */
+export function consumeMinesInUncarvedPoly(
+  subject: PolyEntry,
+  carve3: readonly PolyEntry[],
+  carve1: readonly PolyEntry[],
+  activeMines: readonly ActiveMineCapSlot[],
+  consumed: Set<number>,
+): number {
+  let sum = 0;
+  for (let i = 0; i < activeMines.length; i++) {
+    if (consumed.has(i)) continue;
+    const m = activeMines[i];
+    if (
+      m.x < subject.box.minX - 1e-6 ||
+      m.x > subject.box.maxX + 1e-6 ||
+      m.y < subject.box.minY - 1e-6 ||
+      m.y > subject.box.maxY + 1e-6
+    ) {
+      continue;
+    }
+    if (!isPointInConvexPolygon(m, subject.polygon)) continue;
+    if (carve3.length > 0 && pointInsideAnyPoly(m, carve3)) continue;
+    if (carve1.length > 0 && pointInsideAnyPoly(m, carve1)) continue;
+    consumed.add(i);
+    sum += m.agSlots;
+  }
+  return sum;
 }
 
 export interface TerritoryPolyEntry extends PolyEntry {
@@ -1503,71 +1578,96 @@ export function resolveHexRecordForCap(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
 ): HexRecord {
-  const key = hexKey(coord);
-  const direct = getLayerForResolution(hexLayers, resolution)[key];
-  if (direct) return direct;
+  const cleanCoord: AxialCoord = { q: normalizeZero(coord.q), r: normalizeZero(coord.r) };
+  const key = hexKey(cleanCoord);
+  const direct = getLayerForResolution(hexLayers, resolution)[key] ?? null;
 
   if (resolution === 6) {
-    return createDefaultHexRecord(coord);
+    return direct ?? createDefaultHexRecord(cleanCoord);
   }
 
   const activeCfg = gridConfigForResolution(baseConfig, resolution);
-  const center = hexToImagePoint(coord, activeCfg, calibration);
+  const center = hexToImagePoint(cleanCoord, activeCfg, calibration);
 
-  let parentRec: HexRecord | null = null;
-  let parentRes: HexResolutionMiles = 6;
-
+  let rec3: HexRecord | null = null;
   if (resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0) {
     const cfg3 = gridConfigForResolution(baseConfig, 3);
     const p3 = imagePointToHex(center, cfg3, calibration);
-    const rec3 = hexLayers.hexes3mi[hexKey(p3)];
-    if (rec3) {
-      parentRec = rec3;
-      parentRes = 3;
-    }
+    rec3 = hexLayers.hexes3mi[hexKey(p3)] ?? null;
   }
 
-  if (!parentRec && Object.keys(hexLayers.hexes6mi).length > 0) {
+  let rec6: HexRecord | null = null;
+  if (Object.keys(hexLayers.hexes6mi).length > 0) {
     const cfg6 = gridConfigForResolution(baseConfig, 6);
     const p6 = imagePointToHex(center, cfg6, calibration);
-    const rec6 = hexLayers.hexes6mi[hexKey(p6)];
-    if (rec6) {
-      parentRec = rec6;
-      parentRes = 6;
+    rec6 = hexLayers.hexes6mi[hexKey(p6)] ?? null;
+  }
+
+  const terrain = direct?.terrain ?? rec3?.terrain ?? rec6?.terrain ?? null;
+
+  let hasRiver: boolean;
+  let hasMaritimeAccess: boolean;
+  let civilized: boolean;
+  if (direct && direct.terrain !== null) {
+    // Explicit terrain override on this cell carries its own river/maritime/civilized flags
+    hasRiver = Boolean(direct.hasRiver);
+    hasMaritimeAccess = Boolean(direct.hasMaritimeAccess);
+    civilized = Boolean(direct.civilized);
+  } else if (rec3 && rec3.terrain !== null) {
+    // Explicit 3-mi terrain override stops coarser 6-mi flag inheritance while preserving any 1-mi flags
+    hasRiver = Boolean(direct?.hasRiver || rec3.hasRiver);
+    hasMaritimeAccess = Boolean(direct?.hasMaritimeAccess || rec3.hasMaritimeAccess);
+    civilized = Boolean(direct?.civilized || rec3.civilized);
+  } else {
+    hasRiver = Boolean(direct?.hasRiver || rec3?.hasRiver || rec6?.hasRiver);
+    hasMaritimeAccess = Boolean(
+      direct?.hasMaritimeAccess || rec3?.hasMaritimeAccess || rec6?.hasMaritimeAccess,
+    );
+    civilized = Boolean(direct?.civilized || rec3?.civilized || rec6?.civilized);
+  }
+
+  let demographics = direct?.demographics ?? null;
+  if (!demographics) {
+    const demoParent =
+      rec3?.demographics != null
+        ? { rec: rec3, res: 3 as const }
+        : rec6?.demographics != null
+          ? { rec: rec6, res: 6 as const }
+          : null;
+    if (demoParent && demoParent.rec.demographics) {
+      const scale = (resolution / demoParent.res) ** 2;
+      const parentDemo = demoParent.rec.demographics;
+      demographics = {
+        ...parentDemo,
+        minerFamilies:
+          parentDemo.minerFamilies != null ? parentDemo.minerFamilies * scale : 0,
+        maxRuralFamiliesOverride:
+          parentDemo.maxRuralFamiliesOverride != null
+            ? parentDemo.maxRuralFamiliesOverride * scale
+            : null,
+      };
     }
   }
 
-  if (!parentRec) {
-    return createDefaultHexRecord(coord);
-  }
-
-  const scale = (resolution / parentRes) ** 2;
-  const parentDemo = parentRec.demographics;
-
+  const base = direct ?? rec3 ?? rec6 ?? createDefaultHexRecord(cleanCoord);
   return {
-    ...parentRec,
+    ...base,
     id: key,
-    q: normalizeZero(coord.q),
-    r: normalizeZero(coord.r),
-    demographics: parentDemo
-      ? {
-          ...parentDemo,
-          minerFamilies:
-            parentDemo.minerFamilies != null ? parentDemo.minerFamilies * scale : 0,
-          maxRuralFamiliesOverride:
-            parentDemo.maxRuralFamiliesOverride != null
-              ? parentDemo.maxRuralFamiliesOverride * scale
-              : null,
-        }
-      : null,
+    q: cleanCoord.q,
+    r: cleanCoord.r,
+    terrain,
+    hasRiver,
+    hasMaritimeAccess,
+    civilized,
+    demographics,
   };
 }
 
 /**
  * Builds carrying-capacity atoms across 6-mi, 3-mi, and 1-mi for all cells that
  * either have explicit rural demographics or direct territory pieces.
- * Handles split half-hexes owned by domains of differing classifications by emitting
- * two half-atoms whose capacities sum cleanly to the whole-hex cap.
+ * Handles split half-hexes owned by domains of differing classifications (or containing
+ * mines) by emitting two half-atoms whose capacities sum cleanly to the whole-hex cap.
  */
 function buildCapacityAtoms(
   hexLayers: MultiscaleHexLayers,
@@ -1576,6 +1676,7 @@ function buildCapacityAtoms(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
   rules: DemographicRulesConfig,
+  mines: readonly MineRecord[] = [],
 ): {
   byRes: Record<HexResolutionMiles, CapacityAtom[]>;
   cellKeysByRes: Record<HexResolutionMiles, Set<string>>;
@@ -1623,6 +1724,22 @@ function buildCapacityAtoms(
       if (affectsCap) {
         candidateKeysByRes[res].add(key);
         cellKeysByRes[res].add(key);
+      }
+    }
+  }
+
+  // Track which cells contain >= 1 mine so split-hex territories with mines always emit half-atoms
+  const mineCellKeysByRes: Record<HexResolutionMiles, Set<string>> = {
+    6: new Set(),
+    3: new Set(),
+    1: new Set(),
+  };
+  if (mines.length > 0) {
+    for (const res of [6, 3, 1] as const) {
+      const cfg = gridConfigForResolution(baseConfig, res);
+      for (const m of mines) {
+        const mc = imagePointToHex({ x: m.x, y: m.y }, cfg, calibration);
+        mineCellKeysByRes[res].add(hexKey(mc));
       }
     }
   }
@@ -1681,6 +1798,8 @@ function buildCapacityAtoms(
           resolution: res,
           cellKey: key,
           carryingCapacity: cap.effectiveMaxRuralFamilies / 2,
+          isWaterHex: cap.isWaterHex,
+          hasMaxOverride: cap.isOverridden,
         });
         loneHalfPolysByRes[res].push(entry);
         continue;
@@ -1720,6 +1839,8 @@ function buildCapacityAtoms(
             resolution: res,
             cellKey: key,
             carryingCapacity: capClaimed.effectiveMaxRuralFamilies / 2,
+            isWaterHex: capClaimed.isWaterHex,
+            hasMaxOverride: capClaimed.isOverridden,
           });
         }
 
@@ -1775,23 +1896,29 @@ function buildCapacityAtoms(
             resolution: res,
             cellKey: key,
             carryingCapacity: capComp.effectiveMaxRuralFamilies / 2,
+            isWaterHex: capComp.isWaterHex,
+            hasMaxOverride: capComp.isOverridden,
           });
         }
         continue;
       }
 
-      // Case C: Two half-owners with different classifications and no hex-level override
-      const hasDistinctHalfClassifications =
+      // Case C: Two half-owners with different classifications (or containing a mine so per-half
+      // mine ag-cap deductions stay isolated to the owning half) and no hex-level override
+      const isTwoHalfSplit =
         directPieces.length === 2 &&
         directPieces[0].part.kind === 'half' &&
         directPieces[1].part.kind === 'half' &&
-        directPieces[0].part.axis === directPieces[1].part.axis &&
+        directPieces[0].part.axis === directPieces[1].part.axis;
+      const shouldEmitHalfAtoms =
+        isTwoHalfSplit &&
         hexRecord.demographics?.classificationOverride == null &&
         hexRecord.demographics?.maxRuralFamiliesOverride == null &&
-        domainById.get(directPieces[0].domainId)!.classification !==
-          domainById.get(directPieces[1].domainId)!.classification;
+        (domainById.get(directPieces[0].domainId)!.classification !==
+          domainById.get(directPieces[1].domainId)!.classification ||
+          mineCellKeysByRes[res].has(key));
 
-      if (hasDistinctHalfClassifications) {
+      if (shouldEmitHalfAtoms) {
         const center = hexToImagePoint(coord, cfg, calibration);
         for (const piece of directPieces) {
           const halfPoly = getHexPartPolygon(fullVerts, center, piece.part);
@@ -1814,6 +1941,8 @@ function buildCapacityAtoms(
             resolution: res,
             cellKey: key,
             carryingCapacity: cap.effectiveMaxRuralFamilies / 2,
+            isWaterHex: cap.isWaterHex,
+            hasMaxOverride: cap.isOverridden,
           });
         }
       } else {
@@ -1835,6 +1964,8 @@ function buildCapacityAtoms(
           resolution: res,
           cellKey: key,
           carryingCapacity: cap.effectiveMaxRuralFamilies,
+          isWaterHex: cap.isWaterHex,
+          hasMaxOverride: cap.isOverridden,
           ...(isTerrainOnlyOverride ? { isTerrainOnlyOverride: true } : {}),
         });
       }
@@ -1971,6 +2102,7 @@ export function sampleInheritedDemographicsForHex(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
   roundingMode: RoundingMode,
+  part: HexPartSelector = { kind: 'full' },
 ): InheritedDemographicsSample | null {
   if (resolution === 6) return null;
 
@@ -1980,7 +2112,12 @@ export function sampleInheritedDemographicsForHex(
 
   const cleanCoord: AxialCoord = { q: normalizeZero(coord.q), r: normalizeZero(coord.r) };
   const activeCfg = gridConfigForResolution(baseConfig, resolution);
-  const queryPoly = makePolyEntry(getHexVertices(cleanCoord, activeCfg, calibration));
+  const fullVerts = getHexVertices(cleanCoord, activeCfg, calibration);
+  const queryVerts =
+    part.kind === 'half'
+      ? getHexPartPolygon(fullVerts, hexToImagePoint(cleanCoord, activeCfg, calibration), part)
+      : fullVerts;
+  const queryPoly = makePolyEntry(queryVerts);
   if (!queryPoly) return null;
 
   const localAtomsByRes: Record<3 | 6, DemographicAtom[]> = { 3: [], 6: [] };
@@ -2183,10 +2320,7 @@ export function inspectHexDemographics(params: {
   const roundingMode = rules.churchRoundingMode;
 
   const resolved = resolveHexAtResolution({ q, r }, resolution, hexLayers, baseConfig, calibration);
-  const capHexRecord =
-    resolved.provenance === 'direct'
-      ? resolved.record
-      : resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
+  const capHexRecord = resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
 
   const cap = computeHexCarryingCapacity({
     coord: { q, r },
@@ -2218,6 +2352,13 @@ export function inspectHexDemographics(params: {
       const directPieces = territories.filter(
         (p) => p.resolution === resolution && p.q === q && p.r === r,
       );
+      const cfg = gridConfigForResolution(baseConfig, resolution);
+      const hexCenter = hexToImagePoint({ q, r }, cfg, calibration);
+      const fullVerts = getHexVertices({ q, r }, cfg, calibration);
+      const hexMines =
+        mines.length > 0 ? getMinesInHex(mines, { q, r }, baseConfig, resolution, calibration) : [];
+      const legacyHexMiners = safeNonNeg(capHexRecord.demographics?.minerFamilies);
+
       const findHalfDomainId = (side: HexHalfSide): string | null => {
         const exactHalf = directPieces.find(
           (p) => p.part.kind === 'half' && p.part.axis === axis && p.part.side === side,
@@ -2226,10 +2367,7 @@ export function inspectHexDemographics(params: {
         const fullPiece = directPieces.find((p) => p.part.kind === 'full');
         if (fullPiece) return fullPiece.domainId;
         if (resolution < 6 && territories.length > 0) {
-          const cfg = gridConfigForResolution(baseConfig, resolution);
-          const fullVerts = getHexVertices({ q, r }, cfg, calibration);
-          const center = hexToImagePoint({ q, r }, cfg, calibration);
-          const halfPoly = getHexPartPolygon(fullVerts, center, { kind: 'half', axis, side });
+          const halfPoly = getHexPartPolygon(fullVerts, hexCenter, { kind: 'half', axis, side });
           if (halfPoly.length >= 3) {
             let cx = 0;
             let cy = 0;
@@ -2252,7 +2390,7 @@ export function inspectHexDemographics(params: {
       const negDomainId = findHalfDomainId('negative');
       const posDomainId = findHalfDomainId('positive');
 
-      const computeHalfMaxForSide = (domainId: string | null): number => {
+      const computeHalfMaxForSide = (side: HexHalfSide, domainId: string | null): number => {
         if (
           demo.classificationOverride != null ||
           demo.maxRuralFamiliesOverride != null ||
@@ -2270,7 +2408,13 @@ export function inspectHexDemographics(params: {
         const littoralFactor = 1 + cap.littoralBonusHexUnits;
         const halfGross =
           sideBaseCap * cap.areaScaleFactor * littoralFactor * cap.riverMultiplier * 0.5;
-        return Math.max(0, roundToTwo(halfGross - cap.minerFamiliesDeducted * 0.5));
+        let sideMineSlots = legacyHexMiners * 0.5;
+        for (const m of hexMines) {
+          if (resolveHalfSideForPoint({ x: m.x, y: m.y }, hexCenter, axis) === side) {
+            sideMineSlots += getMineAgCapSlotsDeducted(m, miningRules);
+          }
+        }
+        return Math.max(0, roundToTwo(halfGross - sideMineSlots));
       };
 
       const buildHalfInspection = (
@@ -2278,7 +2422,7 @@ export function inspectHexDemographics(params: {
         domainId: string | null,
         profile: RuralDemographicProfile,
       ): HalfHexDemographicInspection => {
-        const halfMaxRuralFamilies = computeHalfMaxForSide(domainId);
+        const halfMaxRuralFamilies = computeHalfMaxForSide(side, domainId);
         const split = resolveChurchSplit(profile, roundingMode);
         const morale = computeFreedomMorale(split.pooledSerfdom);
         const capUtilizationPct =
@@ -2602,6 +2746,7 @@ export function computeDomainDemographics(
     baseConfig,
     calibration,
     rules,
+    mines,
   );
 
   // Precompute mutually disjoint carving polygon sets for all (R_t, R_d) combinations
@@ -2785,11 +2930,15 @@ export function computeDomainDemographics(
     return { carve3, carve1 };
   };
 
-  for (const resT of [6, 3, 1] as const) {
+  const activeMines = buildActiveMineCapSlots(mines, miningRules);
+  const consumedMines = new Set<number>();
+
+  // Iterate finest-first so every mine deducts strictly from its single finest owning atom
+  for (const resT of [1, 3, 6] as const) {
     const tList = territoryByRes[resT];
     if (tList.length === 0) continue;
 
-    for (const resK of [6, 3, 1] as const) {
+    for (const resK of [1, 3, 6] as const) {
       const kList = capAtoms.byRes[resK];
       if (kList.length === 0) continue;
       const { carve3, carve1 } = pickCapCarve(resT, resK);
@@ -2809,7 +2958,15 @@ export function computeDomainDemographics(
           if (effAreaPx2 <= AREA_EPS) continue;
 
           const fraction = effAreaPx2 / kAtom.areaPx2;
-          acc.ruralCarryingCapacity += kAtom.carryingCapacity * fraction;
+          const baseCap = kAtom.carryingCapacity * fraction;
+          const localMineSlots =
+            activeMines.length > 0
+              ? consumeMinesInUncarvedPoly(interEntry, carve3, carve1, activeMines, consumedMines)
+              : 0;
+          acc.ruralCarryingCapacity +=
+            kAtom.isWaterHex || kAtom.hasMaxOverride
+              ? baseCap
+              : Math.max(0, baseCap - localMineSlots);
         }
       }
     }
@@ -2850,7 +3007,8 @@ export function computeDomainDemographics(
     ];
     if (!rec?.demographics) continue;
 
-    const cellId = `${piece.resolution}:${piece.q},${piece.r}`;
+    const sideTag = piece.part.kind === 'half' ? piece.part.side : 'whole';
+    const cellId = `${piece.resolution}:${piece.q},${piece.r}:${sideTag}`;
     let seen = inspectedCellsPerDomain.get(piece.domainId);
     if (!seen) {
       seen = new Set();
@@ -2880,6 +3038,16 @@ export function computeDomainDemographics(
           `Hex (${piece.q},${piece.r}) ${formatHexPartLabel(piece.part)} exceeds half-hex cap (${formatCompactNumber(sideInspect.churchSplit.ruralFamilies)} / ${formatCompactNumber(sideInspect.halfMaxRuralFamilies)} fam)`,
         );
       }
+    } else if (inspection.halves && piece.part.kind === 'full') {
+      for (const side of ['negative', 'positive'] as const) {
+        const sideInspect =
+          side === 'negative' ? inspection.halves.negative : inspection.halves.positive;
+        if (sideInspect.exceedsHalfCap) {
+          acc.warnings.push(
+            `Hex (${piece.q},${piece.r}) ${formatHexPartLabel({ kind: 'half', axis: inspection.halves.axis, side })} exceeds half-hex cap (${formatCompactNumber(sideInspect.churchSplit.ruralFamilies)} / ${formatCompactNumber(sideInspect.halfMaxRuralFamilies)} fam)`,
+          );
+        }
+      }
     } else if (inspection.exceedsHexCap) {
       acc.warnings.push(
         `Hex (${piece.q},${piece.r}) at ${piece.resolution}-mi exceeds cap (${formatCompactNumber(inspection.totalRuralFamilies)} / ${formatCompactNumber(inspection.cap.effectiveMaxRuralFamilies)} fam)`,
@@ -2887,7 +3055,8 @@ export function computeDomainDemographics(
     }
   }
 
-  // 4b. Accumulate Stage 9 coordinate-anchored MineRecord families, ag-cap deductions, and freedom morale
+  // 4b. Accumulate Stage 9 coordinate-anchored MineRecord families and freedom morale
+  // (ag-cap deductions are applied atom-by-atom in Step 2 above to prevent cross-hex leakage)
   if (mines.length > 0) {
     for (const mine of mines) {
       const n = Number.isFinite(mine.assignedFamilies)
@@ -2905,10 +3074,6 @@ export function computeDomainDemographics(
       if (!acc) continue;
 
       acc.minerFamilies += n;
-      const agSlots = getMineAgCapSlotsDeducted(mine, miningRules);
-      if (agSlots > 0) {
-        acc.ruralCarryingCapacity = Math.max(0, acc.ruralCarryingCapacity - agSlots);
-      }
       const weight = getMineFreedomWeight(mine, miningRules);
       acc.pooledSerfdom = addMineFreedomToSerfdom(acc.pooledSerfdom, n, weight);
     }
@@ -3011,7 +3176,10 @@ export function computeRegionalDemographicsSummary(
     baseConfig,
     calibration,
     rules,
+    mines,
   );
+  const activeMines = buildActiveMineCapSlots(mines, miningRules);
+  const consumedMines = new Set<number>();
 
   const demoCarve3 = buildDisjointCarvingAtResolution(
     3,
@@ -3073,21 +3241,32 @@ export function computeRegionalDemographicsSummary(
   const activeFootprint3 = capAtoms.byRes[3].filter((a) => !a.isTerrainOnlyOverride);
 
   let ruralCarryingCapacity = 0;
-  for (const res of [6, 3, 1] as const) {
+  // Iterate finest-first so every mine deducts strictly from its single finest owning atom
+  for (const res of [1, 3, 6] as const) {
     const carve3 = res === 6 ? capCarve3 : [];
     const carve1 = res > 1 ? capCarve1 : [];
     for (const kAtom of capAtoms.byRes[res]) {
       if (kAtom.isTerrainOnlyOverride) {
-        if (kAtom.carryingCapacity <= EPS) continue;
         // Terrain-only fine overrides only replace carrying capacity where they
         // overlap an existing coarser claimed/populated footprint.
         let coveredAreaPx2 = 0;
         const fineCarve1 = res === 3 ? capCarve1 : [];
+        let localMineSlots = 0;
         if (res === 1) {
           for (const parent3 of activeFootprint3) {
             if (!boxesOverlap(kAtom.box, parent3.box)) continue;
             const clipped = makePolyEntry(clipConvexPolygon(kAtom.polygon, parent3.polygon));
-            if (clipped) coveredAreaPx2 += clipped.areaPx2;
+            if (!clipped) continue;
+            coveredAreaPx2 += clipped.areaPx2;
+            if (activeMines.length > 0) {
+              localMineSlots += consumeMinesInUncarvedPoly(
+                clipped,
+                [],
+                [],
+                activeMines,
+                consumedMines,
+              );
+            }
           }
           for (const parent6 of activeFootprint6) {
             if (!boxesOverlap(kAtom.box, parent6.box)) continue;
@@ -3097,6 +3276,15 @@ export function computeRegionalDemographicsSummary(
               activeFootprint3.length > 0
                 ? computeUncarvedAreaPx2(clipped, activeFootprint3, [])
                 : clipped.areaPx2;
+            if (activeMines.length > 0) {
+              localMineSlots += consumeMinesInUncarvedPoly(
+                clipped,
+                activeFootprint3,
+                [],
+                activeMines,
+                consumedMines,
+              );
+            }
           }
         } else {
           for (const parent6 of activeFootprint6) {
@@ -3107,11 +3295,23 @@ export function computeRegionalDemographicsSummary(
               fineCarve1.length > 0
                 ? computeUncarvedAreaPx2(clipped, [], fineCarve1)
                 : clipped.areaPx2;
+            if (activeMines.length > 0) {
+              localMineSlots += consumeMinesInUncarvedPoly(
+                clipped,
+                [],
+                fineCarve1,
+                activeMines,
+                consumedMines,
+              );
+            }
           }
         }
-        if (coveredAreaPx2 > AREA_EPS) {
+        if (coveredAreaPx2 > AREA_EPS && kAtom.carryingCapacity > EPS) {
+          const atomCap = kAtom.carryingCapacity * Math.min(1, coveredAreaPx2 / kAtom.areaPx2);
           ruralCarryingCapacity +=
-            kAtom.carryingCapacity * Math.min(1, coveredAreaPx2 / kAtom.areaPx2);
+            kAtom.isWaterHex || kAtom.hasMaxOverride
+              ? atomCap
+              : Math.max(0, atomCap - localMineSlots);
         }
         continue;
       }
@@ -3123,7 +3323,15 @@ export function computeRegionalDemographicsSummary(
       if (effAreaPx2 <= AREA_EPS) continue;
 
       const fraction = effAreaPx2 / kAtom.areaPx2;
-      ruralCarryingCapacity += kAtom.carryingCapacity * fraction;
+      const atomCap = kAtom.carryingCapacity * fraction;
+      const localMineSlots =
+        activeMines.length > 0
+          ? consumeMinesInUncarvedPoly(kAtom, carve3, carve1, activeMines, consumedMines)
+          : 0;
+      ruralCarryingCapacity +=
+        kAtom.isWaterHex || kAtom.hasMaxOverride
+          ? atomCap
+          : Math.max(0, atomCap - localMineSlots);
     }
   }
 
@@ -3145,10 +3353,6 @@ export function computeRegionalDemographicsSummary(
         : 0;
       if (n <= 0) continue;
       minerFamilies += n;
-      const agSlots = getMineAgCapSlotsDeducted(mine, miningRules);
-      if (agSlots > 0) {
-        ruralCarryingCapacity = Math.max(0, ruralCarryingCapacity - agSlots);
-      }
       const weight = getMineFreedomWeight(mine, miningRules);
       pooledSerfdom = addMineFreedomToSerfdom(pooledSerfdom, n, weight);
     }
@@ -3209,6 +3413,8 @@ export function evaluateHexOverlayDemographicsFast(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
   rules: DemographicRulesConfig,
+  mines: readonly MineRecord[] = [],
+  miningRules: MiningRulesConfig = DEFAULT_MINING_RULES,
 ): {
   whole: HexOverlayDemographicSample;
   halfSplit?: {
@@ -3224,16 +3430,19 @@ export function evaluateHexOverlayDemographicsFast(
   const direct = getLayerForResolution(hexLayers, resolution)[hexKey({ q, r })];
   if (direct?.demographics) {
     const demo = direct.demographics;
+    const capHexRecord = resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
     const cap = computeHexCarryingCapacity({
       coord: { q, r },
       resolution,
-      hexRecord: direct,
+      hexRecord: capHexRecord,
       hexLayers,
       domains,
       territories,
       baseConfig,
       calibration,
       rules,
+      mines,
+      miningRules,
     });
 
     if (demo.halfOverrides) {
@@ -3242,6 +3451,13 @@ export function evaluateHexOverlayDemographicsFast(
       const directPieces = territories.filter(
         (p) => p.resolution === resolution && p.q === q && p.r === r,
       );
+      const cfg = gridConfigForResolution(baseConfig, resolution);
+      const hexCenter = hexToImagePoint({ q, r }, cfg, calibration);
+      const fullVerts = getHexVertices({ q, r }, cfg, calibration);
+      const hexMines =
+        mines.length > 0 ? getMinesInHex(mines, { q, r }, baseConfig, resolution, calibration) : [];
+      const legacyHexMiners = safeNonNeg(capHexRecord.demographics?.minerFamilies);
+
       const computeHalfMax = (side: HexHalfSide): number => {
         if (
           demo.classificationOverride != null ||
@@ -3250,21 +3466,45 @@ export function evaluateHexOverlayDemographicsFast(
         ) {
           return cap.effectiveMaxRuralFamilies / 2;
         }
-        const piece =
+        let piece =
           directPieces.find(
             (p) => p.part.kind === 'half' && p.part.axis === axis && p.part.side === side,
           ) ?? directPieces.find((p) => p.part.kind === 'full');
-        const dom = piece ? domainById.get(piece.domainId) : undefined;
+        let dom = piece ? domainById.get(piece.domainId) : undefined;
+        if (!dom && resolution < 6 && territories.length > 0) {
+          const halfPoly = getHexPartPolygon(fullVerts, hexCenter, { kind: 'half', axis, side });
+          if (halfPoly.length >= 3) {
+            let cx = 0;
+            let cy = 0;
+            for (const pt of halfPoly) {
+              cx += pt.x;
+              cy += pt.y;
+            }
+            const hit = findDirectDomainAtPoint(
+              { x: cx / halfPoly.length, y: cy / halfPoly.length },
+              territories.filter((p) => p.resolution > resolution),
+              baseConfig,
+              calibration,
+            );
+            if (hit) dom = domainById.get(hit.domainId);
+          }
+        }
         const sideClass: DomainClassification = dom
           ? dom.classification
-          : direct.civilized
+          : capHexRecord.civilized
             ? 'civilized'
             : 'outlands';
         const sideBaseCap = safeNonNeg(rules.growthLimitsPer6Mi[sideClass]);
         const littoralFactor = 1 + cap.littoralBonusHexUnits;
         const halfGross =
           sideBaseCap * cap.areaScaleFactor * littoralFactor * cap.riverMultiplier * 0.5;
-        return Math.max(0, roundToTwo(halfGross - cap.minerFamiliesDeducted * 0.5));
+        let sideMineSlots = legacyHexMiners * 0.5;
+        for (const m of hexMines) {
+          if (resolveHalfSideForPoint({ x: m.x, y: m.y }, hexCenter, axis) === side) {
+            sideMineSlots += getMineAgCapSlotsDeducted(m, miningRules);
+          }
+        }
+        return Math.max(0, roundToTwo(halfGross - sideMineSlots));
       };
 
       const negHalfMax = computeHalfMax('negative');
@@ -3329,8 +3569,7 @@ export function evaluateHexOverlayDemographicsFast(
     return null;
   }
 
-  const capHexRecord =
-    direct ?? resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
+  const capHexRecord = resolveHexRecordForCap({ q, r }, resolution, hexLayers, baseConfig, calibration);
   const cap = computeHexCarryingCapacity({
     coord: { q, r },
     resolution,
@@ -3341,6 +3580,8 @@ export function evaluateHexOverlayDemographicsFast(
     baseConfig,
     calibration,
     rules,
+    mines,
+    miningRules,
   });
 
   const churchSharePct =

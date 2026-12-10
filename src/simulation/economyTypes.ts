@@ -1,4 +1,4 @@
-import type { HexResolutionMiles } from '../campaign/hexData';
+import type { HexResolutionMiles, TerrainType } from '../campaign/hexData';
 import type { HexSplitAxis } from '../geometry/polygonIntersection';
 
 // ---------------------------------------------------------------------------
@@ -73,6 +73,101 @@ export interface TerrainLandValueDice {
   max: number;
   expected: number;
   isRiverOverride: boolean;
+}
+
+/**
+ * Returns the C1028 Terrain × River Land Value dice specification (RULES.md §3.2; BtA p. 177).
+ * - `water`: `null` (0 gp/fam)
+ * - Any non-water terrain + `hasRiver`: `2d3+3` (overrides base terrain dice)
+ * - `farmland | plains | forest | dense_forest | scrubland` (or unset + `civilized`): `3d3`
+ * - `hills | jungle | marsh`: `2d4`
+ * - `wasteland | desert | mountains | tundra`: `2d3`
+ * - Unset (`terrain === null && !hasRiver && !civilized`): `null`
+ */
+export function getTerrainLandValueDice(
+  terrain: TerrainType | null,
+  hasRiver: boolean,
+  civilized = false,
+): TerrainLandValueDice | null {
+  if (terrain === 'water') {
+    return null;
+  }
+
+  if (hasRiver) {
+    return {
+      count: 2,
+      sides: 3,
+      bonus: 3,
+      label: '2d3+3',
+      min: 5,
+      max: 9,
+      expected: 7,
+      isRiverOverride: true,
+    };
+  }
+
+  if (terrain === null) {
+    if (civilized) {
+      return {
+        count: 3,
+        sides: 3,
+        bonus: 0,
+        label: '3d3',
+        min: 3,
+        max: 9,
+        expected: 6,
+        isRiverOverride: false,
+      };
+    }
+    return null;
+  }
+
+  switch (terrain) {
+    case 'farmland':
+    case 'plains':
+    case 'forest':
+    case 'dense_forest':
+    case 'scrubland':
+      return {
+        count: 3,
+        sides: 3,
+        bonus: 0,
+        label: '3d3',
+        min: 3,
+        max: 9,
+        expected: 6,
+        isRiverOverride: false,
+      };
+
+    case 'hills':
+    case 'jungle':
+    case 'marsh':
+      return {
+        count: 2,
+        sides: 4,
+        bonus: 0,
+        label: '2d4',
+        min: 2,
+        max: 8,
+        expected: 5,
+        isRiverOverride: false,
+      };
+
+    case 'wasteland':
+    case 'desert':
+    case 'mountains':
+    case 'tundra':
+      return {
+        count: 2,
+        sides: 3,
+        bonus: 0,
+        label: '2d3',
+        min: 2,
+        max: 6,
+        expected: 4,
+        isRiverOverride: false,
+      };
+  }
 }
 
 export interface HexLandValueBreakdown {
@@ -274,9 +369,9 @@ export interface DomainFiscalLedger {
   domainPaidLiturgyUrbanFamilies: number;
   /** Free miner families across the domain's hexes (Stage 9 hook). */
   minerFamilies: number;
-  /** Total families in domain garrison base = rural + included urban + miners. */
+  /** Total direct domain families = rural + included urban + miners (unfortified <75 hamlets are excluded from fiscal garrison/tribute bases). */
   totalFamilies: number;
-  /** Weighted average effective LV across serf-equivalent families (null if serfEquivalent === 0). */
+  /** Weighted average effective LV across serf-equivalent families before Transitional half-LV discount (null if serfEquivalent === 0). */
   weightedAverageLV: number | null;
   /** RR p. 354: Rural families exceeding 125/6-mi hex in a Transitional domain (0 for non-transitional). */
   transitionalExcessRuralFamilies?: number;

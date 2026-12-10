@@ -1,4 +1,5 @@
 import {
+  getLayerForResolution,
   hexKey,
   type HexResolutionMiles,
   type MultiscaleHexLayers,
@@ -10,19 +11,22 @@ import {
   type SettlementRecord,
 } from '../campaign/worldEntities';
 import {
+  hexToImagePoint,
   imagePointToHex,
   type AxialCoord,
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
-import { resolveHexAtResolution } from '../geometry/multiscale';
+import { gridConfigForResolution, resolveHexAtResolution } from '../geometry/multiscale';
 import {
   findDirectDomainAtPoint,
+  resolveHalfSideForPoint,
+  sanitizeDomainFiscalSettings,
   type DomainRecord,
   type DomainTerritoryPiece,
 } from '../politics/domains';
 import {
-  createDefaultDomainFiscalSettings,
+  getTerrainLandValueDice,
   type DomainFiscalSettings,
   type HexOreMode,
 } from './economyTypes';
@@ -39,11 +43,16 @@ import {
   type MiningRulesConfig,
   type WoodlandCoppiceStatus,
 } from './miningTypes';
+import { mulberry32 } from './prng';
 
 const EPS = 1e-9;
 
 function normalizeZero(n: number): number {
   return Math.abs(n) < EPS ? 0 : n;
+}
+
+function normalizeAssignedFamilies(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
 }
 
 function roundToTwo(n: number): number {
@@ -144,7 +153,7 @@ export function getMineAgCapSlotsDeducted(
   mine: Pick<MineRecord, 'laborRegime' | 'assignedFamilies'>,
   rules: MiningRulesConfig = DEFAULT_MINING_RULES,
 ): number {
-  const n = Number.isFinite(mine.assignedFamilies) ? Math.max(0, mine.assignedFamilies) : 0;
+  const n = normalizeAssignedFamilies(mine.assignedFamilies);
   if (n === 0) return 0;
   switch (mine.laborRegime) {
     case 'dwarf_bta':
@@ -243,16 +252,6 @@ export function createDefaultMineRecord(params: {
 // ---------------------------------------------------------------------------
 // 2. Seeded Capacity & Reserves Roller (BtA Table 5 + 0.5x Human Scaling)
 // ---------------------------------------------------------------------------
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function rollExplodingDie(rng: () => number, sides: number, maxExplosions = 5): number {
   let total = 0;
@@ -356,7 +355,7 @@ export function evaluateWoodlandCoppice(
   despoilingMonthlyUnits: number;
 } {
   const meta = MINE_DEPOSIT_BY_ID[mine.depositType];
-  const n = Math.max(0, mine.assignedFamilies);
+  const n = normalizeAssignedFamilies(mine.assignedFamilies);
   const regimeFactor = mine.laborRegime === 'human_seasonal' ? 0.5 : 1.0;
 
   if (!rules.enableDespoiling || n === 0) {
@@ -380,11 +379,12 @@ export function evaluateWoodlandCoppice(
   let hexSmelterFtEquivTotal = 0;
   for (const other of allMines) {
     const otherMeta = MINE_DEPOSIT_BY_ID[other.depositType];
-    if (!otherMeta.isSmelted || other.assignedFamilies <= 0) continue;
+    const otherN = normalizeAssignedFamilies(other.assignedFamilies);
+    if (!otherMeta.isSmelted || otherN <= 0) continue;
     const otherCoord = imagePointToHex({ x: other.x, y: other.y }, baseConfig, calibration);
     if (hexKey(otherCoord) === coordKey) {
       const f = other.laborRegime === 'human_seasonal' ? 0.5 : 1.0;
-      hexSmelterFtEquivTotal += other.assignedFamilies * f;
+      hexSmelterFtEquivTotal += otherN * f;
     }
   }
   hexSmelterFtEquivTotal = normalizeZero(hexSmelterFtEquivTotal);
@@ -438,28 +438,37 @@ export function evaluateWoodlandCoppice(
 // 4. Authoritative Per-Mine Fiscal & Demographic Evaluator
 // ---------------------------------------------------------------------------
 
-function fallbackExpectedTerrainLV(terrain: TerrainType | null, hasRiver: boolean): number {
-  if (terrain === 'water') return 0;
-  if (hasRiver) return 7; // 2d3+3 expected
-  switch (terrain) {
-    case 'farmland':
-    case 'plains':
-      return 6; // 3d3
-    case 'forest':
-    case 'hills':
-    case 'scrubland':
-    case 'jungle':
-      return 5; // 2d4
-    case 'mountains':
-    case 'marsh':
-    case 'desert':
-    case 'tundra':
-    case 'dense_forest':
-    case 'wasteland':
-      return 4; // 2d3
-    default:
-      return 6;
+function resolveSurfaceChurchShareAtPoint(
+  point: { x: number; y: number },
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+): number {
+  for (const res of [1, 3, 6] as const) {
+    const cfg = gridConfigForResolution(baseConfig, res);
+    const coord = imagePointToHex(point, cfg, calibration);
+    const rec = getLayerForResolution(hexLayers, res)[hexKey(coord)];
+    const demo = rec?.demographics;
+    if (!demo) continue;
+
+    let profile = demo.whole;
+    if (demo.halfOverrides) {
+      const center = hexToImagePoint(coord, cfg, calibration);
+      const side = resolveHalfSideForPoint(point, center, demo.halfOverrides.axis);
+      profile = demo.halfOverrides[side];
+    }
+
+    if (profile.churchMode === 'families') {
+      const rural = Number.isFinite(profile.ruralFamilies) ? Math.max(0, profile.ruralFamilies) : 0;
+      const church = Number.isFinite(profile.churchFamilies)
+        ? Math.max(0, profile.churchFamilies)
+        : 0;
+      return rural > 0 ? Math.max(0, Math.min(1, church / rural)) : 0;
+    }
+    const pct = Number.isFinite(profile.churchSharePct) ? profile.churchSharePct : 0;
+    return Math.max(0, Math.min(1, pct / 100));
   }
+  return 0;
 }
 
 export interface EvaluateMineContext {
@@ -508,7 +517,11 @@ export function evaluateMine(
         const base =
           storedLv?.baseRoll !== null && storedLv?.baseRoll !== undefined
             ? storedLv.baseRoll
-            : fallbackExpectedTerrainLV(resolvedHex.record.terrain, Boolean(resolvedHex.record.hasRiver));
+            : (getTerrainLandValueDice(
+                resolvedHex.record.terrain,
+                Boolean(resolvedHex.record.hasRiver),
+                Boolean(resolvedHex.record.civilized),
+              )?.expected ?? 0);
         const improved = Math.min(9, base + (storedLv?.improvementBonus ?? 0));
         const effectiveLV =
           storedLv?.landValueOverride !== null && storedLv?.landValueOverride !== undefined
@@ -533,14 +546,13 @@ export function evaluateMine(
       ? mine.regalianDomainId
       : territorialDomainId;
 
-  // Resolve surface church share from enclosing hex demographics
-  const hexDemo = resolvedHex.record.demographics?.whole;
-  const hexChurchShare =
-    hexDemo && hexDemo.ruralFamilies > 0 && hexDemo.churchMode === 'families'
-      ? Math.max(0, Math.min(1, hexDemo.churchFamilies / hexDemo.ruralFamilies))
-      : hexDemo
-        ? Math.max(0, Math.min(1, hexDemo.churchSharePct / 100))
-        : 0;
+  // Resolve surface church share from finest enclosing hex/half demographics at (mine.x, mine.y)
+  const hexChurchShare = resolveSurfaceChurchShareAtPoint(
+    { x: mine.x, y: mine.y },
+    context.hexLayers,
+    context.baseConfig,
+    context.calibration,
+  );
 
   let surfaceOwnerDomainId: string | null = territorialDomainId;
   let churchSurfaceShare = hexChurchShare;
@@ -555,8 +567,7 @@ export function evaluateMine(
     churchSurfaceShare = 0;
   }
 
-  const fiscal: DomainFiscalSettings =
-    territorialDomain?.fiscal ?? createDefaultDomainFiscalSettings();
+  const fiscal: DomainFiscalSettings = sanitizeDomainFiscalSettings(territorialDomain?.fiscal);
   const G = fiscal.garrisonRateGp;
   const L = fiscal.liturgyRateGp;
   const Ti = fiscal.titheRateGp;
@@ -564,7 +575,7 @@ export function evaluateMine(
   const C_comm = L + Ti + U;
   const T = fiscal.ruralTaxRateGp;
 
-  const N = Number.isFinite(mine.assignedFamilies) ? Math.max(0, Math.floor(mine.assignedFamilies)) : 0;
+  const N = normalizeAssignedFamilies(mine.assignedFamilies);
   const isHuman =
     mine.laborRegime === 'human_full_time' || mine.laborRegime === 'human_seasonal';
   const isSeasonal = mine.laborRegime === 'human_seasonal';
@@ -703,7 +714,9 @@ export function evaluateMine(
     mine.industrialImprovementBonus > improvementCapGp
   ) {
     warnings.push(
-      `Industrial improvement clamped to +${improvementCapGp} gp (human water-powered blast furnaces & stamp-mills disabled in campaign timeline).`,
+      rules.humanHydraulicTechUnlocked
+        ? `Industrial improvement clamped to +${improvementCapGp} gp (maximum human full-time hydraulic cap).`
+        : `Industrial improvement clamped to +${improvementCapGp} gp (human water-powered blast furnaces & stamp-mills disabled in campaign timeline).`,
     );
   }
   if (effectiveCharterTier === 4 && !mine.linkedSettlementId) {
@@ -764,7 +777,7 @@ export function evaluateMine(
       privateGewerkenSurplusGp: 0,
       freeholderXpAdjustmentGp: 0,
       totalXpIncomeGp: 0,
-      isOverridden: mine.manualRevenueOverrideGp !== null,
+      isOverridden: false,
       formulaSummary: '0 assigned families -> 0 gp/mo',
       warnings,
       sourceRef: 'BtA pp. 211–221; JJ p. 406, 434; C1028 HUMAN_MINING_AND_BERGRECHT.md',
@@ -852,9 +865,12 @@ export function evaluateMine(
     secularSurfaceErbkuxGp = normalizeZero(surfaceErbkuxOrGaleTotalGp - churchSurfaceErbkuxGp);
 
     const regalianTotal = normalizeZero(regalianZehntGp + regalianMintPreemptionGp);
-    const regalianUnified = regalianDomainId === territorialDomainId;
+    const regalianUnified =
+      territorialDomainId !== null && regalianDomainId === territorialDomainId;
     const surfaceUnified =
-      surfaceOwnerDomainId !== null && surfaceOwnerDomainId === territorialDomainId;
+      territorialDomainId !== null &&
+      surfaceOwnerDomainId !== null &&
+      surfaceOwnerDomainId === territorialDomainId;
 
     // Territorial lord always collects rural tax T on freeholder miners, plus unified regalian/surface shares
     territorialDirectGrossGp = normalizeZero(
@@ -863,8 +879,7 @@ export function evaluateMine(
         (surfaceUnified ? secularSurfaceErbkuxGp : 0),
     );
     externalRegalianRevenueGp = regalianUnified ? 0 : regalianTotal;
-    externalSurfaceRevenueGp =
-      surfaceUnified || surfaceOwnerDomainId === null ? 0 : secularSurfaceErbkuxGp;
+    externalSurfaceRevenueGp = surfaceUnified ? 0 : secularSurfaceErbkuxGp;
 
     // Ruler pays Garrison ONLY; Knappschaft & Church/Poor Freikuxe cover Lit/Tithe/Upkeep
     territorialLiturgyExpenseGp = 0;
@@ -900,7 +915,13 @@ export function evaluateMine(
 
   const freeholderXpAdjustmentGp = normalizeZero(privateGewerkenSurplusGp);
   const totalXpIncomeGp = isOverridden
-    ? normalizeZero(territorialNetCashGp + freeholderXpAdjustmentGp)
+    ? normalizeZero(
+        territorialNetCashGp +
+          externalRegalianRevenueGp +
+          externalSurfaceRevenueGp +
+          churchSurfaceErbkuxGp +
+          freeholderXpAdjustmentGp,
+      )
     : normalizeZero(totalEconomicSurplusGp);
 
   const tierLabel = BERGRECHT_CHARTER_BY_TIER[effectiveCharterTier].shortLabel;

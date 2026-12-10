@@ -556,6 +556,8 @@ export function App() {
         hexGridConfig,
         calibration,
         demographicRules,
+        mines,
+        miningRules,
       );
       cache.set(k, res);
       return res;
@@ -568,6 +570,8 @@ export function App() {
     hexGridConfig,
     calibration,
     demographicRules,
+    mines,
+    miningRules,
   ]);
 
   const sampleOverlayEconomy = useMemo(() => {

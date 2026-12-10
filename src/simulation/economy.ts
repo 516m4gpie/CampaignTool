@@ -21,10 +21,7 @@ import {
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
-import {
-  gridConfigForResolution,
-  resolveOverlayRecordFast,
-} from '../geometry/multiscale';
+import { gridConfigForResolution } from '../geometry/multiscale';
 import {
   boxesOverlap,
   clipConvexPolygon,
@@ -67,6 +64,7 @@ import {
   STRONGHOLD_MAINTENANCE_RATE_MONTHLY,
   computeMinimumStrongholdValueGp,
   createDefaultHexLandValueData,
+  getTerrainLandValueDice,
   type DomainFiscalLedger,
   type DomainFiscalSettings,
   type HexLandValueBreakdown,
@@ -78,7 +76,6 @@ import {
   type JjOreGrade,
   type SerfFreeholderEquivalence,
   type SettlementFiscalLineItem,
-  type TerrainLandValueDice,
 } from './economyTypes';
 import { evaluateMine } from './mining';
 import {
@@ -88,6 +85,7 @@ import {
   type MineRecord,
   type MiningRulesConfig,
 } from './miningTypes';
+import { hashFnv1a32, mulberry32 } from './prng';
 
 // Re-export all Stage 10 economic contracts and constants
 export * from './economyTypes';
@@ -123,126 +121,8 @@ function formatCompact(value: number): string {
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic Seeded PRNG (FNV-1a 32-bit + Mulberry32)
-// ---------------------------------------------------------------------------
-
-function hashFnv1a32(input: string): number {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return hash >>> 0;
-}
-
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-// ---------------------------------------------------------------------------
 // 1. Hex Land Value Dice, Seeded Roll & Evaluation (RULES.md §3.2)
 // ---------------------------------------------------------------------------
-
-/**
- * Returns the C1028 Terrain × River Land Value dice specification (RULES.md §3.2; BtA p. 177).
- * - `water`: `null` (0 gp/fam)
- * - Any non-water terrain + `hasRiver`: `2d3+3` (overrides base terrain dice)
- * - `farmland | plains | forest | dense_forest | scrubland` (or unset + `civilized`): `3d3`
- * - `hills | jungle | marsh`: `2d4`
- * - `wasteland | desert | mountains | tundra`: `2d3`
- * - Unset (`terrain === null && !hasRiver && !civilized`): `null`
- */
-export function getTerrainLandValueDice(
-  terrain: TerrainType | null,
-  hasRiver: boolean,
-  civilized = false,
-): TerrainLandValueDice | null {
-  if (terrain === 'water') {
-    return null;
-  }
-
-  if (hasRiver) {
-    return {
-      count: 2,
-      sides: 3,
-      bonus: 3,
-      label: '2d3+3',
-      min: 5,
-      max: 9,
-      expected: 7,
-      isRiverOverride: true,
-    };
-  }
-
-  if (terrain === null) {
-    if (civilized) {
-      return {
-        count: 3,
-        sides: 3,
-        bonus: 0,
-        label: '3d3',
-        min: 3,
-        max: 9,
-        expected: 6,
-        isRiverOverride: false,
-      };
-    }
-    return null;
-  }
-
-  switch (terrain) {
-    case 'farmland':
-    case 'plains':
-    case 'forest':
-    case 'dense_forest':
-    case 'scrubland':
-      return {
-        count: 3,
-        sides: 3,
-        bonus: 0,
-        label: '3d3',
-        min: 3,
-        max: 9,
-        expected: 6,
-        isRiverOverride: false,
-      };
-
-    case 'hills':
-    case 'jungle':
-    case 'marsh':
-      return {
-        count: 2,
-        sides: 4,
-        bonus: 0,
-        label: '2d4',
-        min: 2,
-        max: 8,
-        expected: 5,
-        isRiverOverride: false,
-      };
-
-    case 'wasteland':
-    case 'desert':
-    case 'mountains':
-    case 'tundra':
-      return {
-        count: 2,
-        sides: 3,
-        bonus: 0,
-        label: '2d3',
-        min: 2,
-        max: 6,
-        expected: 4,
-        isRiverOverride: false,
-      };
-  }
-}
 
 /**
  * Deterministically rolls base hex Land Value using FNV-1a + Mulberry32 seeded by
@@ -328,45 +208,40 @@ function resolveHexTerrainAndLandValue(
   const key = hexKey(cleanCoord);
   const direct = getLayerForResolution(hexLayers, resolution)[key] ?? null;
 
-  // Fast terrain/river/civilized resolution: direct record first, falling back to coarser parent
-  // if no direct record exists OR if direct record left terrain/river/civilized all unset.
-  let terrain: TerrainType | null = direct?.terrain ?? null;
-  let hasRiver = Boolean(direct?.hasRiver);
-  let civilized = Boolean(direct?.civilized);
+  const center =
+    resolution < 6
+      ? hexToImagePoint(cleanCoord, gridConfigForResolution(baseConfig, resolution), calibration)
+      : null;
+  const rec3: HexRecord | null =
+    resolution === 1 && center && Object.keys(hexLayers.hexes3mi).length > 0
+      ? (hexLayers.hexes3mi[
+          hexKey(imagePointToHex(center, gridConfigForResolution(baseConfig, 3), calibration))
+        ] ?? null)
+      : null;
+  const rec6: HexRecord | null =
+    resolution < 6 && center && Object.keys(hexLayers.hexes6mi).length > 0
+      ? (hexLayers.hexes6mi[
+          hexKey(imagePointToHex(center, gridConfigForResolution(baseConfig, 6), calibration))
+        ] ?? null)
+      : null;
 
-  if (!direct || (terrain === null && !hasRiver && !civilized && resolution < 6)) {
-    const resolved = resolveOverlayRecordFast(
-      cleanCoord,
-      resolution,
-      hexLayers,
-      baseConfig,
-      calibration,
-    );
-    if (!direct && resolved) {
-      terrain = resolved.record.terrain;
-      hasRiver = resolved.record.hasRiver;
-      civilized = resolved.record.civilized;
-    } else if (direct && resolution < 6) {
-      const center = hexToImagePoint(
-        cleanCoord,
-        gridConfigForResolution(baseConfig, resolution),
-        calibration,
-      );
-      let parentRec: HexRecord | null = null;
-      if (resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0) {
-        const p3 = imagePointToHex(center, gridConfigForResolution(baseConfig, 3), calibration);
-        parentRec = hexLayers.hexes3mi[hexKey(p3)] ?? null;
-      }
-      if (!parentRec && Object.keys(hexLayers.hexes6mi).length > 0) {
-        const p6 = imagePointToHex(center, gridConfigForResolution(baseConfig, 6), calibration);
-        parentRec = hexLayers.hexes6mi[hexKey(p6)] ?? null;
-      }
-      if (parentRec) {
-        terrain = parentRec.terrain;
-        hasRiver = parentRec.hasRiver;
-        civilized = parentRec.civilized;
-      }
-    }
+  // Property-by-property inheritance down 1-mi -> 3-mi -> 6-mi:
+  // - If a layer explicitly overrides `terrain !== null`, its own `hasRiver`/`civilized` flags govern
+  //   (matching `resolveHexRecordForCap` in demographics.ts).
+  // - If a fine HexRecord has `terrain === null` (e.g. demographics/notes-only), inherit from coarser layers.
+  const terrain: TerrainType | null =
+    direct?.terrain ?? rec3?.terrain ?? rec6?.terrain ?? null;
+  let hasRiver: boolean;
+  let civilized: boolean;
+  if (direct && direct.terrain !== null) {
+    hasRiver = Boolean(direct.hasRiver);
+    civilized = Boolean(direct.civilized);
+  } else if (rec3 && rec3.terrain !== null) {
+    hasRiver = Boolean(direct?.hasRiver || rec3.hasRiver);
+    civilized = Boolean(direct?.civilized || rec3.civilized);
+  } else {
+    hasRiver = Boolean(direct?.hasRiver || rec3?.hasRiver || rec6?.hasRiver);
+    civilized = Boolean(direct?.civilized || rec3?.civilized || rec6?.civilized);
   }
 
   // Land value data resolution: direct first, then coarser layer (1m -> 3m -> 6m) at hex center
@@ -379,41 +254,23 @@ function resolveHexTerrainAndLandValue(
       isInherited: false,
     };
   }
-
-  if (resolution < 6) {
-    const center = hexToImagePoint(
-      cleanCoord,
-      gridConfigForResolution(baseConfig, resolution),
-      calibration,
-    );
-
-    if (resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0) {
-      const p3 = imagePointToHex(center, gridConfigForResolution(baseConfig, 3), calibration);
-      const rec3 = hexLayers.hexes3mi[hexKey(p3)];
-      if (rec3?.landValue != null) {
-        return {
-          terrain,
-          hasRiver,
-          civilized,
-          lvData: rec3.landValue,
-          isInherited: true,
-        };
-      }
-    }
-
-    if (Object.keys(hexLayers.hexes6mi).length > 0) {
-      const p6 = imagePointToHex(center, gridConfigForResolution(baseConfig, 6), calibration);
-      const rec6 = hexLayers.hexes6mi[hexKey(p6)];
-      if (rec6?.landValue != null) {
-        return {
-          terrain,
-          hasRiver,
-          civilized,
-          lvData: rec6.landValue,
-          isInherited: true,
-        };
-      }
-    }
+  if (rec3?.landValue != null) {
+    return {
+      terrain,
+      hasRiver,
+      civilized,
+      lvData: rec3.landValue,
+      isInherited: true,
+    };
+  }
+  if (rec6?.landValue != null) {
+    return {
+      terrain,
+      hasRiver,
+      civilized,
+      lvData: rec6.landValue,
+      isInherited: true,
+    };
   }
 
   return {
@@ -1258,8 +1115,10 @@ export function computeDomainEconomies(params: {
           const terrGross = ev.isOverridden
             ? normalizeZero(ev.territorialNetCashGp + ev.territorialTotalExpenseGp)
             : ev.territorialDirectGrossGp;
-          const regUnified = ev.regalianDomainId === ev.territorialDomainId;
+          const regUnified =
+            !ev.isOverridden && ev.regalianDomainId === ev.territorialDomainId;
           const surfUnified =
+            !ev.isOverridden &&
             ev.surfaceOwnerDomainId !== null &&
             ev.surfaceOwnerDomainId === ev.territorialDomainId;
 
@@ -1412,22 +1271,29 @@ export function computeDomainEconomies(params: {
 
   // 4c. Stage 7 Feudal Realm Network (bottom-up tribute 18×F^0.6 & RR p. 347 inefficiency)
   const directMetricsByDomainId = new Map<string, DomainFeudalDirectMetrics>();
+  const transitionalAdjByDomainId = new Map<
+    string,
+    ReturnType<typeof computeTransitionalRuralLandAdjustment>
+  >();
   for (const domain of domains) {
     const acc = accByDomain.get(domain.id)!;
     const fiscal = acc.fiscal;
     const rFam = acc.ruralFamilies <= EPS ? 0 : normalizeZero(acc.ruralFamilies);
     const sEq = acc.serfEquivalent <= EPS ? 0 : normalizeZero(acc.serfEquivalent);
     const uFam = acc.urbanFamilies;
-    const mFam = normalizeZero(
-      (acc.hexMinerFamilies <= EPS ? 0 : acc.hexMinerFamilies) +
-        (acc.mineRecordFamilies <= EPS ? 0 : acc.mineRecordFamilies),
-    );
+    const fiscalUFam = acc.fiscalUrbanFamilies;
+    const hexMFam = acc.hexMinerFamilies <= EPS ? 0 : normalizeZero(acc.hexMinerFamilies);
+    const mineRecFam = acc.mineRecordFamilies <= EPS ? 0 : normalizeZero(acc.mineRecordFamilies);
+    const mFam = normalizeZero(hexMFam + mineRecFam);
+    const rawRuralLandRev =
+      acc.ruralLandRevenueGp <= EPS ? 0 : normalizeZero(acc.ruralLandRevenueGp);
     const transAdj = computeTransitionalRuralLandAdjustment(
       domain,
       rFam,
-      acc.ruralLandRevenueGp,
+      rawRuralLandRev,
       acc.effectiveSixMileHexes,
     );
+    transitionalAdjByDomainId.set(domain.id, transAdj);
     const directGross = normalizeZero(
       transAdj.adjustedRuralLandRevGp +
         fiscal.manualMiningRevenueGp +
@@ -1439,6 +1305,25 @@ export function computeDomainEconomies(params: {
         acc.tradeRevenueGp +
         acc.monopolyRevenueGp,
     );
+    const garrisonBase = rFam + fiscalUFam + hexMFam;
+    const titheBase = sEq + fiscalUFam + hexMFam;
+    const totalStronghold = normalizeZero(acc.settlementStrongholdValueGp + fiscal.strongholdValueGp);
+    const strongholdMaint =
+      totalStronghold > 0 ? normalizeZero(totalStronghold * STRONGHOLD_MAINTENANCE_RATE_MONTHLY) : 0;
+    const directExpensesBeforeTribute = normalizeZero(
+      garrisonBase * fiscal.garrisonRateGp +
+        acc.miningGarrisonExpenseGp +
+        sEq * fiscal.liturgyRateGp +
+        acc.domainPaidLiturgyUrbanFamilies * fiscal.liturgyRateGp +
+        hexMFam * fiscal.liturgyRateGp +
+        acc.miningLiturgyExpenseGp +
+        titheBase * fiscal.titheRateGp +
+        acc.miningTitheExpenseGp +
+        titheBase * fiscal.upkeepRateGp +
+        acc.miningUpkeepExpenseGp +
+        strongholdMaint,
+    );
+    const directNetBeforeTribute = normalizeZero(directGross - directExpensesBeforeTribute);
     let maxUrbanSettlementFamilies = 0;
     for (const s of acc.includedSettlements) {
       if (s.urbanFamilies > maxUrbanSettlementFamilies) {
@@ -1446,10 +1331,10 @@ export function computeDomainEconomies(params: {
       }
     }
     directMetricsByDomainId.set(domain.id, {
-      directFamilies: normalizeZero(rFam + uFam + mFam),
+      directFamilies: normalizeZero(rFam + fiscalUFam + mFam),
       directSixMileHexes: normalizeZero(acc.effectiveSixMileHexes),
       directGrossRevenueGp: directGross,
-      directNetIncomeBeforeTributeGp: directGross,
+      directNetIncomeBeforeTributeGp: directNetBeforeTribute,
       directRuralFamilies: rFam,
       directUrbanFamilies: uFam,
       maxUrbanSettlementFamilies,
@@ -1487,15 +1372,17 @@ export function computeDomainEconomies(params: {
 
     const rawRuralLandRevenueGp =
       acc.ruralLandRevenueGp <= EPS ? 0 : normalizeZero(acc.ruralLandRevenueGp);
-    const transitionalRuralAdj = computeTransitionalRuralLandAdjustment(
-      domain,
-      ruralFamilies,
-      rawRuralLandRevenueGp,
-      acc.effectiveSixMileHexes,
-    );
+    const transitionalRuralAdj =
+      transitionalAdjByDomainId.get(domain.id) ??
+      computeTransitionalRuralLandAdjustment(
+        domain,
+        ruralFamilies,
+        rawRuralLandRevenueGp,
+        acc.effectiveSixMileHexes,
+      );
     const ruralLandRevenueGp = transitionalRuralAdj.adjustedRuralLandRevGp;
     const weightedAverageLV =
-      serfEquivalent > EPS ? normalizeZero(ruralLandRevenueGp / serfEquivalent) : null;
+      serfEquivalent > EPS ? normalizeZero(rawRuralLandRevenueGp / serfEquivalent) : null;
 
     // Secular Revenue
     const manualMiningRevenueGp = normalizeZero(fiscal.manualMiningRevenueGp);
