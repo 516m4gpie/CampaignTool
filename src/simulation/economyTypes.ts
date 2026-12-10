@@ -191,6 +191,8 @@ export interface HexLandValueBreakdown {
   oreFeatureCount: number;
   /** Effective ore grade when oreMode === 'jj_lv_bonus' and oreFeatureCount > 0. */
   oreGrade: JjOreGrade | null;
+  /** Configured per-hex JJ ore grade setting (null = 'auto'), preserving inheritance accurately. */
+  jjOreGradeSetting: JjOreGrade | null;
   /** Effective positive LV delta from JJ p. 63 ore bonus (>= 0). */
   oreBonus: number;
   /** Raw improvement bonus requested (0..3). */

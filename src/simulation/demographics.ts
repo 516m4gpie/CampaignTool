@@ -1,6 +1,7 @@
 import {
   createDefaultHexRecord,
   getLayerForResolution,
+  hasAnyKeys,
   hexKey,
   parseHexKey,
   type HexRecord,
@@ -39,6 +40,8 @@ import type { Point } from '../map/viewport';
 import {
   findDirectDomainAtPoint,
   formatHexPartLabel,
+  getDirectTerritoriesInHex,
+  getDomainMapCached,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
   resolveHalfSideForPoint,
@@ -1089,7 +1092,7 @@ export function computeHexCarryingCapacity(params: {
 
   const q = normalizeZero(coord.q);
   const r = normalizeZero(coord.r);
-  const domainById = new Map(domains.map((d) => [d.id, d]));
+  const domainById = getDomainMapCached(domains);
 
   let classification: DomainClassification;
   let classificationSource: 'hex_override' | 'domain' | 'civilized_default';
@@ -1100,12 +1103,8 @@ export function computeHexCarryingCapacity(params: {
     classificationSource = 'hex_override';
     baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
   } else {
-    const directPieces = territories.filter(
-      (p) =>
-        p.resolution === resolution &&
-        p.q === q &&
-        p.r === r &&
-        domainById.has(p.domainId),
+    const directPieces = getDirectTerritoriesInHex({ q, r }, resolution, territories).filter(
+      (p) => domainById.has(p.domainId),
     );
 
     if (directPieces.length >= 2) {
@@ -1590,14 +1589,14 @@ export function resolveHexRecordForCap(
   const center = hexToImagePoint(cleanCoord, activeCfg, calibration);
 
   let rec3: HexRecord | null = null;
-  if (resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0) {
+  if (resolution === 1 && hasAnyKeys(hexLayers.hexes3mi)) {
     const cfg3 = gridConfigForResolution(baseConfig, 3);
     const p3 = imagePointToHex(center, cfg3, calibration);
     rec3 = hexLayers.hexes3mi[hexKey(p3)] ?? null;
   }
 
   let rec6: HexRecord | null = null;
-  if (Object.keys(hexLayers.hexes6mi).length > 0) {
+  if (hasAnyKeys(hexLayers.hexes6mi)) {
     const cfg6 = gridConfigForResolution(baseConfig, 6);
     const p6 = imagePointToHex(center, cfg6, calibration);
     rec6 = hexLayers.hexes6mi[hexKey(p6)] ?? null;
@@ -1975,98 +1974,6 @@ function buildCapacityAtoms(
   return { byRes, cellKeysByRes, loneHalfPolysByRes };
 }
 
-/**
- * Evaluates exact area-weighted rural demographics from coarser layers (`res > targetResolution`)
- * clipped to an arbitrary convex query polygon `queryPoly`.
- */
-function sampleCoarserDemographicsInPolygon(
-  queryPoly: PolyEntry,
-  targetResolution: HexResolutionMiles,
-  demoAtoms: {
-    byRes: Record<HexResolutionMiles, DemographicAtom[]>;
-    cellKeysByRes: Record<HexResolutionMiles, Set<string>>;
-  },
-  baseConfig: HexGridConfig,
-  calibration: ScaleCalibration,
-): {
-  ruralFamilies: number;
-  churchFamilies: number;
-  secularFamilies: number;
-  secularSerfdom: SerfdomCounts;
-  churchSerfdom: SerfdomCounts;
-  pooledSerfdom: SerfdomCounts;
-  raceComposition: RaceComposition;
-} {
-  let ruralFamilies = 0;
-  let churchFamilies = 0;
-  let secularFamilies = 0;
-  let secularSerfdom = createZeroSerfdomCounts();
-  let churchSerfdom = createZeroSerfdomCounts();
-  let pooledSerfdom = createZeroSerfdomCounts();
-  const raceEntries: Array<{ weight: number; composition: RaceComposition }> = [];
-  const fallbackRaceEntries: Array<{ weight: number; composition: RaceComposition }> = [];
-
-  const coarserResolutions: HexResolutionMiles[] =
-    targetResolution === 1 ? [3, 6] : targetResolution === 3 ? [6] : [];
-
-  const carve3For6 =
-    targetResolution === 1
-      ? buildDisjointCarvingAtResolution(3, demoAtoms.cellKeysByRes[3], [], baseConfig, calibration)
-      : [];
-
-  for (const res of coarserResolutions) {
-    const carve3 = res === 6 ? carve3For6 : [];
-    for (const atom of demoAtoms.byRes[res]) {
-      if (!boxesOverlap(queryPoly.box, atom.box)) continue;
-      const clipped = clipConvexPolygon(queryPoly.polygon, atom.polygon);
-      const interEntry = makePolyEntry(clipped);
-      if (!interEntry) continue;
-
-      const effAreaPx2 =
-        carve3.length > 0 ? computeUncarvedAreaPx2(interEntry, carve3, []) : interEntry.areaPx2;
-      if (effAreaPx2 <= AREA_EPS) continue;
-
-      const fraction = effAreaPx2 / atom.areaPx2;
-      const contribRural = atom.ruralFamilies * fraction;
-      ruralFamilies += contribRural;
-      churchFamilies += atom.churchFamilies * fraction;
-      secularFamilies += atom.secularFamilies * fraction;
-      secularSerfdom = addSerfdomCounts(
-        secularSerfdom,
-        scaleSerfdomCounts(atom.secularSerfdom, fraction),
-      );
-      churchSerfdom = addSerfdomCounts(
-        churchSerfdom,
-        scaleSerfdomCounts(atom.churchSerfdom, fraction),
-      );
-      pooledSerfdom = addSerfdomCounts(
-        pooledSerfdom,
-        scaleSerfdomCounts(atom.pooledSerfdom, fraction),
-      );
-
-      if (contribRural > EPS) {
-        raceEntries.push({ weight: contribRural, composition: atom.raceComposition });
-      }
-      fallbackRaceEntries.push({ weight: effAreaPx2, composition: atom.raceComposition });
-    }
-  }
-
-  const raceComposition =
-    raceEntries.length > 0
-      ? mergeWeightedRaceCompositions(raceEntries)
-      : mergeWeightedRaceCompositions(fallbackRaceEntries);
-
-  return {
-    ruralFamilies: normalizeZero(ruralFamilies),
-    churchFamilies: normalizeZero(churchFamilies),
-    secularFamilies: normalizeZero(secularFamilies),
-    secularSerfdom,
-    churchSerfdom,
-    pooledSerfdom,
-    raceComposition,
-  };
-}
-
 export interface InheritedCoarseCellContribution {
   resolution: HexResolutionMiles;
   cellKey: string;
@@ -2106,8 +2013,8 @@ export function sampleInheritedDemographicsForHex(
 ): InheritedDemographicsSample | null {
   if (resolution === 6) return null;
 
-  const has3 = resolution === 1 && Object.keys(hexLayers.hexes3mi).length > 0;
-  const has6 = Object.keys(hexLayers.hexes6mi).length > 0;
+  const has3 = resolution === 1 && hasAnyKeys(hexLayers.hexes3mi);
+  const has6 = hasAnyKeys(hexLayers.hexes6mi);
   if (!has3 && !has6) return null;
 
   const cleanCoord: AxialCoord = { q: normalizeZero(coord.q), r: normalizeZero(coord.r) };
@@ -2573,20 +2480,17 @@ export function inspectHexDemographics(params: {
     };
   }
 
-  // Case 2: Inherited demographics from coarser layer(s) — exact area-weighted derivation
+  // Case 2: Inherited demographics from coarser layer(s) — exact O(1) area-weighted derivation (P-02)
   if (resolution < 6) {
-    const cfg = gridConfigForResolution(baseConfig, resolution);
-    const hexPoly = makePolyEntry(getHexVertices({ q, r }, cfg, calibration));
-    if (hexPoly) {
-      const demoAtoms = buildDemographicAtoms(hexLayers, baseConfig, calibration, roundingMode);
-      const sampled = sampleCoarserDemographicsInPolygon(
-        hexPoly,
-        resolution,
-        demoAtoms,
-        baseConfig,
-        calibration,
-      );
-
+    const sampled = sampleInheritedDemographicsForHex(
+      { q, r },
+      resolution,
+      hexLayers,
+      baseConfig,
+      calibration,
+      roundingMode,
+    );
+    if (sampled) {
       const churchSplit: ChurchSplitResult = {
         ruralFamilies: sampled.ruralFamilies,
         churchFamilies: sampled.churchFamilies,
@@ -2824,19 +2728,46 @@ export function computeDomainDemographics(
     return { carve3, carve1 };
   };
 
-  // 1. Exact rural population, church, serfdom, and racial mix aggregation
+  // 1. Exact rural population, church, serfdom, and racial mix aggregation (indexed by cellKey, P-03)
+  const demoAtomsByResCell: Record<HexResolutionMiles, Map<string, DemographicAtom[]>> = {
+    6: new Map(),
+    3: new Map(),
+    1: new Map(),
+  };
+  for (const res of [6, 3, 1] as const) {
+    const map = demoAtomsByResCell[res];
+    for (const atom of demoAtoms.byRes[res]) {
+      const bucket = map.get(atom.cellKey);
+      if (bucket) bucket.push(atom);
+      else map.set(atom.cellKey, [atom]);
+    }
+  }
+
   for (const resT of [6, 3, 1] as const) {
     const tList = territoryByRes[resT];
     if (tList.length === 0) continue;
 
     for (const resD of [6, 3, 1] as const) {
-      const aList = demoAtoms.byRes[resD];
-      if (aList.length === 0) continue;
+      const atomCellMap = demoAtomsByResCell[resD];
+      if (atomCellMap.size === 0) continue;
       const { carve3, carve1 } = pickDemoCarve(resT, resD);
 
       for (const tEntry of tList) {
         const acc = accByDomain.get(tEntry.piece.domainId)!;
-        for (const atom of aList) {
+        const tCoord = { q: tEntry.piece.q, r: tEntry.piece.r };
+        const candidateAtoms =
+          resT === resD
+            ? (atomCellMap.get(hexKey(tCoord)) ?? [])
+            : (() => {
+                const matched: DemographicAtom[] = [];
+                for (const ov of findIntersectingHexes(tCoord, resT, resD, baseConfig, calibration)) {
+                  const bucket = atomCellMap.get(ov.key);
+                  if (bucket) matched.push(...bucket);
+                }
+                return matched;
+              })();
+
+        for (const atom of candidateAtoms) {
           if (!boxesOverlap(tEntry.box, atom.box)) continue;
           const clipped = clipConvexPolygon(tEntry.polygon, atom.polygon);
           const interEntry = makePolyEntry(clipped);
@@ -2877,7 +2808,21 @@ export function computeDomainDemographics(
     }
   }
 
-  // 2. Exact carrying capacity aggregation (using CapacityAtoms)
+  // 2. Exact carrying capacity aggregation (using CapacityAtoms indexed by cellKey, P-03)
+  const capAtomsByResCell: Record<HexResolutionMiles, Map<string, CapacityAtom[]>> = {
+    6: new Map(),
+    3: new Map(),
+    1: new Map(),
+  };
+  for (const res of [6, 3, 1] as const) {
+    const map = capAtomsByResCell[res];
+    for (const kAtom of capAtoms.byRes[res]) {
+      const bucket = map.get(kAtom.cellKey);
+      if (bucket) bucket.push(kAtom);
+      else map.set(kAtom.cellKey, [kAtom]);
+    }
+  }
+
   const capCarve3Both = buildDisjointCarvingAtResolution(
     3,
     capAtoms.cellKeysByRes[3],
@@ -2939,13 +2884,26 @@ export function computeDomainDemographics(
     if (tList.length === 0) continue;
 
     for (const resK of [1, 3, 6] as const) {
-      const kList = capAtoms.byRes[resK];
-      if (kList.length === 0) continue;
+      const capCellMap = capAtomsByResCell[resK];
+      if (capCellMap.size === 0) continue;
       const { carve3, carve1 } = pickCapCarve(resT, resK);
 
       for (const tEntry of tList) {
         const acc = accByDomain.get(tEntry.piece.domainId)!;
-        for (const kAtom of kList) {
+        const tCoord = { q: tEntry.piece.q, r: tEntry.piece.r };
+        const candidateCaps =
+          resT === resK
+            ? (capCellMap.get(hexKey(tCoord)) ?? [])
+            : (() => {
+                const matched: CapacityAtom[] = [];
+                for (const ov of findIntersectingHexes(tCoord, resT, resK, baseConfig, calibration)) {
+                  const bucket = capCellMap.get(ov.key);
+                  if (bucket) matched.push(...bucket);
+                }
+                return matched;
+              })();
+
+        for (const kAtom of candidateCaps) {
           if (!boxesOverlap(tEntry.box, kAtom.box)) continue;
           const clipped = clipConvexPolygon(tEntry.polygon, kAtom.polygon);
           const interEntry = makePolyEntry(clipped);
@@ -3447,10 +3405,8 @@ export function evaluateHexOverlayDemographicsFast(
 
     if (demo.halfOverrides) {
       const { axis } = demo.halfOverrides;
-      const domainById = new Map(domains.map((d) => [d.id, d]));
-      const directPieces = territories.filter(
-        (p) => p.resolution === resolution && p.q === q && p.r === r,
-      );
+      const domainById = getDomainMapCached(domains);
+      const directPieces = getDirectTerritoriesInHex({ q, r }, resolution, territories);
       const cfg = gridConfigForResolution(baseConfig, resolution);
       const hexCenter = hexToImagePoint({ q, r }, cfg, calibration);
       const fullVerts = getHexVertices({ q, r }, cfg, calibration);

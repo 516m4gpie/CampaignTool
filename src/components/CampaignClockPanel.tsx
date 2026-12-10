@@ -75,13 +75,13 @@ export function CampaignClockPanel({
   const [dateDraft, setDateDraft] = useState(formattedCurrent);
   const [dateError, setDateError] = useState<string | null>(null);
   const [snapshotLabelDraft, setSnapshotLabelDraft] = useState('');
-  const [compareTargetId, setCompareTargetId] = useState<string>('baseline');
+  const [rawCompareTargetId, setCompareTargetId] = useState<string>('baseline');
 
   // Manual chronicle event form
   const [eventCategory, setEventCategory] = useState<CampaignEventCategory>('custom');
   const [eventTitle, setEventTitle] = useState('');
   const [eventDetails, setEventDetails] = useState('');
-  const [eventDomainId, setEventDomainId] = useState<string>('');
+  const [rawEventDomainId, setEventDomainId] = useState<string>('');
 
   // Chronicle filters
   const [filterSource, setFilterSource] = useState<'all' | 'manual' | 'auto'>('all');
@@ -95,11 +95,27 @@ export function CampaignClockPanel({
 
   const domainById = useMemo(() => new Map(domains.map((d) => [d.id, d])), [domains]);
 
+  // Derive validated IDs against live snapshots/domains so deleted entries never linger (M-25)
+  const compareTargetId = useMemo(() => {
+    if (rawCompareTargetId === 'baseline' && clock.baselineSnapshot) {
+      return 'baseline';
+    }
+    if (clock.snapshots.some((s) => s.id === rawCompareTargetId)) {
+      return rawCompareTargetId;
+    }
+    if (clock.baselineSnapshot) {
+      return 'baseline';
+    }
+    return clock.snapshots[0]?.id ?? '';
+  }, [rawCompareTargetId, clock.baselineSnapshot, clock.snapshots]);
+
+  const eventDomainId = rawEventDomainId && domainById.has(rawEventDomainId) ? rawEventDomainId : '';
+
   const compareSnapshot = useMemo<CampaignWorldSnapshot | null>(() => {
     if (compareTargetId === 'baseline') {
       return clock.baselineSnapshot;
     }
-    return clock.snapshots.find((s) => s.id === compareTargetId) ?? clock.baselineSnapshot;
+    return clock.snapshots.find((s) => s.id === compareTargetId) ?? null;
   }, [compareTargetId, clock.baselineSnapshot, clock.snapshots]);
 
   const evolutionDiff = useMemo(() => {
@@ -658,7 +674,7 @@ export function CampaignClockPanel({
             </select>
           </div>
 
-          {clock.events.length >= 4 && (
+          {(clock.events.length >= 4 || filterQuery.length > 0) && (
             <input
               id="chronicle-search-input"
               type="search"

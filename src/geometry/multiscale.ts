@@ -1,6 +1,7 @@
 import {
   createDefaultHexRecord,
   getLayerForResolution,
+  hasAnyKeys,
   hexKey,
   parseHexKey,
   type HexRecord,
@@ -196,31 +197,22 @@ export function findFineOverridesInHex(
   const results: FineOverrideOverlap[] = [];
   for (const fineRes of finerResolutions) {
     const fineLayer = getLayerForResolution(layers, fineRes);
-    const fineKeys = Object.keys(fineLayer);
-    if (fineKeys.length === 0) continue;
+    if (!hasAnyKeys(fineLayer)) continue;
 
-    // Fast path: check bounding-box intersection against stored overrides rather than enumerating all fine hexes
-    const coarseCfg = gridConfigForResolution(baseConfig, coarseResolution);
-    const fineCfg = gridConfigForResolution(baseConfig, fineRes);
-    const coarseVerts = getHexVertices(coarseCoord, coarseCfg, calibration);
-    const coarseArea = polygonArea(coarseVerts);
-    const fineSampleArea = polygonArea(getHexVertices({ q: 0, r: 0 }, fineCfg, calibration));
-
-    for (const key of fineKeys) {
-      const rec = fineLayer[key];
-      const fineCoord = parseHexKey(key);
-      if (!rec || !fineCoord) continue;
-      const fineVerts = getHexVertices(fineCoord, fineCfg, calibration);
-      const area = polygonIntersectionArea(coarseVerts, fineVerts);
-      const sourceFraction = area / coarseArea;
-      if (sourceFraction > MIN_SIGNIFICANT_FRACTION) {
+    // Bounded O(1) lookup via intersecting fine hexes instead of scanning the entire fine layer
+    const candidates = findIntersectingHexes(
+      coarseCoord,
+      coarseResolution,
+      fineRes,
+      baseConfig,
+      calibration,
+    );
+    for (const ov of candidates) {
+      const rec = fineLayer[ov.key];
+      if (!rec) continue;
+      if (ov.sourceFraction > MIN_SIGNIFICANT_FRACTION) {
         results.push({
-          coord: fineCoord,
-          key,
-          resolutionMiles: fineRes,
-          overlapAreaPx2: area,
-          sourceFraction,
-          targetFraction: area / fineSampleArea,
+          ...ov,
           record: rec,
         });
       }
@@ -228,6 +220,53 @@ export function findFineOverridesInHex(
   }
 
   return results.sort((a, b) => b.sourceFraction - a.sourceFraction);
+}
+
+function pickDominantParentRecord(
+  overlaps: readonly ParentOverlapRecord[],
+  centerParentKey: string | null,
+): HexRecord | null {
+  if (overlaps.length === 0) return null;
+  const topFraction = overlaps[0].sourceFraction;
+  // Collect top-tied overlaps (exact ties within 1e-6, e.g. 50/50 boundary-straddling hexes).
+  // Prefer the parent containing the fine hex center (matching resolveOverlayRecordFast),
+  // falling back to the first populated tied parent if the center parent is unedited.
+  let firstPopulatedTie: HexRecord | null = null;
+  for (let i = 0; i < overlaps.length; i++) {
+    const ov = overlaps[i];
+    if (i > 0 && topFraction - ov.sourceFraction > 1e-6) break;
+    if (ov.record !== null) {
+      if (centerParentKey && ov.key === centerParentKey) {
+        return ov.record;
+      }
+      if (!firstPopulatedTie) {
+        firstPopulatedTie = ov.record;
+      }
+    }
+  }
+  return firstPopulatedTie;
+}
+
+function parentRecordSignature(rec: HexRecord | null): string {
+  if (!rec) return 'null';
+  return [
+    rec.terrain ?? '',
+    rec.civilized ? '1' : '0',
+    rec.hasRiver ? '1' : '0',
+    rec.hasMaritimeAccess ? '1' : '0',
+    rec.name,
+  ].join('|');
+}
+
+function hasDifferingParentData(overlaps: readonly ParentOverlapRecord[]): boolean {
+  if (overlaps.length <= 1) return false;
+  const firstSig = parentRecordSignature(overlaps[0].record);
+  for (let i = 1; i < overlaps.length; i++) {
+    if (parentRecordSignature(overlaps[i].record) !== firstSig) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -245,7 +284,12 @@ export function resolveHexAtResolution(
   const activeLayer = getLayerForResolution(layers, resolution);
   const directRecord = activeLayer[key] ?? null;
 
-  // Compute parent overlaps from the next coarser populated layer (for 3-mi -> 6-mi; for 1-mi -> 3-mi then 6-mi)
+  const activeCenter =
+    resolution < 6
+      ? hexToImagePoint(coord, gridConfigForResolution(baseConfig, resolution), calibration)
+      : null;
+
+  // Compute parent overlaps from 6-mi (and 3-mi parent records when at 1-mi)
   const parentOverlaps: ParentOverlapRecord[] = [];
   if (resolution < 6) {
     const overlaps6 = findIntersectingHexes(coord, resolution, 6, baseConfig, calibration);
@@ -257,18 +301,22 @@ export function resolveHexAtResolution(
     }
   }
 
-  // Also check 3-mile parent overrides when inspecting a 1-mile hex
+  // Check 3-mile parent overrides when inspecting a 1-mile hex (using the same dominant-parent rule)
   let inheritedFrom3mi: HexRecord | null = null;
-  if (resolution === 1 && Object.keys(layers.hexes3mi).length > 0) {
-    const overlaps3 = findIntersectingHexes(coord, 1, 3, baseConfig, calibration);
-    for (const ov of overlaps3) {
-      const rec3 = layers.hexes3mi[ov.key];
-      if (rec3) {
-        inheritedFrom3mi = rec3;
-        break;
-      }
-    }
+  let overlaps3Records: ParentOverlapRecord[] = [];
+  if (resolution === 1 && hasAnyKeys(layers.hexes3mi)) {
+    const centerParent3Key = activeCenter
+      ? hexKey(imagePointToHex(activeCenter, gridConfigForResolution(baseConfig, 3), calibration))
+      : null;
+    overlaps3Records = findIntersectingHexes(coord, 1, 3, baseConfig, calibration).map((ov) => ({
+      ...ov,
+      record: layers.hexes3mi[ov.key] ?? null,
+    }));
+    inheritedFrom3mi = pickDominantParentRecord(overlaps3Records, centerParent3Key);
   }
+
+  const straddlesBoundary =
+    hasDifferingParentData(parentOverlaps) || hasDifferingParentData(overlaps3Records);
 
   const fineOverrides = findFineOverridesInHex(
     coord,
@@ -286,13 +334,16 @@ export function resolveHexAtResolution(
       provenance: 'direct',
       record: directRecord,
       parentOverlaps,
-      straddlesBoundary: parentOverlaps.length > 1,
+      straddlesBoundary,
       fineOverrides,
     };
   }
 
-  // Derive inherited view from 3-mi override (if 1-mi) or dominant populated 6-mi parent
-  const dominant6mi = parentOverlaps.find((ov) => ov.record !== null)?.record ?? null;
+  // Derive inherited view from dominant 3-mi override (if 1-mi) or dominant 6-mi parent
+  const centerParent6Key = activeCenter
+    ? hexKey(imagePointToHex(activeCenter, gridConfigForResolution(baseConfig, 6), calibration))
+    : null;
+  const dominant6mi = pickDominantParentRecord(parentOverlaps, centerParent6Key);
   const inheritedSource = inheritedFrom3mi ?? dominant6mi;
 
   if (inheritedSource) {
@@ -308,7 +359,7 @@ export function resolveHexAtResolution(
         r: coord.r === 0 ? 0 : coord.r,
       },
       parentOverlaps,
-      straddlesBoundary: parentOverlaps.length > 1,
+      straddlesBoundary,
       fineOverrides,
     };
   }
@@ -320,7 +371,7 @@ export function resolveHexAtResolution(
     provenance: 'empty',
     record: createDefaultHexRecord(coord),
     parentOverlaps,
-    straddlesBoundary: parentOverlaps.length > 1,
+    straddlesBoundary,
     fineOverrides,
   };
 }
@@ -350,7 +401,7 @@ export function resolveOverlayRecordFast(
   const activeCfg = gridConfigForResolution(baseConfig, resolution);
   const center = hexToImagePoint(coord, activeCfg, calibration);
 
-  if (resolution === 1 && Object.keys(layers.hexes3mi).length > 0) {
+  if (resolution === 1 && hasAnyKeys(layers.hexes3mi)) {
     const cfg3 = gridConfigForResolution(baseConfig, 3);
     const parent3 = imagePointToHex(center, cfg3, calibration);
     const rec3 = layers.hexes3mi[hexKey(parent3)];
@@ -359,7 +410,7 @@ export function resolveOverlayRecordFast(
     }
   }
 
-  if (Object.keys(layers.hexes6mi).length > 0) {
+  if (hasAnyKeys(layers.hexes6mi)) {
     const cfg6 = gridConfigForResolution(baseConfig, 6);
     const parent6 = imagePointToHex(center, cfg6, calibration);
     const rec6 = layers.hexes6mi[hexKey(parent6)];

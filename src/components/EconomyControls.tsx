@@ -107,7 +107,7 @@ export function HexLandValueSection({
               baseRoll: singleBreakdown.isRolled ? singleBreakdown.baseValue : null,
               rolledFormula: singleBreakdown.isRolled ? singleBreakdown.diceFormula : null,
               oreMode: singleBreakdown.oreMode,
-              jjOreGrade: singleBreakdown.oreGrade,
+              jjOreGrade: singleBreakdown.jjOreGradeSetting,
               improvementBonus: singleBreakdown.improvementBonusRequested,
               landValueOverride: singleBreakdown.isOverridden
                 ? singleBreakdown.effectiveLV
@@ -354,7 +354,7 @@ export function HexLandValueSection({
             className="select-input select-input--compact"
             value={
               singleBreakdown.isInherited
-                ? (singleBreakdown.oreGrade ?? 'auto')
+                ? (singleBreakdown.jjOreGradeSetting ?? 'auto')
                 : (currentLvData.jjOreGrade ?? 'auto')
             }
             onChange={(e) => {

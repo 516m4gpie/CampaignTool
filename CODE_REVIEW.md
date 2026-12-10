@@ -4,7 +4,7 @@
 **Reviewed Revision:** `3fb59c6` (`main`)  
 **Scope:** Complete line-by-line review of all application code (`src/` — 45 TypeScript/React modules + `src/index.css`, ~49,300 LOC), build/server configuration (`vite.config.ts`, `tsconfig.json`, `package.json`, `index.html`), and test coverage (`tests/` — 22 files, ~13,100 LOC).  
 **Excluded by request:** Homebrew game design, balance, lore, and ACKS II rules design choices. Only code correctness, data integrity, React/Canvas behavior, performance, security/server robustness, accessibility, maintainability, and test coverage are reviewed.  
-**Status:** Waves 1–2 remediated (16/16 Wave 1 + 20/20 Wave 2 items checked off); Waves 3–4 open.
+**Status:** Waves 1–3 remediated (16/16 Wave 1 + 20/20 Wave 2 + 17/17 Wave 3 items checked off); Wave 4 open.
 
 ---
 
@@ -147,14 +147,14 @@ Executed against `3fb59c6` before writing this review:
 
 ### 3.3 React UI, Canvas Input & CSS
 
-- [ ] **H-14 — 60–120 Hz full-`App` re-renders on mousemove + `window.keydown`/`keyup` listener teardown on every cursor pixel**
+- [x] **H-14 — 60–120 Hz full-`App` re-renders on mousemove + `window.keydown`/`keyup` listener teardown on every cursor pixel**
   - **Location:** `src/App.tsx:292-293, 1796-1802, 3641-3646`; `src/components/MapViewport.tsx:659, 755-892`; `src/components/DemographicControls.tsx:1344-1379, 1626-1706`
   - **Issues:**
     1. `MapViewport` invokes `onCursorChange(imagePoint, nextHex)` on every `pointermove` pixel. `App.tsx` stores `cursorPoint` and `hoveredHex` in root `App` state, causing the entire 4,343-line `App` component and whichever unmemoized drawer is open (including `HexInspectorPanel` and unmemoized `inspectHexDemographics` loops in `HexDemographicsSection`) to re-render at 60–120 Hz while merely moving the mouse.
     2. `App.tsx:3641-3646` passes fresh inline arrow functions for `onToggleInspectorShortcut` and `onToggleDomainsShortcut` into `MapViewport`. `MapViewport.tsx:879-892` includes both props in its keyboard `useEffect` dependency array—meaning **`window.removeEventListener` + `window.addEventListener` runs for `keydown` and `keyup` on every single pixel of mouse movement**.
   - **Fix direction:** Wrap `onToggleInspectorShortcut` and `onToggleDomainsShortcut` in `useCallback`; isolate the footer cursor HUD into its own memoized component/ref-driven subscriber (or throttle/commit only on rounded px / hex change); memoize `HexDemographicsSection` inspections and major drawer components.
 
-- [ ] **H-15 — `MapViewport` pointer capture leak, trapped drawer focus, stuck `Space` pan, and leaked domain-brush baseline**
+- [x] **H-15 — `MapViewport` pointer capture leak, trapped drawer focus, stuck `Space` pan, and leaked domain-brush baseline**
   - **Location:** `src/components/MapViewport.tsx:756-786, 867-878, 927-1036, 1171-1306`; `src/App.tsx:2980-2986`
   - **Issues:**
     1. **Missing `onLostPointerCapture`:** `handlePointerDown` calls `setPointerCapture` (unwrapped in try/catch) and adds `pointerId` to `activePointersRef`, but `<canvas>` has no `onLostPointerCapture`. If capture drops without `pointerup`/`pointercancel`, `activePointersRef.size` stays `>= 1` forever, permanently trapping subsequent clicks in 2-pointer pinch mode until page reload.
@@ -168,7 +168,7 @@ Executed against `3fb59c6` before writing this review:
   - **Issue:** `DomainsPanel` renders `<DomainSenateSection domain={activeDomain} ... />` without `key={activeDomain.id}`, and `DomainSenateSection` keeps 11 draft states (including `newSenatorFactionId`) without resetting on domain change or faction deletion. Selecting a faction in Domain A, switching to Domain B (where the `<select>` visually shows `"Independent"`), and clicking `+ Leading Senator` writes Domain A's `factionId` into Domain B's senator.
   - **Fix direction:** Add `key={activeDomain.id}` on `<DomainSenateSection>`, and validate `newSenatorFactionId`/`newSenatorRulerId`/`newSenatorDomainId` against current lists before rendering and submitting.
 
-- [ ] **H-17 — Eager `min`-clamping and `NaN → 0/default` coercion break multi-digit and negative keyboard entry**
+- [x] **H-17 — Eager `min`-clamping and `NaN → 0/default` coercion break multi-digit and negative keyboard entry**
   - **Location:**
     - `src/components/RulersPanel.tsx:310-325` (`#ruler-cha-input`, `min={3}`), `508-559` (`#ruler-custom-*`), `735-751` (`#politics-elven-penalty-val`)
     - `src/components/MonthlyTurnPanel.tsx:400-418` (`#sim-city-threshold-input`, `min={75}`), `656-688` (`Calamity`, `Custom Roll Mod`), `745-758` (`Final Rural Δ`)
@@ -178,7 +178,7 @@ Executed against `3fb59c6` before writing this review:
     3. Several inputs (`MonthlyTurnPanel.tsx:574,627,684`; `RulersPanel.tsx:519,537,555`) declare HTML `min`/`max` without clamping in JS.
   - **Fix direction:** Create a shared draft-backed numeric input component that holds raw string text while focused and commits clamped numbers on valid input/blur/Enter.
 
-- [ ] **H-18 — `RaceMixEditor` deletes custom race row on Backspace and locks into hidden `counts` mode**
+- [x] **H-18 — `RaceMixEditor` deletes custom race row on Backspace and locks into hidden `counts` mode**
   - **Location:** `src/components/DemographicControls.tsx:347-418, 457-474, 558-590` (`RaceMixEditor`)
   - **Issues:**
     1. `handleOtherPctChange` (L396-401) parses empty input `""` as `0` and filters `.filter((o) => o.pct > 0)`, immediately deleting the custom race entry on Backspace.
@@ -275,12 +275,12 @@ Executed against `3fb59c6` before writing this review:
 
 ### 4.2 Geometry, Map Rendering & Canvas
 
-- [ ] **M-12 — `drawHexGridLayer` runs full overlay loop over tens of thousands of hexes when `gridTooDense && highlightOrigin`**
+- [x] **M-12 — `drawHexGridLayer` runs full overlay loop over tens of thousands of hexes when `gridTooDense && highlightOrigin`**
   - **Location:** `src/map/canvasRenderer.ts:334-358`
   - **Issue:** When zoomed out at `1-mi` resolution (`screenFlatPx < 7`) with `highlightOrigin === true` (`pick-origin` mode), the early return at L335 is skipped, `getVisibleHexes` allocates tens of thousands of hexes, and the thematic overlay loop at L356 runs **without** checking `!gridTooDense` (unlike grid lines/selection/hover at L535/575/595). Conversely, when `!highlightOrigin`, the early return hides all thematic overlays and selected hexes at `1-mi` zoomed out.
   - **Fix direction:** Gate the overlay loop on `!gridTooDense` (or draw only the origin marker when `gridTooDense && highlightOrigin`).
 
-- [ ] **M-13 — `canvasRenderer.ts` overlay inconsistencies: missing split-half revenue labels, 6-mi-hardcoded revenue scale, missing fine-override borders, and `showMines` default mismatch**
+- [x] **M-13 — `canvasRenderer.ts` overlay inconsistencies: missing split-half revenue labels, 6-mi-hardcoded revenue scale, missing fine-override borders, and `showMines` default mismatch**
   - **Location:** `src/map/canvasRenderer.ts:266, 382-481, 494-530, 794, 873, 1222-1234`
   - **Issues:**
     1. `rural_revenue` on `sampled.halfSplit` (L390-408) omits the gp label drawn in the non-split branch (L415-429).
@@ -290,12 +290,12 @@ Executed against `3fb59c6` before writing this review:
     5. `hexColorToRgba` (L1222-1234) only parses 6-digit `#rrggbb` strings and silently falls back to brass on `#rgb` or `rgb(...)`.
   - **Fix direction:** Scale revenue ramp by `(activeResolution / 6) ** 2`, draw fine-override borders consistently, default `showMines = true` in `hitTestWorldEntity`, and render split-half labels when `screenFlatPx` allows.
 
-- [ ] **M-14 — `resolveHexAtResolution` partial-overlap inheritance diverges from `resolveOverlayRecordFast` and `straddlesBoundary` contract**
+- [x] **M-14 — `resolveHexAtResolution` partial-overlap inheritance diverges from `resolveOverlayRecordFast` and `straddlesBoundary` contract**
   - **Location:** `src/geometry/multiscale.ts:60, 250-325, 333-372`
   - **Issue:** On a `1-mi` or `3-mi` hex overlapping 80% unedited parent A and 20% edited parent B, `resolveHexAtResolution` picks the first *populated* overlap (20% B) and `parentOverlaps` omits 3-mi parents at 1-mi resolution, while `resolveOverlayRecordFast` checks the center point (80% A, returning `null`). Also `straddlesBoundary` is set to `parentOverlaps.length > 1` unconditionally, contradicting the L60 JSDoc (*"straddles multiple coarser hexes with differing data"*).
   - **Fix direction:** Align dominant-parent selection semantics across inspector and overlay, and compute `straddlesBoundary` based on actual data differences (or update the JSDoc).
 
-- [ ] **M-15 — Duplicated `canonicalEdgeKey` uses different quantization precision (`2×` vs `4×`) and does not handle T-junctions**
+- [x] **M-15 — Duplicated `canonicalEdgeKey` uses different quantization precision (`2×` vs `4×`) and does not handle T-junctions**
   - **Location:** `src/politics/domains.ts:1150-1163` vs. `src/politics/rulers.ts:1445-1454`
   - **Issue:** `domains.ts` quantizes coordinates by `Math.round(v * 2)` (`0.5 px`) while `rulers.ts` uses `Math.round(v * 4)` (`0.25 px`), risking stray internal border edges on floating-point half-hex vertices. Neither splits T-junction edges when a half-hex abuts a full hex along a cut vertex.
   - **Fix direction:** Extract a single shared `canonicalEdgeKey` helper with consistent precision; document or handle T-junction collinear splitting if clean half-hex-to-full-hex borders are needed.
@@ -360,7 +360,7 @@ Executed against `3fb59c6` before writing this review:
 
 ### 4.4 UI Components & CSS
 
-- [ ] **M-25 — Stale filter/select state across `CampaignClockPanel`, `SettlementsPanel`, `DomainsPanel`, `HexInspectorPanel`, and `WorldEntitiesSection`**
+- [x] **M-25 — Stale filter/select state across `CampaignClockPanel`, `SettlementsPanel`, `DomainsPanel`, `HexInspectorPanel`, and `WorldEntitiesSection`**
   - **Locations:**
     - `src/components/CampaignClockPanel.tsx:78, 84, 98-103, 138-150, 661-670`: `compareTargetId` desyncs when baseline is absent or selected snapshot is deleted; `eventDomainId` persists deleted domain IDs into new events; search input unmounts when `events.length < 4` while retaining active `filterQuery`.
     - `src/components/DomainsPanel.tsx:420-429, 1150-1165`: Search input unmounts when `domains.length < 4` while retaining `searchQuery`; `#edit-domain-dwarven-checkbox` bypasses Transitional 20-year restrictions and leaves stale `transitionalStartedYear`.
@@ -369,7 +369,7 @@ Executed against `3fb59c6` before writing this review:
     - `src/components/WorldEntitiesSection.tsx:1167-1200, 1319-1427` (`HexInspectorPanel.tsx:1117`): `HexSettlementsAndFeaturesSection` retains open forms, dirty inputs, and deleted custom template IDs across hex switches.
   - **Fix direction:** Derive effective filter/select IDs against live lists during render, keep search inputs visible while `query.length > 0`, key hex-scoped forms by hex coord, and route Dwarven toggle through Transitional domain rules.
 
-- [ ] **M-26 — Numeric/form UX bugs in `DemographicControls`, `EconomyControls`, `GridControlsPanel`, `MiningControls`, `MonthlyTurnPanel`, and `FeatureGeneratorControls`**
+- [x] **M-26 — Numeric/form UX bugs in `DemographicControls`, `EconomyControls`, `GridControlsPanel`, `MiningControls`, `MonthlyTurnPanel`, and `FeatureGeneratorControls`**
   - **Locations:**
     - `src/components/DemographicControls.tsx:159-307, 657-715, 1503`: Numeric rules snap to defaults on partial typing (`"0.8"` → `5`); `SerfdomEditor` destroys proportions on Backspace; bulk rural input allows negative numbers (missing `Math.max(0, ...)`).
     - `src/components/EconomyControls.tsx:103-116, 355-359`: Materializing an inherited hex LV hardcodes resolved `jjOreGrade` instead of preserving `'auto'` (`null`).
@@ -380,12 +380,12 @@ Executed against `3fb59c6` before writing this review:
     - `src/components/FeatureGeneratorControls.tsx:314-350, 398-406`: Runs synchronous full-map outlands dry-run on every seed keystroke.
   - **Fix direction:** Adopt shared draft numeric input, use `useDeferredValue(seed)` for bulk feature preview, derive Big Brush defaults in render instead of `useEffect`, disable forbidden regimes, and link form labels.
 
-- [ ] **M-27 — `MapViewport` double-click triggers 2× `onHexClick`; mid-drag `Space` freezes entity preview**
+- [x] **M-27 — `MapViewport` double-click triggers 2× `onHexClick`; mid-drag `Space` freezes entity preview**
   - **Location:** `src/components/MapViewport.tsx:1084-1139, 1229-1279`
   - **Issue:** Double-clicking to zoom fires `onHexClick` twice beforehand (opening Inspector even on Shift+double-click zoom-out); pressing `Space` while dragging a pin falls into the pan branch and leaves `draggingEntityRef` frozen on canvas.
   - **Fix direction:** Keep active entity drags in the drag branch once `draggingEntityRef.current !== null`; suppress selection opening on double-click gestures where appropriate.
 
-- [ ] **M-28 — `src/index.css` button sizing override, drawer grid overflow, duplicate selectors, missing utility classes, and banner/wide-drawer overlap**
+- [x] **M-28 — `src/index.css` button sizing override, drawer grid overflow, duplicate selectors, missing utility classes, and banner/wide-drawer overlap**
   - **Location:** `src/index.css:195-196, 268-283, 319, 385, 467 vs 1212, 528 vs 1247, 608-616, 738-743, 1161-1166, 1235-1239, 1818, 1987-1992`
   - **Issues:**
     1. `.btn { min-height: 29px }` overrides `.btn-xs` (`height: 24px`), `.btn-icon` (`27px`), and `.btn-group-item` (`27px`); similarly `.num-input { height: 28px }` isn't shrunk by `.num-input--compact { min-height: 24px }`.
@@ -399,27 +399,27 @@ Executed against `3fb59c6` before writing this review:
 
 ## 5. Performance & Scalability Bottlenecks
 
-- [ ] **P-01 — `Object.keys(layers.*).length > 0` allocated per visible hex in canvas render loops**
+- [x] **P-01 — `Object.keys(layers.*).length > 0` allocated per visible hex in canvas render loops**
   - **Locations:** `src/geometry/multiscale.ts:353, 362`; `src/simulation/demographics.ts:1089, 1100, 1520, 1530, 1977-1978, 3241-3244`; `src/simulation/economy.ts:356, 360, 390, 404, 455, 1759-1765, 1956`
   - **Impact:** Allocating full key arrays of `hexes6mi` (hundreds/thousands of strings) for every visible hex on every canvas frame causes heavy GC churn during pan/zoom; `evaluateHexOverlayDemographicsFast` and `evaluateHexOverlayEconomyFast` also rebuild `new Map(domains)` and linearly scan `territories` and `features` per hex.
   - **Fix direction:** Replace with an `O(1)` `hasAnyKeys(obj)` helper (`for (const _ in obj) return true; return false;`) and pass pre-indexed maps/spatial buckets into overlay evaluators.
 
-- [ ] **P-02 — `inspectHexDemographics` rebuilds all campaign atoms (`O(H_total)`) instead of using existing `O(1)` sampler**
+- [x] **P-02 — `inspectHexDemographics` rebuilds all campaign atoms (`O(H_total)`) instead of using existing `O(1)` sampler**
   - **Location:** `src/simulation/demographics.ts:2433-2444` vs. `1967-2141`
   - **Impact:** Selecting any inherited `3-mi`/`1-mi` hex scans the entire campaign via `buildDemographicAtoms` + `sampleCoarserDemographicsInPolygon`, despite `sampleInheritedDemographicsForHex` already implementing the exact `O(1)` path in the same file.
   - **Fix direction:** Switch Case 2 of `inspectHexDemographics` to `sampleInheritedDemographicsForHex` and remove dead `sampleCoarserDemographicsInPolygon`.
 
-- [ ] **P-03 — Unindexed nested polygon loops (`O(T × A × C)` / quintuple nesting) and linear territory scans**
+- [x] **P-03 — Unindexed nested polygon loops (`O(T × A × C)` / quintuple nesting) and linear territory scans**
   - **Locations:** `src/simulation/demographics.ts:2683-2816, 3037-3128`; `src/simulation/economy.ts:972-1119`; `src/politics/domains.ts:759-794, 828-876, 900-996`; `src/geometry/multiscale.ts:186-231`
   - **Impact:** Same-resolution (`6-mi × 6-mi`) pairs iterate `O(T × A)` instead of `O(1)` `cellKey` lookup; `economy.ts` reaches quintuple nesting for finer LV-only cells; `findDirectDomainAtPoint` scans all territories linearly per settlement/feature/mine (`O((S + F + M) × T)`) and calls `imagePointToHex` twice per matching piece; `findFineOverridesInHex` scans all fine overrides linearly.
   - **Fix direction:** Index pieces/atoms by `(resolution, cellKey)` for same-resolution `O(1)` matching and use `findIntersectingHexes` or coarse grid buckets for cross-resolution pairs.
 
-- [ ] **P-04 — Unculled political domain rendering in `drawDomainsLayer`**
+- [x] **P-04 — Unculled political domain rendering in `drawDomainsLayer`**
   - **Location:** `src/map/canvasRenderer.ts:1276-1324`
   - **Impact:** Draws all polygons (3 full resolution passes) and all `outerEdges` for every domain across the entire map with zero viewport bounding-box culling on every pan/zoom frame.
   - **Fix direction:** Precompute per-domain and per-polygon bounding boxes in `buildDomainRenderGeometry` and skip off-screen domains/polygons/edges.
 
-- [ ] **P-05 — Redundant full-campaign recomputation in `App.tsx`, `domainBigBrush.ts`, and `campaignFile.ts`**
+- [x] **P-05 — Redundant full-campaign recomputation in `App.tsx`, `domainBigBrush.ts`, and `campaignFile.ts`**
   - **Locations:**
     - `src/App.tsx:342-665`: `domainSummaries`, `domainDemographics`, `domainEconomies`, `regionalDemographics`, `feudalRealmNetwork` (also computed inside `computeDomainEconomies`), and `liveWorldSnapshot` (computed even when Timeline drawer is closed / in Generative Mode) all recompute overlapping multiscale geometry independently on edits.
     - `src/simulation/domainBigBrush.ts:2432-2473`: `applyHexRuralRedistribution` runs `planDomainBigBrush` **3 times** per Apply (`planHexRuralRedistribution` runs it 2 times per preview).
@@ -503,5 +503,5 @@ Several modules have grown past comfortable maintenance thresholds and combine u
 
 1. **Wave 1 — Quick High-Impact Bug Fixes (Small, Localized) [Completed]:** CR-01, CR-02, CR-03, H-10, H-11, H-12, H-13, H-16, H-19, H-20, H-21, H-22, M-16, M-17, M-18, M-24.
 2. **Wave 2 — Simulation & Multiscale Correctness [Completed]:** H-01, H-02, H-03, H-04, H-05, H-06, H-07, H-08, H-09, M-01..M-11, plus extracting shared PRNG / multiscale carving / enclave-freeze helpers.
-3. **Wave 3 — Input Ergonomics, Canvas & Performance:** H-14, H-15, H-17, H-18, M-12..M-15, M-25..M-28, P-01..P-05 (shared draft numeric input, cursor HUD isolation, `MapViewport` pointer/focus hardening, spatial indexing).
+3. **Wave 3 — Input Ergonomics, Canvas & Performance [Completed]:** H-14, H-15, H-17, H-18, M-12..M-15, M-25..M-28, P-01..P-05 (shared draft numeric input, cursor HUD isolation, `MapViewport` pointer/focus hardening, spatial indexing).
 4. **Wave 4 — Structural Maintainability & Verification:** Split `App.tsx` & mega-panels, add ESLint (`react-hooks`) + `noUncheckedIndexedAccess`, add React/Playwright smoke tests for core GM workflows, and upgrade `vitest` to clear dev-only audit advisories.

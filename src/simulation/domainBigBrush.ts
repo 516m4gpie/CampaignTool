@@ -2189,6 +2189,8 @@ export function applyDomainBigBrush(params: {
   demographicRules?: DemographicRulesConfig;
   mines?: readonly MineRecord[];
   miningRules?: MiningRulesConfig;
+  /** Optional precomputed plan from `planDomainBigBrush` to skip redundant planning passes (P-05). */
+  precomputedPlan?: DomainBigBrushPlan;
 }): DomainBigBrushApplyResult {
   const {
     request,
@@ -2201,20 +2203,23 @@ export function applyDomainBigBrush(params: {
     demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
     mines = [],
     miningRules = DEFAULT_MINING_RULES,
+    precomputedPlan,
   } = params;
 
-  const plan = planDomainBigBrush({
-    request,
-    domains,
-    territories,
-    settlements,
-    hexLayers,
-    baseConfig,
-    calibration,
-    demographicRules,
-    mines,
-    miningRules,
-  });
+  const plan =
+    precomputedPlan ??
+    planDomainBigBrush({
+      request,
+      domains,
+      territories,
+      settlements,
+      hexLayers,
+      baseConfig,
+      calibration,
+      demographicRules,
+      mines,
+      miningRules,
+    });
 
   if (!plan.hasAnyChanges) {
     return {
@@ -2731,6 +2736,7 @@ export function applyHexRuralRedistribution(params: {
     demographicRules,
     mines,
     miningRules,
+    precomputedPlan: redistributionPlan.brushPlan,
   });
 
   return {

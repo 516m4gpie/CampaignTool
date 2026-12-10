@@ -88,7 +88,7 @@ export function SettlementsPanel({
   onClose,
 }: SettlementsPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [domainFilter, setDomainFilter] = useState<string>('all');
+  const [rawDomainFilter, setDomainFilter] = useState<string>('all');
   const [fortifiedOnly, setFortifiedOnly] = useState(false);
   const [sortMode, setSortMode] = useState<SettlementSortMode>('stronghold_desc');
   const [expandedSettlementId, setExpandedSettlementId] = useState<string | null>(
@@ -97,6 +97,12 @@ export function SettlementsPanel({
   const [benchmarksExpanded, setBenchmarksExpanded] = useState(true);
 
   const validDomainIds = useMemo(() => new Set(domains.map((d) => d.id)), [domains]);
+  const domainFilter =
+    rawDomainFilter === 'all' ||
+    rawDomainFilter === 'unclaimed' ||
+    validDomainIds.has(rawDomainFilter)
+      ? rawDomainFilter
+      : 'all';
   const domainById = useMemo(
     () => new Map(domains.map((d) => [d.id, d])),
     [domains],

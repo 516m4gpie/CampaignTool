@@ -11,6 +11,7 @@ import {
 } from '../geometry/hexGrid';
 import type { LocalReferenceMapEntry } from '../map/imageLoader';
 import type { Point } from '../map/viewport';
+import { DraftNumberInput } from './DraftNumberInput';
 import type { MapInteractionMode } from './MapViewport';
 
 interface GridControlsPanelProps {
@@ -83,8 +84,7 @@ export function GridControlsPanel({
       ? segmentDistancePx(calibrationPoints.pointA, calibrationPoints.pointB)
       : null;
 
-  const handlePixelsPerMileChange = (raw: string) => {
-    const parsed = Number.parseFloat(raw);
+  const handlePixelsPerMileCommit = (parsed: number) => {
     if (Number.isFinite(parsed) && parsed > 0) {
       onChangeCalibration({
         ...calibration,
@@ -93,8 +93,7 @@ export function GridControlsPanel({
     }
   };
 
-  const handleHexHeightPxChange = (raw: string) => {
-    const parsed = Number.parseFloat(raw);
+  const handleHexHeightPxCommit = (parsed: number) => {
     if (Number.isFinite(parsed) && parsed > 0) {
       onChangeCalibration({
         ...calibration,
@@ -103,8 +102,7 @@ export function GridControlsPanel({
     }
   };
 
-  const handleOriginChange = (axis: 'originX' | 'originY', raw: string) => {
-    const parsed = Number.parseFloat(raw);
+  const handleOriginCommit = (axis: 'originX' | 'originY', parsed: number) => {
     if (Number.isFinite(parsed)) {
       onChangeConfig({ [axis]: parsed });
     }
@@ -421,24 +419,22 @@ export function GridControlsPanel({
           <div className="two-col-inputs">
             <div className="field-block">
               <label htmlFor="grid-origin-x-input">Origin X (px)</label>
-              <input
+              <DraftNumberInput
                 id="grid-origin-x-input"
-                type="number"
                 step={0.1}
                 className="num-input"
                 value={config.originX}
-                onChange={(e) => handleOriginChange('originX', e.target.value)}
+                onCommit={(v) => handleOriginCommit('originX', v)}
               />
             </div>
             <div className="field-block">
               <label htmlFor="grid-origin-y-input">Origin Y (px)</label>
-              <input
+              <DraftNumberInput
                 id="grid-origin-y-input"
-                type="number"
                 step={0.1}
                 className="num-input"
                 value={config.originY}
-                onChange={(e) => handleOriginChange('originY', e.target.value)}
+                onCommit={(v) => handleOriginCommit('originY', v)}
               />
             </div>
           </div>
@@ -480,28 +476,26 @@ export function GridControlsPanel({
           <div className="two-col-inputs">
             <div className="field-block">
               <label htmlFor="scale-ppm-input">Pixels / mile</label>
-              <input
+              <DraftNumberInput
                 id="scale-ppm-input"
-                type="number"
                 min={0.5}
                 max={1000}
                 step={0.1}
                 className="num-input"
                 value={Number(calibration.pixelsPerMile.toFixed(4))}
-                onChange={(e) => handlePixelsPerMileChange(e.target.value)}
+                onCommit={handlePixelsPerMileCommit}
               />
             </div>
             <div className="field-block">
               <label htmlFor="scale-hex-px-input">6-mi flat-to-flat (px)</label>
-              <input
+              <DraftNumberInput
                 id="scale-hex-px-input"
-                type="number"
                 min={3}
                 max={6000}
                 step={0.5}
                 className="num-input"
                 value={Number(metrics.flatToFlatPx.toFixed(2))}
-                onChange={(e) => handleHexHeightPxChange(e.target.value)}
+                onCommit={handleHexHeightPxCommit}
               />
             </div>
           </div>

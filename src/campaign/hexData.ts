@@ -336,6 +336,20 @@ export function setHexCivilizedStatus(
   };
 }
 
+/**
+ * O(1) check for whether a sparse record map has at least one own enumerable key,
+ * avoiding `Object.keys(record).length > 0` array allocations in hot canvas/simulation loops.
+ */
+export function hasAnyKeys(record: Readonly<Record<string, unknown>> | null | undefined): boolean {
+  if (!record) return false;
+  for (const key in record) {
+    if (Object.prototype.hasOwnProperty.call(record, key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function getOrDefaultHexRecord(
   hexes: Readonly<Record<string, HexRecord>>,
   coord: AxialCoord,

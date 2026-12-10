@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { DraftNumberInput } from './DraftNumberInput';
 import {
   type HexResolutionMiles,
   type MultiscaleHexLayers,
@@ -120,20 +121,16 @@ export function MiningRulesSection({
           <div className="two-col-inputs">
             <div className="field-block">
               <label htmlFor="mining-rule-efficiency">Human Efficiency (× Dwarf Gross)</label>
-              <input
+              <DraftNumberInput
                 id="mining-rule-efficiency"
-                type="number"
-                min={0.4}
-                max={1.0}
+                min={0.1}
+                max={1.5}
                 step={0.05}
                 className="num-input"
                 value={rules.humanGrossMultiplier}
-                onChange={(e) => {
-                  const val = Number.parseFloat(e.target.value);
-                  if (Number.isFinite(val) && val > 0 && val <= 1.5) {
-                    patch({ humanGrossMultiplier: Math.round(val * 100) / 100 });
-                  }
-                }}
+                onCommit={(val) =>
+                  patch({ humanGrossMultiplier: Math.round(val * 100) / 100 })
+                }
               />
             </div>
 
@@ -209,38 +206,26 @@ export function MiningRulesSection({
             <div className="two-col-inputs">
               <div className="field-block">
                 <label htmlFor="mining-rule-zehnt">Zehnt (% gross)</label>
-                <input
+                <DraftNumberInput
                   id="mining-rule-zehnt"
-                  type="number"
                   min={0}
                   max={50}
                   step={0.5}
                   className="num-input"
                   value={Math.round(rules.zehntRate * 1000) / 10}
-                  onChange={(e) => {
-                    const val = Number.parseFloat(e.target.value);
-                    if (Number.isFinite(val)) {
-                      patch({ zehntRate: Math.max(0, Math.min(1, val / 100)) });
-                    }
-                  }}
+                  onCommit={(val) => patch({ zehntRate: val / 100 })}
                 />
               </div>
               <div className="field-block">
                 <label htmlFor="mining-rule-mint">Mint Preemption (% Ag/El/Au)</label>
-                <input
+                <DraftNumberInput
                   id="mining-rule-mint"
-                  type="number"
                   min={0}
                   max={50}
                   step={0.5}
                   className="num-input"
                   value={Math.round(rules.mintPreemptionRate * 1000) / 10}
-                  onChange={(e) => {
-                    const val = Number.parseFloat(e.target.value);
-                    if (Number.isFinite(val)) {
-                      patch({ mintPreemptionRate: Math.max(0, Math.min(1, val / 100)) });
-                    }
-                  }}
+                  onCommit={(val) => patch({ mintPreemptionRate: val / 100 })}
                 />
               </div>
             </div>
@@ -560,11 +545,15 @@ export function MineEditorCard({
             });
           }}
         >
-          {MINE_LABOR_REGIME_CATALOG.map((r) => (
-            <option key={r.id} value={r.id}>
-              {r.label}
-            </option>
-          ))}
+          {MINE_LABOR_REGIME_CATALOG.map((r) => {
+            const disabled = r.id === 'human_seasonal' && depositMeta.forbidsSeasonal;
+            return (
+              <option key={r.id} value={r.id} disabled={disabled}>
+                {r.label}
+                {disabled ? ' (Unavailable for this deposit)' : ''}
+              </option>
+            );
+          })}
         </select>
       </div>
 
@@ -598,17 +587,14 @@ export function MineEditorCard({
           <label htmlFor={`mine-fam-${mine.id}`}>
             {mine.laborRegime === 'work_gang' ? 'Work gangs' : 'Assigned families'}
           </label>
-          <input
+          <DraftNumberInput
             id={`mine-fam-${mine.id}`}
-            type="number"
             min={0}
             step={10}
+            integer
             className="num-input"
             value={mine.assignedFamilies}
-            onChange={(e) => {
-              const v = Number.parseInt(e.target.value, 10);
-              onUpdate(mine.id, { assignedFamilies: Number.isFinite(v) ? Math.max(0, v) : 0 });
-            }}
+            onCommit={(v) => onUpdate(mine.id, { assignedFamilies: v })}
           />
         </div>
 
@@ -624,19 +610,14 @@ export function MineEditorCard({
               Roll
             </button>
           </div>
-          <input
+          <DraftNumberInput
             id={`mine-cap-${mine.id}`}
-            type="number"
             min={0}
             step={50}
+            integer
             className="num-input"
             value={mine.sustainableCapacity}
-            onChange={(e) => {
-              const v = Number.parseInt(e.target.value, 10);
-              onUpdate(mine.id, {
-                sustainableCapacity: Number.isFinite(v) ? Math.max(0, v) : 0,
-              });
-            }}
+            onCommit={(v) => onUpdate(mine.id, { sustainableCapacity: v })}
           />
         </div>
       </div>
@@ -644,21 +625,20 @@ export function MineEditorCard({
       <div className="two-col-inputs">
         <div className="field-block">
           <label htmlFor={`mine-reserves-${mine.id}`}>Reserves (fam-mo)</label>
-          <input
+          <DraftNumberInput
             id={`mine-reserves-${mine.id}`}
-            type="number"
             min={0}
             step={1000}
+            integer
+            commitOnValidLive={false}
             className="num-input"
             value={mine.depositReserves}
-            onChange={(e) => {
-              const v = Number.parseInt(e.target.value, 10);
-              const next = Number.isFinite(v) ? Math.max(0, v) : 0;
+            onCommit={(next) =>
               onUpdate(mine.id, {
                 depositReserves: next,
                 initialReserves: Math.max(mine.initialReserves, next),
-              });
-            }}
+              })
+            }
           />
         </div>
 

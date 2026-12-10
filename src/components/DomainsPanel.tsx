@@ -417,7 +417,7 @@ export function DomainsPanel({
             <h3 className="section-heading">Domains ({domains.length})</h3>
           </div>
 
-          {domains.length >= 4 && (
+          {(domains.length >= 4 || searchQuery.length > 0) && (
             <input
               id="domain-search-input"
               type="search"
@@ -1160,10 +1160,16 @@ export function DomainsPanel({
                         id="edit-domain-dwarven-checkbox"
                         type="checkbox"
                         checked={effDomainType === 'dwarven'}
+                        disabled={
+                          effDomainType === 'transitional' &&
+                          isCampaignMode &&
+                          !allowTypeOverride
+                        }
                         onChange={(e) =>
                           onUpdateDomain(activeDomain.id, {
                             domainType: e.target.checked ? 'dwarven' : 'regular',
                             isDwarvenDomain: e.target.checked ? true : undefined,
+                            transitionalStartedYear: null,
                           })
                         }
                       />

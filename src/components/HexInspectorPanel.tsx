@@ -227,30 +227,30 @@ export function HexInspectorPanel({
   const [bulkNoteInput, setBulkNoteInput] = useState('');
   const [confirmResetCampaign, setConfirmResetCampaign] = useState(false);
   const [showSelectedBulkGen, setShowSelectedBulkGen] = useState(false);
-  const [assignDomainId, setAssignDomainId] = useState<string>(
+  const [rawAssignDomainId, setAssignDomainId] = useState<string>(
     activeDomainId ?? domains[0]?.id ?? '',
   );
   const [splitAxis, setSplitAxis] = useState<HexSplitAxis>('vertical');
   const [splitSide, setSplitSide] = useState<HexHalfSide>('negative');
 
-  useEffect(() => {
-    if (activeDomainId && domains.some((d) => d.id === activeDomainId)) {
-      setAssignDomainId(activeDomainId);
-    }
-  }, [activeDomainId, domains]);
-
-  useEffect(() => {
-    if (assignDomainId && !domains.some((d) => d.id === assignDomainId)) {
-      setAssignDomainId(domains[0]?.id ?? '');
-    } else if (!assignDomainId && domains.length > 0) {
-      setAssignDomainId(activeDomainId ?? domains[0].id);
-    }
-  }, [domains, assignDomainId, activeDomainId]);
-
   const domainById = useMemo(
     () => new Map(domains.map((d) => [d.id, d])),
     [domains],
   );
+
+  // Sync assignDomainId only when activeDomainId changes (not on unrelated edits to any domain, M-25)
+  useEffect(() => {
+    if (activeDomainId) {
+      setAssignDomainId(activeDomainId);
+    }
+  }, [activeDomainId]);
+
+  const assignDomainId =
+    rawAssignDomainId && domainById.has(rawAssignDomainId)
+      ? rawAssignDomainId
+      : activeDomainId && domainById.has(activeDomainId)
+        ? activeDomainId
+        : (domains[0]?.id ?? '');
 
   const riverCheckboxRef = useRef<HTMLInputElement | null>(null);
   const maritimeCheckboxRef = useRef<HTMLInputElement | null>(null);
@@ -307,13 +307,41 @@ export function HexInspectorPanel({
     );
   }, [features, singleView, hexGridConfig, activeResolution, calibration]);
 
-  const layerCounts = countEditedHexesAcrossLayers(hexLayers);
-  let totalCivilized6mi = 0;
-  let totalUncivDomains6mi = 0;
-  for (const rec of Object.values(hexLayers.hexes6mi)) {
-    if (rec.civilized) totalCivilized6mi += 1;
-    else if (isHexDomainsEnabled(rec)) totalUncivDomains6mi += 1;
-  }
+  const singleHexOwnership = useMemo(() => {
+    if (!singleView) return null;
+    return inspectHexOwnership(
+      singleView.coord,
+      activeResolution,
+      domainTerritories,
+      hexGridConfig,
+      calibration,
+    );
+  }, [singleView, activeResolution, domainTerritories, hexGridConfig, calibration]);
+
+  const settlementDomainById = useMemo(() => {
+    const map = new Map<string, DomainRecord | null>();
+    for (const stl of singleHexSettlements) {
+      const hit = findDirectDomainAtPoint(
+        { x: stl.x, y: stl.y },
+        domainTerritories,
+        hexGridConfig,
+        calibration,
+      );
+      map.set(stl.id, hit ? domainById.get(hit.domainId) ?? null : null);
+    }
+    return map;
+  }, [singleHexSettlements, domainTerritories, hexGridConfig, calibration, domainById]);
+
+  const { layerCounts, totalCivilized6mi, totalUncivDomains6mi } = useMemo(() => {
+    const counts = countEditedHexesAcrossLayers(hexLayers);
+    let civ = 0;
+    let unciv = 0;
+    for (const rec of Object.values(hexLayers.hexes6mi)) {
+      if (rec.civilized) civ += 1;
+      else if (isHexDomainsEnabled(rec)) unciv += 1;
+    }
+    return { layerCounts: counts, totalCivilized6mi: civ, totalUncivDomains6mi: unciv };
+  }, [hexLayers]);
 
   const handleAddTags = () => {
     const parsed = parseTagInput(tagInput);
@@ -840,14 +868,8 @@ export function HexInspectorPanel({
                 </button>
               </div>
 
-              {isSingle && singleView && (() => {
-                const ownership = inspectHexOwnership(
-                  singleView.coord,
-                  activeResolution,
-                  domainTerritories,
-                  hexGridConfig,
-                  calibration,
-                );
+              {isSingle && singleView && singleHexOwnership && (() => {
+                const ownership = singleHexOwnership;
                 const axisMeta =
                   HEX_SPLIT_AXES.find((a) => a.axis === splitAxis) ?? HEX_SPLIT_AXES[0];
 
@@ -1115,6 +1137,7 @@ export function HexInspectorPanel({
             {/* Settlements & Geographical Features on Single Selected Hex */}
             {isSingle && singleView && (
               <HexSettlementsAndFeaturesSection
+                key={`${activeResolution}:${singleView.key}`}
                 coord={singleView.coord}
                 activeResolution={activeResolution}
                 hexLayers={hexLayers}
@@ -1128,24 +1151,10 @@ export function HexInspectorPanel({
                 hexGridConfig={hexGridConfig}
                 calibration={calibration}
                 demographicRules={demographicRules}
-                resolveSettlementDomain={(stl) => {
-                  const hit = findDirectDomainAtPoint(
-                    { x: stl.x, y: stl.y },
-                    domainTerritories,
-                    hexGridConfig,
-                    calibration,
-                  );
-                  return hit ? domainById.get(hit.domainId) ?? null : null;
-                }}
-                resolveSettlementDomainName={(stl) => {
-                  const hit = findDirectDomainAtPoint(
-                    { x: stl.x, y: stl.y },
-                    domainTerritories,
-                    hexGridConfig,
-                    calibration,
-                  );
-                  return hit ? domainById.get(hit.domainId)?.name ?? null : null;
-                }}
+                resolveSettlementDomain={(stl) => settlementDomainById.get(stl.id) ?? null}
+                resolveSettlementDomainName={(stl) =>
+                  settlementDomainById.get(stl.id)?.name ?? null
+                }
                 selectedEntity={selectedEntity}
                 onToggleSettlementPresence={onToggleSettlementPresence}
                 onAddSettlementOnHex={onAddSettlementOnHex}

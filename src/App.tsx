@@ -289,8 +289,16 @@ export function App() {
   const [initialMapSettled, setInitialMapSettled] = useState<boolean>(false);
   const [selectedLocalUrl, setSelectedLocalUrl] = useState<string>('');
   const [scale, setScale] = useState<number>(1);
-  const [cursorPoint, setCursorPoint] = useState<Point | null>(null);
-  const [hoveredHex, setHoveredHex] = useState<AxialCoord | null>(null);
+  // Ref-isolated cursor HUD state so 60–120 Hz mousemove triggers zero App/drawer re-renders (H-14)
+  const cursorCoordsElRef = useRef<HTMLSpanElement | null>(null);
+  const cursorHexElRef = useRef<HTMLSpanElement | null>(null);
+  const lastCursorHudRef = useRef<{
+    rx: number | null;
+    ry: number | null;
+    hexStr: string | null;
+  }>({ rx: null, ry: null, hexStr: null });
+  const activeResolutionRef = useRef<HexResolutionMiles>(activeResolution);
+  activeResolutionRef.current = activeResolution;
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isDetectingGrid, setIsDetectingGrid] = useState<boolean>(false);
@@ -633,7 +641,7 @@ export function App() {
     return coords;
   }, [selectedHexKeys]);
 
-  const liveWorldSnapshot = useMemo(
+  const buildLiveWorldSnapshot = useCallback(
     () =>
       captureWorldSnapshot({
         id: 'snp-live',
@@ -666,6 +674,12 @@ export function App() {
       regionalDemographics,
       layerCounts,
     ],
+  );
+
+  // Only materialize liveWorldSnapshot on render while the Timeline / Clock drawer is open (P-05)
+  const liveWorldSnapshot = useMemo(
+    () => (activeDrawer === 'clock' ? buildLiveWorldSnapshot() : null),
+    [activeDrawer, buildLiveWorldSnapshot],
   );
 
   const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV10 => {
@@ -764,8 +778,13 @@ export function App() {
       return next;
     });
     setErrorMessage(null);
-    setCursorPoint(null);
-    setHoveredHex(null);
+    lastCursorHudRef.current = { rx: null, ry: null, hexStr: null };
+    if (cursorCoordsElRef.current) {
+      cursorCoordsElRef.current.textContent = 'Image px: —';
+    }
+    if (cursorHexElRef.current) {
+      cursorHexElRef.current.textContent = `Hex (${activeResolutionRef.current} mi): —`;
+    }
   }, []);
 
   useEffect(() => {
@@ -1047,13 +1066,14 @@ export function App() {
       const curClock = worldPresentRef.current.campaignClock;
       if (curClock.workspaceMode === nextMode) return;
       const willCaptureBaseline = nextMode === 'campaign' && !curClock.baselineSnapshot;
+      const snapshotForBaseline = willCaptureBaseline ? buildLiveWorldSnapshot() : null;
       setWorldHistory((prev) => {
         const prevClock = prev.present.campaignClock;
         if (prevClock.workspaceMode === nextMode) return prev;
         let nextClock: CampaignClockState;
-        if (nextMode === 'campaign' && !prevClock.baselineSnapshot) {
+        if (nextMode === 'campaign' && !prevClock.baselineSnapshot && snapshotForBaseline) {
           const baseline = {
-            ...liveWorldSnapshot,
+            ...snapshotForBaseline,
             id: 'snp-baseline',
             date: { ...prevClock.currentDate },
             calendarMode: prevClock.calendarMode,
@@ -1078,7 +1098,7 @@ export function App() {
           : 'Generative Mode active — GM worldbuilding edits will not append to the in-game chronicle.',
       );
     },
-    [liveWorldSnapshot],
+    [buildLiveWorldSnapshot],
   );
 
   const handleSetCampaignDate = useCallback((nextDate: CampaignDate) => {
@@ -1107,6 +1127,12 @@ export function App() {
 
   const handleAdvanceMonths = useCallback(
     (months: number) => {
+      const curClock = worldPresentRef.current.campaignClock;
+      const willAutoSnapshot =
+        curClock.workspaceMode === 'campaign' &&
+        months > 0 &&
+        curClock.autoSnapshotOnMonthAdvance;
+      const checkpointSnapshot = willAutoSnapshot ? buildLiveWorldSnapshot() : null;
       setWorldHistory((prev) => {
         const prevClock = prev.present.campaignClock;
         const nextDate = advanceCampaignDateByMonths(
@@ -1121,9 +1147,9 @@ export function App() {
           });
         }
         const nextSnapshots =
-          months > 0 && prevClock.autoSnapshotOnMonthAdvance
+          months > 0 && prevClock.autoSnapshotOnMonthAdvance && checkpointSnapshot
             ? appendCampaignSnapshot(prevClock.snapshots, {
-                ...liveWorldSnapshot,
+                ...checkpointSnapshot,
                 id: createStableId('snp'),
                 date: nextDate,
                 calendarMode: prevClock.calendarMode,
@@ -1140,7 +1166,7 @@ export function App() {
         });
       });
     },
-    [liveWorldSnapshot],
+    [buildLiveWorldSnapshot],
   );
 
   const handleChangeCalendarMode = useCallback((mode: CampaignCalendarMode) => {
@@ -1188,6 +1214,7 @@ export function App() {
 
   const handleCaptureBaseline = useCallback(() => {
     const curDate = worldPresentRef.current.campaignClock.currentDate;
+    const snap = buildLiveWorldSnapshot();
     setWorldHistory((prev) => {
       const prevClock = prev.present.campaignClock;
       return pushHistoryState(prev, {
@@ -1196,7 +1223,7 @@ export function App() {
           ...prevClock,
           startDate: { ...prevClock.currentDate },
           baselineSnapshot: {
-            ...liveWorldSnapshot,
+            ...snap,
             id: 'snp-baseline',
             date: { ...prevClock.currentDate },
             calendarMode: prevClock.calendarMode,
@@ -1208,11 +1235,12 @@ export function App() {
     setStatusToast(
       `Captured Campaign Baseline snapshot at ${formatCampaignDate(curDate)}.`,
     );
-  }, [liveWorldSnapshot]);
+  }, [buildLiveWorldSnapshot]);
 
   const handleCaptureSnapshot = useCallback(
     (label?: string) => {
       const curDate = worldPresentRef.current.campaignClock.currentDate;
+      const snap = buildLiveWorldSnapshot();
       setWorldHistory((prev) => {
         const prevClock = prev.present.campaignClock;
         return pushHistoryState(prev, {
@@ -1220,7 +1248,7 @@ export function App() {
           campaignClock: {
             ...prevClock,
             snapshots: appendCampaignSnapshot(prevClock.snapshots, {
-              ...liveWorldSnapshot,
+              ...snap,
               id: createStableId('snp'),
               date: { ...prevClock.currentDate },
               calendarMode: prevClock.calendarMode,
@@ -1231,7 +1259,7 @@ export function App() {
       });
       setStatusToast(`Saved world snapshot at ${formatCampaignDate(curDate)}.`);
     },
-    [liveWorldSnapshot],
+    [buildLiveWorldSnapshot],
   );
 
   const handleDeleteSnapshot = useCallback((snapshotId: string) => {
@@ -1663,7 +1691,6 @@ export function App() {
   const handleSwitchResolution = useCallback((nextRes: HexResolutionMiles) => {
     setActiveResolution(nextRes);
     setSelectedHexKeys(new Set());
-    setHoveredHex(null);
   }, []);
 
   const handleUpdateGridConfig = useCallback((patch: Partial<HexGridConfig>) => {
@@ -1808,11 +1835,46 @@ export function App() {
 
   const handleCursorChange = useCallback(
     (point: Point | null, hex: AxialCoord | null) => {
-      setCursorPoint(point);
-      setHoveredHex(hex);
+      const rx = point ? Math.round(point.x) : null;
+      const ry = point ? Math.round(point.y) : null;
+      const res = activeResolutionRef.current;
+      const hexStr = hex
+        ? `Hex (${res} mi): ${formatHexCoord(hex)}`
+        : `Hex (${res} mi): —`;
+      const prev = lastCursorHudRef.current;
+      if (rx !== prev.rx || ry !== prev.ry) {
+        prev.rx = rx;
+        prev.ry = ry;
+        if (cursorCoordsElRef.current) {
+          cursorCoordsElRef.current.textContent =
+            rx !== null && ry !== null ? `Image px: ${rx}, ${ry}` : 'Image px: —';
+        }
+      }
+      if (hexStr !== prev.hexStr) {
+        prev.hexStr = hexStr;
+        if (cursorHexElRef.current) {
+          cursorHexElRef.current.textContent = hexStr;
+        }
+      }
     },
     [],
   );
+
+  // Keep the HUD resolution label synced when activeResolution changes while cursor is idle
+  useEffect(() => {
+    lastCursorHudRef.current.hexStr = null;
+    if (cursorHexElRef.current) {
+      cursorHexElRef.current.textContent = `Hex (${activeResolution} mi): —`;
+    }
+  }, [activeResolution]);
+
+  const handleToggleInspectorShortcut = useCallback(() => {
+    setActiveDrawer((curr) => (curr === 'inspector' ? 'none' : 'inspector'));
+  }, []);
+
+  const handleToggleDomainsShortcut = useCallback(() => {
+    setActiveDrawer((curr) => (curr === 'domains' ? 'none' : 'domains'));
+  }, []);
 
   const handleHexClick = useCallback((coord: AxialCoord, additive: boolean) => {
     const key = hexKey(coord);
@@ -3772,12 +3834,8 @@ export function App() {
           onMapClick={handleMapClick}
           onToggleGridShortcut={handleToggleGrid}
           onModeShortcut={setInteractionMode}
-          onToggleInspectorShortcut={() =>
-            setActiveDrawer((curr) => (curr === 'inspector' ? 'none' : 'inspector'))
-          }
-          onToggleDomainsShortcut={() =>
-            setActiveDrawer((curr) => (curr === 'domains' ? 'none' : 'domains'))
-          }
+          onToggleInspectorShortcut={handleToggleInspectorShortcut}
+          onToggleDomainsShortcut={handleToggleDomainsShortcut}
           onUndoShortcut={handleUndo}
           onRedoShortcut={handleRedo}
           onEscapeShortcut={handleEscapeShortcut}
@@ -4230,7 +4288,7 @@ export function App() {
           />
         )}
 
-        {activeDrawer === 'clock' && (
+        {activeDrawer === 'clock' && liveWorldSnapshot && (
           <CampaignClockPanel
             clock={campaignClock}
             liveSnapshot={liveWorldSnapshot}
@@ -4426,18 +4484,14 @@ export function App() {
         )}
 
         <footer className="status-hud" aria-label="Map coordinates and controls">
-          <span id="cursor-coords-readout" className="hud-coords">
-            {cursorPoint
-              ? `Image px: ${Math.round(cursorPoint.x)}, ${Math.round(cursorPoint.y)}`
-              : 'Image px: —'}
+          <span id="cursor-coords-readout" ref={cursorCoordsElRef} className="hud-coords">
+            Image px: —
           </span>
           <span className="hud-separator" aria-hidden="true">
             ·
           </span>
-          <span id="cursor-hex-readout" className="hud-hex">
-            {hoveredHex
-              ? `Hex (${activeResolution} mi): ${formatHexCoord(hoveredHex)}`
-              : `Hex (${activeResolution} mi): —`}
+          <span id="cursor-hex-readout" ref={cursorHexElRef} className="hud-hex">
+            {`Hex (${activeResolution} mi): —`}
           </span>
           <span className="hud-separator" aria-hidden="true">
             ·

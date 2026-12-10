@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import type { HexResolutionMiles, MultiscaleHexLayers } from '../campaign/hexData';
 import {
   FEATURE_CATEGORY_BY_ID,
@@ -308,6 +308,8 @@ export function BulkOutlandsFeatureGenerator({
   const [claimedPolicy, setClaimedPolicy] = useState<ClaimedOutlandPolicy>('unsettled_full');
   const [skipWaterHexes, setSkipWaterHexes] = useState<boolean>(true);
 
+  const deferredSeed = useDeferredValue(seed);
+
   const effectiveScope: BulkOutlandsScope =
     scope === 'selected_outlands' && selectedCoords.length === 0 ? 'edited_outlands' : scope;
 
@@ -315,7 +317,7 @@ export function BulkOutlandsFeatureGenerator({
     () =>
       planBulkOutlandsFeatureGeneration({
         request: {
-          seed,
+          seed: deferredSeed,
           scope: effectiveScope,
           includeLairs,
           claimedPolicy,
@@ -332,7 +334,7 @@ export function BulkOutlandsFeatureGenerator({
         calibration,
       }),
     [
-      seed,
+      deferredSeed,
       effectiveScope,
       includeLairs,
       claimedPolicy,

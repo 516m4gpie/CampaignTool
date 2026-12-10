@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { DraftNumberInput } from './DraftNumberInput';
 import {
   formatCampaignDate,
   type CampaignClockState,
@@ -106,6 +107,9 @@ export function MonthlyTurnPanel({
   const [customSeed, setCustomSeed] = useState('');
   const [rulesExpanded, setRulesExpanded] = useState(false);
   const [advanceMonthOnApply, setAdvanceMonthOnApply] = useState(isCampaignMode);
+  useEffect(() => {
+    setAdvanceMonthOnApply(isCampaignMode);
+  }, [isCampaignMode]);
   const [expandedInputDomainIds, setExpandedInputDomainIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -422,23 +426,20 @@ export function MonthlyTurnPanel({
                   <label htmlFor="sim-city-threshold-input">
                     Minimum Urban Families for Independent City Morale
                   </label>
-                  <input
+                  <DraftNumberInput
                     id="sim-city-threshold-input"
-                    type="number"
                     min={75}
                     max={100000}
                     step={250}
+                    integer
                     className="num-input"
                     value={simulationRules.independentCityMoraleMinFamilies}
-                    onChange={(e) => {
-                      const n = Number.parseInt(e.target.value, 10);
-                      if (Number.isFinite(n)) {
-                        onChangeSimulationRules({
-                          ...simulationRules,
-                          independentCityMoraleMinFamilies: Math.max(75, Math.min(100000, n)),
-                        });
-                      }
-                    }}
+                    onCommit={(val) =>
+                      onChangeSimulationRules({
+                        ...simulationRules,
+                        independentCityMoraleMinFamilies: val,
+                      })
+                    }
                   />
                 </div>
               )}
@@ -586,20 +587,20 @@ export function MonthlyTurnPanel({
 
                         <div className="two-col-inputs">
                           <div className="field-block">
-                            <label>Repressing gp/fam (caps morale 0)</label>
-                            <input
-                              type="number"
+                            <label htmlFor={`turn-repress-${prop.domainId}`}>
+                              Repressing gp/fam (caps morale 0)
+                            </label>
+                            <DraftNumberInput
+                              id={`turn-repress-${prop.domainId}`}
                               min={0}
                               max={6}
                               step={1}
+                              integer
                               className="num-input"
                               value={inputs.repressingTroopsGpPerFam}
-                              onChange={(e) =>
+                              onCommit={(val) =>
                                 patchDomainInputs(prop.domainId, {
-                                  repressingTroopsGpPerFam: Math.max(
-                                    0,
-                                    Number.parseInt(e.target.value, 10) || 0,
-                                  ),
+                                  repressingTroopsGpPerFam: val,
                                 })
                               }
                             />
@@ -611,25 +612,22 @@ export function MonthlyTurnPanel({
                                 domRec != null && getEffectiveDomainType(domRec) === 'transitional';
                               return (
                                 <>
-                                  <label>
+                                  <label htmlFor={`turn-ag-invest-${prop.domainId}`}>
                                     Ag Investment (gp · {isTransitional ? '+1d10/2k' : '+1d10/1k'})
                                   </label>
-                                  <input
-                                    type="number"
+                                  <DraftNumberInput
+                                    id={`turn-ag-invest-${prop.domainId}`}
                                     min={0}
                                     max={MAX_AGRICULTURAL_INVESTMENT_GP}
                                     step={isTransitional ? 2000 : 1000}
+                                    integer
                                     className="num-input"
                                     value={inputs.agriculturalInvestmentGp}
-                                    onChange={(e) => {
-                                      const parsed = Number.parseInt(e.target.value, 10) || 0;
+                                    onCommit={(val) =>
                                       patchDomainInputs(prop.domainId, {
-                                        agriculturalInvestmentGp: Math.max(
-                                          0,
-                                          Math.min(MAX_AGRICULTURAL_INVESTMENT_GP, parsed),
-                                        ),
-                                      });
-                                    }}
+                                        agriculturalInvestmentGp: val,
+                                      })
+                                    }
                                   />
                                 </>
                               );
@@ -639,27 +637,28 @@ export function MonthlyTurnPanel({
 
                         <div className="two-col-inputs">
                           <div className="field-block">
-                            <label>Occupation Months</label>
-                            <input
-                              type="number"
+                            <label htmlFor={`turn-occupy-${prop.domainId}`}>
+                              Occupation Months
+                            </label>
+                            <DraftNumberInput
+                              id={`turn-occupy-${prop.domainId}`}
                               min={0}
                               max={12}
                               step={1}
+                              integer
                               className="num-input"
                               value={inputs.occupationMonths}
-                              onChange={(e) =>
+                              onCommit={(val) =>
                                 patchDomainInputs(prop.domainId, {
-                                  occupationMonths: Math.max(
-                                    0,
-                                    Number.parseInt(e.target.value, 10) || 0,
-                                  ),
+                                  occupationMonths: val,
                                 })
                               }
                             />
                           </div>
                           <div className="field-block">
-                            <label>New Religion</label>
+                            <label htmlFor={`turn-religion-${prop.domainId}`}>New Religion</label>
                             <select
+                              id={`turn-religion-${prop.domainId}`}
                               className="select-input"
                               value={inputs.newReligionMode}
                               onChange={(e) =>
@@ -677,36 +676,39 @@ export function MonthlyTurnPanel({
 
                         <div className="two-col-inputs">
                           <div className="field-block">
-                            <label>Calamity (−4..0)</label>
-                            <input
-                              type="number"
+                            <label htmlFor={`turn-calamity-${prop.domainId}`}>
+                              Calamity (−4..0)
+                            </label>
+                            <DraftNumberInput
+                              id={`turn-calamity-${prop.domainId}`}
                               min={-4}
                               max={0}
                               step={1}
+                              integer
                               className="num-input"
                               value={inputs.calamityPenalty}
-                              onChange={(e) =>
+                              onCommit={(val) =>
                                 patchDomainInputs(prop.domainId, {
-                                  calamityPenalty: Math.max(
-                                    -4,
-                                    Math.min(0, Number.parseInt(e.target.value, 10) || 0),
-                                  ),
+                                  calamityPenalty: val,
                                 })
                               }
                             />
                           </div>
                           <div className="field-block">
-                            <label>Custom Roll Mod</label>
-                            <input
-                              type="number"
+                            <label htmlFor={`turn-custom-mod-${prop.domainId}`}>
+                              Custom Roll Mod
+                            </label>
+                            <DraftNumberInput
+                              id={`turn-custom-mod-${prop.domainId}`}
                               min={-10}
                               max={10}
                               step={1}
+                              integer
                               className="num-input"
                               value={inputs.customMoraleRollMod}
-                              onChange={(e) =>
+                              onCommit={(val) =>
                                 patchDomainInputs(prop.domainId, {
-                                  customMoraleRollMod: Number.parseInt(e.target.value, 10) || 0,
+                                  customMoraleRollMod: val,
                                 })
                               }
                             />
@@ -745,8 +747,11 @@ export function MonthlyTurnPanel({
                     {/* Explicit GM Overrides before Apply */}
                     <div className="two-col-inputs" style={{ marginTop: 4 }}>
                       <div className="field-block">
-                        <label>Final Morale (GM override)</label>
+                        <label htmlFor={`turn-final-morale-${prop.domainId}`}>
+                          Final Morale (GM override)
+                        </label>
                         <select
+                          id={`turn-final-morale-${prop.domainId}`}
                           className="select-input"
                           aria-label={`Final morale for ${prop.domainName}`}
                           value={finalMorale}
@@ -766,20 +771,22 @@ export function MonthlyTurnPanel({
                         </select>
                       </div>
                       <div className="field-block">
-                        <label>Final Rural Δ (fam)</label>
-                        <input
-                          type="number"
+                        <label htmlFor={`turn-final-delta-${prop.domainId}`}>
+                          Final Rural Δ (fam)
+                        </label>
+                        <DraftNumberInput
+                          id={`turn-final-delta-${prop.domainId}`}
                           step={1}
+                          integer
                           className="num-input"
                           aria-label={`Final rural family delta for ${prop.domainName}`}
                           value={finalRuralDelta}
-                          onChange={(e) => {
-                            const n = Number.parseInt(e.target.value, 10);
+                          onCommit={(n) =>
                             setRuralDeltaOverrides((prev) => ({
                               ...prev,
-                              [prop.domainId]: Number.isFinite(n) ? n : 0,
-                            }));
-                          }}
+                              [prop.domainId]: n,
+                            }))
+                          }
                         />
                       </div>
                     </div>

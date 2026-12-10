@@ -1,5 +1,6 @@
 import {
   getLayerForResolution,
+  hasAnyKeys,
   hexKey,
   parseHexKey,
   type HexRecord,
@@ -21,7 +22,7 @@ import {
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
-import { gridConfigForResolution } from '../geometry/multiscale';
+import { findIntersectingHexes, gridConfigForResolution } from '../geometry/multiscale';
 import {
   boxesOverlap,
   clipConvexPolygon,
@@ -32,6 +33,8 @@ import {
 import {
   computeEffectivePieceAreas,
   findDirectDomainAtPoint,
+  getDirectTerritoriesInHex,
+  getDomainMapCached,
   getEffectiveDomainType,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
@@ -213,13 +216,13 @@ function resolveHexTerrainAndLandValue(
       ? hexToImagePoint(cleanCoord, gridConfigForResolution(baseConfig, resolution), calibration)
       : null;
   const rec3: HexRecord | null =
-    resolution === 1 && center && Object.keys(hexLayers.hexes3mi).length > 0
+    resolution === 1 && center && hasAnyKeys(hexLayers.hexes3mi)
       ? (hexLayers.hexes3mi[
           hexKey(imagePointToHex(center, gridConfigForResolution(baseConfig, 3), calibration))
         ] ?? null)
       : null;
   const rec6: HexRecord | null =
-    resolution < 6 && center && Object.keys(hexLayers.hexes6mi).length > 0
+    resolution < 6 && center && hasAnyKeys(hexLayers.hexes6mi)
       ? (hexLayers.hexes6mi[
           hexKey(imagePointToHex(center, gridConfigForResolution(baseConfig, 6), calibration))
         ] ?? null)
@@ -333,6 +336,11 @@ export function evaluateHexLandValue(params: {
     lvData.landValueOverride !== undefined &&
     Number.isFinite(lvData.landValueOverride);
 
+  const jjOreGradeSetting: JjOreGrade | null =
+    lvData.jjOreGrade === 'precious' || lvData.jjOreGrade === 'standard'
+      ? lvData.jjOreGrade
+      : null;
+
   if (isWater) {
     const effectiveLV = isOverridden ? normalizeZero(Math.max(0, lvData.landValueOverride!)) : 0;
     const formulaSummary = isOverridden
@@ -350,6 +358,7 @@ export function evaluateHexLandValue(params: {
       oreMode,
       oreFeatureCount: oreFeatures.length,
       oreGrade: null,
+      jjOreGradeSetting,
       oreBonus: 0,
       improvementBonusRequested,
       improvementBonusApplied: 0,
@@ -382,9 +391,7 @@ export function evaluateHexLandValue(params: {
   let afterOre = afterWasteland;
   if (oreMode === 'jj_lv_bonus' && oreFeatures.length > 0) {
     oreGrade =
-      lvData.jjOreGrade === 'precious' || lvData.jjOreGrade === 'standard'
-        ? lvData.jjOreGrade
-        : inferOreGradeFromFeatures(oreFeatures);
+      jjOreGradeSetting ?? inferOreGradeFromFeatures(oreFeatures);
     afterOre =
       oreGrade === 'precious'
         ? Math.max(7, afterWasteland + 2)
@@ -444,6 +451,7 @@ export function evaluateHexLandValue(params: {
     oreMode,
     oreFeatureCount: oreFeatures.length,
     oreGrade,
+    jjOreGradeSetting,
     oreBonus,
     improvementBonusRequested,
     improvementBonusApplied,
@@ -826,17 +834,35 @@ export function computeDomainEconomies(params: {
   }
 
   // 3. Exact convex-polygon rural, miner, serf-equivalent, XP & church estate aggregation
+  const demoAtomsByResCell: Record<HexResolutionMiles, Map<string, (typeof demoAtoms.byRes)[6]>> = {
+    6: new Map(),
+    3: new Map(),
+    1: new Map(),
+  };
+  for (const res of [6, 3, 1] as const) {
+    const map = demoAtomsByResCell[res];
+    for (const atom of demoAtoms.byRes[res]) {
+      const bucket = map.get(atom.cellKey);
+      if (bucket) bucket.push(atom);
+      else map.set(atom.cellKey, [atom]);
+    }
+  }
+  const lvOnlyByResCell: Record<3 | 1, Map<string, (typeof lvOnlyCellsByRes)[3][number]>> = {
+    3: new Map(lvOnlyCellsByRes[3].map((c) => [c.cellKey, c])),
+    1: new Map(lvOnlyCellsByRes[1].map((c) => [c.cellKey, c])),
+  };
+
   for (const resT of [6, 3, 1] as const) {
     const tList = territoryByRes[resT];
     if (tList.length === 0) continue;
 
     for (const resD of [6, 3, 1] as const) {
-      const aList = demoAtoms.byRes[resD];
-      if (aList.length === 0) continue;
+      const atomCellMap = demoAtomsByResCell[resD];
+      if (atomCellMap.size === 0) continue;
       const { carve3, carve1 } = pickCarve(resT, resD);
 
-      const activeLv3 = resD === 6 ? lvOnlyCellsByRes[3] : [];
-      const activeLv1 = resD > 1 ? lvOnlyCellsByRes[1] : [];
+      const hasLv3 = resD === 6 && lvOnlyByResCell[3].size > 0;
+      const hasLv1 = resD > 1 && lvOnlyByResCell[1].size > 0;
 
       for (const tEntry of tList) {
         const acc = accByDomain.get(tEntry.piece.domainId)!;
@@ -844,7 +870,20 @@ export function computeDomainEconomies(params: {
         const freeholderExpenseOffset =
           fiscal.liturgyRateGp + fiscal.titheRateGp + fiscal.upkeepRateGp;
 
-        for (const atom of aList) {
+        const tCoord = { q: tEntry.piece.q, r: tEntry.piece.r };
+        const candidateAtoms =
+          resT === resD
+            ? (atomCellMap.get(hexKey(tCoord)) ?? [])
+            : (() => {
+                const matched: (typeof demoAtoms.byRes)[6] = [];
+                for (const ov of findIntersectingHexes(tCoord, resT, resD, baseConfig, calibration)) {
+                  const bucket = atomCellMap.get(ov.key);
+                  if (bucket) matched.push(...bucket);
+                }
+                return matched;
+              })();
+
+        for (const atom of candidateAtoms) {
           if (!boxesOverlap(tEntry.box, atom.box)) continue;
           const clipped = clipConvexPolygon(tEntry.polygon, atom.polygon);
           const interEntry = makePolyEntry(clipped);
@@ -916,15 +955,36 @@ export function computeDomainEconomies(params: {
             }
           };
 
-          if (activeLv3.length === 0 && activeLv1.length === 0) {
+          if (!hasLv3 && !hasLv1) {
             addContribution(effAreaPx2, atom.resolution, atom.cellKey);
             continue;
           }
 
-          // Sub-partition effAreaPx2 across finer 1-mi LV-only cells, 3-mi LV-only cells, and remainder
+          const atomCoord = parseHexKey(atom.cellKey);
+          const localLv1: (typeof lvOnlyCellsByRes)[1] = [];
+          if (hasLv1 && atomCoord) {
+            for (const ov of findIntersectingHexes(atomCoord, atom.resolution, 1, baseConfig, calibration)) {
+              const cell = lvOnlyByResCell[1].get(ov.key);
+              if (cell) localLv1.push(cell);
+            }
+          }
+          const localLv3: (typeof lvOnlyCellsByRes)[3] = [];
+          if (hasLv3 && atomCoord) {
+            for (const ov of findIntersectingHexes(atomCoord, atom.resolution, 3, baseConfig, calibration)) {
+              const cell = lvOnlyByResCell[3].get(ov.key);
+              if (cell) localLv3.push(cell);
+            }
+          }
+
+          if (localLv1.length === 0 && localLv3.length === 0) {
+            addContribution(effAreaPx2, atom.resolution, atom.cellKey);
+            continue;
+          }
+
+          // Sub-partition effAreaPx2 across intersecting finer 1-mi / 3-mi LV-only cells and remainder
           let usedByFinerLvPx2 = 0;
 
-          for (const lv1 of activeLv1) {
+          for (const lv1 of localLv1) {
             if (!boxesOverlap(interEntry.box, lv1.box)) continue;
             const subPoly = makePolyEntry(clipConvexPolygon(interEntry.polygon, lv1.polygon));
             if (!subPoly) continue;
@@ -938,7 +998,7 @@ export function computeDomainEconomies(params: {
             }
           }
 
-          for (const lv3 of activeLv3) {
+          for (const lv3 of localLv3) {
             if (!boxesOverlap(interEntry.box, lv3.box)) continue;
             const subPoly = makePolyEntry(clipConvexPolygon(interEntry.polygon, lv3.polygon));
             if (!subPoly) continue;
@@ -950,7 +1010,7 @@ export function computeDomainEconomies(params: {
 
             // Subtract any uncarved overlap already attributed to pairwise-disjoint 1-mi LV-only cells
             let coveredByLv1 = 0;
-            for (const lv1 of activeLv1) {
+            for (const lv1 of localLv1) {
               if (!boxesOverlap(subPoly.box, lv1.box)) continue;
               const sub13 = makePolyEntry(clipConvexPolygon(subPoly.polygon, lv1.polygon));
               if (!sub13) continue;
@@ -1642,14 +1702,9 @@ export function evaluateHexOverlayEconomyFast(
   const direct = getLayerForResolution(hexLayers, resolution)[key];
   const hasDirectDemo = Boolean(direct?.demographics);
 
-  // Resolve owning domain rural tax rate(s)
-  const domainById = new Map<string, DomainRecord>();
-  for (const d of domains) {
-    domainById.set(d.id, d);
-  }
-  const directPieces = territories.filter(
-    (p) => p.resolution === resolution && p.q === q && p.r === r,
-  );
+  // Resolve owning domain rural tax rate(s) using O(1) cached domain & territory indexes (P-01)
+  const domainById = getDomainMapCached(domains);
+  const directPieces = getDirectTerritoriesInHex(cleanCoord, resolution, territories);
 
   const taxRateForDomainId = (domainId: string | null): number => {
     if (!domainId) return DEFAULT_DOMAIN_FISCAL_SETTINGS.ruralTaxRateGp;

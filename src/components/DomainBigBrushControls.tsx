@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { MultiscaleHexLayers } from '../campaign/hexData';
 import type { SettlementRecord } from '../campaign/worldEntities';
 import type { HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
@@ -81,26 +81,26 @@ export function DomainBigBrushControls({
 
   const [applyRural, setApplyRural] = useState(false);
   const [lockRuralTotal, setLockRuralTotal] = useState(false);
-  const [targetRural, setTargetRural] = useState<number>(roundedCurrentRural);
+  const [draftTargetRural, setTargetRural] = useState<number | null>(null);
   const [ruralMode, setRuralMode] = useState<DomainBigBrushRuralMode>(
     roundedCurrentRural > 0 ? 'scale_existing' : 'carrying_capacity',
   );
 
   const [applyChurchPct, setApplyChurchPct] = useState(false);
-  const [targetChurchPct, setTargetChurchPct] = useState<number>(roundedCurrentChurchPct);
+  const [draftTargetChurchPct, setTargetChurchPct] = useState<number | null>(null);
 
   const [applyUrban, setApplyUrban] = useState(false);
   const [lockUrbanTotal, setLockUrbanTotal] = useState(false);
-  const [targetUrban, setTargetUrban] = useState<number>(roundedCurrentUrban);
+  const [draftTargetUrban, setTargetUrban] = useState<number | null>(null);
   const [urbanMode, setUrbanMode] = useState<DomainBigBrushUrbanMode>('priority_by_tier');
 
   const [applySerfdom, setApplySerfdom] = useState(false);
-  const [targetSerfdomShares, setTargetSerfdomShares] = useState<SerfdomShares>(liveSerfdomShares);
+  const [draftTargetSerfdomShares, setTargetSerfdomShares] = useState<SerfdomShares | null>(null);
   const [serfdomScope, setSerfdomScope] = useState<DomainBigBrushSerfdomScope>('both');
 
   const [applyRaceComposition, setApplyRaceComposition] = useState(false);
-  const [targetRaceComposition, setTargetRaceComposition] =
-    useState<RaceComposition>(liveRaceComposition);
+  const [draftTargetRaceComposition, setTargetRaceComposition] =
+    useState<RaceComposition | null>(null);
   const [raceScope, setRaceScope] = useState<DomainBigBrushRaceScope>('rural_and_urban');
 
   const [respectPinned, setRespectPinned] = useState(true);
@@ -108,26 +108,20 @@ export function DomainBigBrushControls({
   const [settlementPinOverrides, setSettlementPinOverrides] = useState<Record<string, boolean>>({});
   const [showBreakdown, setShowBreakdown] = useState(false);
 
-  // Keep unchecked or locked draft inputs synced with live domain totals (e.g. after Undo/Apply/Hex edit)
-  useEffect(() => {
-    if (!applyRural || lockRuralTotal) setTargetRural(roundedCurrentRural);
-  }, [applyRural, lockRuralTotal, roundedCurrentRural]);
-
-  useEffect(() => {
-    if (!applyChurchPct) setTargetChurchPct(roundedCurrentChurchPct);
-  }, [applyChurchPct, roundedCurrentChurchPct]);
-
-  useEffect(() => {
-    if (!applyUrban || lockUrbanTotal) setTargetUrban(roundedCurrentUrban);
-  }, [applyUrban, lockUrbanTotal, roundedCurrentUrban]);
-
-  useEffect(() => {
-    if (!applySerfdom) setTargetSerfdomShares(liveSerfdomShares);
-  }, [applySerfdom, liveSerfdomShares]);
-
-  useEffect(() => {
-    if (!applyRaceComposition) setTargetRaceComposition(liveRaceComposition);
-  }, [applyRaceComposition, liveRaceComposition]);
+  // Derive live defaults during render instead of props-to-state useEffects (eliminates duplicate plan runs, M-26)
+  const targetRural =
+    !applyRural || lockRuralTotal ? roundedCurrentRural : (draftTargetRural ?? roundedCurrentRural);
+  const targetChurchPct = !applyChurchPct
+    ? roundedCurrentChurchPct
+    : (draftTargetChurchPct ?? roundedCurrentChurchPct);
+  const targetUrban =
+    !applyUrban || lockUrbanTotal ? roundedCurrentUrban : (draftTargetUrban ?? roundedCurrentUrban);
+  const targetSerfdomShares = !applySerfdom
+    ? liveSerfdomShares
+    : (draftTargetSerfdomShares ?? liveSerfdomShares);
+  const targetRaceComposition = !applyRaceComposition
+    ? liveRaceComposition
+    : (draftTargetRaceComposition ?? liveRaceComposition);
 
   const request: DomainBigBrushRequest = useMemo(
     () => ({

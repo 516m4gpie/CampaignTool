@@ -15,7 +15,7 @@ import {
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
-import { gridConfigForResolution } from '../geometry/multiscale';
+import { findIntersectingHexes, gridConfigForResolution } from '../geometry/multiscale';
 import {
   boxesOverlap,
   clipConvexPolygon,
@@ -767,6 +767,66 @@ function compareMatchingPiecesAtPoint(
   return a.id.localeCompare(b.id) || a.domainId.localeCompare(b.domainId);
 }
 
+interface TerritorySpatialIndex {
+  length: number;
+  byResCell: Record<HexResolutionMiles, Map<string, DomainTerritoryPiece[]>>;
+  byRes: Record<HexResolutionMiles, DomainTerritoryPiece[]>;
+}
+
+const territorySpatialIndexCache = new WeakMap<
+  readonly DomainTerritoryPiece[],
+  TerritorySpatialIndex
+>();
+
+function getTerritorySpatialIndex(
+  territories: readonly DomainTerritoryPiece[],
+): TerritorySpatialIndex {
+  const cached = territorySpatialIndexCache.get(territories);
+  if (cached && cached.length === territories.length) {
+    return cached;
+  }
+  const byResCell: Record<HexResolutionMiles, Map<string, DomainTerritoryPiece[]>> = {
+    6: new Map(),
+    3: new Map(),
+    1: new Map(),
+  };
+  const byRes: Record<HexResolutionMiles, DomainTerritoryPiece[]> = {
+    6: [],
+    3: [],
+    1: [],
+  };
+  for (const piece of territories) {
+    byRes[piece.resolution].push(piece);
+    const cellKey = hexKey({ q: piece.q, r: piece.r });
+    const map = byResCell[piece.resolution];
+    const bucket = map.get(cellKey);
+    if (bucket) {
+      bucket.push(piece);
+    } else {
+      map.set(cellKey, [piece]);
+    }
+  }
+  const next: TerritorySpatialIndex = {
+    length: territories.length,
+    byResCell,
+    byRes,
+  };
+  territorySpatialIndexCache.set(territories, next);
+  return next;
+}
+
+function isPointInMatchedCellPiece(
+  point: Point,
+  piece: DomainTerritoryPiece,
+  hexCenter: Point,
+): boolean {
+  if (piece.part.kind === 'full') return true;
+  const n = getSplitAxisNormal(piece.part.axis);
+  const dot = (point.x - hexCenter.x) * n.x + (point.y - hexCenter.y) * n.y;
+  const eps = 1e-6;
+  return piece.part.side === 'positive' ? dot >= -eps : dot <= eps;
+}
+
 /**
  * Finds the direct owning domain at a canonical image-pixel point, checking
  * finest resolution first (1-mi overrides 3-mi, which overrides 6-mi).
@@ -780,27 +840,34 @@ export function findDirectDomainAtPoint(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
 ): { domainId: string; piece: DomainTerritoryPiece } | null {
+  if (territories.length === 0) return null;
+  const index = getTerritorySpatialIndex(territories);
+
   for (const res of RESOLUTION_PRIORITY) {
+    const cellMap = index.byResCell[res];
+    if (cellMap.size === 0) continue;
     const cfg = gridConfigForResolution(baseConfig, res);
     const coord = imagePointToHex(point, cfg, calibration);
+    const bucket = cellMap.get(hexKey(coord));
+    if (!bucket || bucket.length === 0) continue;
+
     let best: DomainTerritoryPiece | null = null;
     let hexCenter: Point | null = null;
-    for (const piece of territories) {
-      if (
-        piece.resolution === res &&
-        piece.q === coord.q &&
-        piece.r === coord.r &&
-        isPointInTerritoryPiece(point, piece, baseConfig, calibration)
-      ) {
-        if (!best) {
+    for (const piece of bucket) {
+      if (piece.part.kind === 'half') {
+        if (!hexCenter) {
+          hexCenter = hexToImagePoint(coord, cfg, calibration);
+        }
+        if (!isPointInMatchedCellPiece(point, piece, hexCenter)) continue;
+      }
+      if (!best) {
+        best = piece;
+      } else {
+        if (!hexCenter) {
+          hexCenter = hexToImagePoint(coord, cfg, calibration);
+        }
+        if (compareMatchingPiecesAtPoint(piece, best, point, hexCenter) < 0) {
           best = piece;
-        } else {
-          if (!hexCenter) {
-            hexCenter = hexToImagePoint(coord, cfg, calibration);
-          }
-          if (compareMatchingPiecesAtPoint(piece, best, point, hexCenter) < 0) {
-            best = piece;
-          }
         }
       }
     }
@@ -852,39 +919,47 @@ export function inspectHexOwnership(
 ): HexOwnershipInfo {
   const q = coord.q === 0 ? 0 : coord.q;
   const r = coord.r === 0 ? 0 : coord.r;
-  const directPieces: DomainTerritoryPiece[] = [];
-  const otherPieces: DomainTerritoryPiece[] = [];
-
-  for (const piece of territories) {
-    if (piece.resolution === activeResolution) {
-      if (piece.q === q && piece.r === r) {
-        directPieces.push(piece);
-      }
-    } else {
-      otherPieces.push(piece);
-    }
-  }
+  const index = getTerritorySpatialIndex(territories);
+  const directPieces = (index.byResCell[activeResolution].get(hexKey({ q, r })) ?? []).slice();
 
   const crossResolutionOverlaps: Array<{
     piece: DomainTerritoryPiece;
     fractionOfHex: number;
   }> = [];
 
-  if (otherPieces.length > 0) {
+  const otherResolutions: HexResolutionMiles[] = (
+    [6, 3, 1] as const
+  ).filter((res) => res !== activeResolution && index.byResCell[res].size > 0);
+
+  if (otherResolutions.length > 0) {
     const activeCfg = gridConfigForResolution(baseConfig, activeResolution);
     const hexPoly = getHexVertices({ q, r }, activeCfg, calibration);
     const hexArea = polygonArea(hexPoly);
     const hexBox = polygonBoundingBox(hexPoly);
 
     if (hexArea > 0) {
-      for (const piece of otherPieces) {
-        const piecePoly = getTerritoryPiecePolygon(piece, baseConfig, calibration);
-        const pieceBox = polygonBoundingBox(piecePoly);
-        if (!boxesOverlap(hexBox, pieceBox)) continue;
-        const interArea = polygonIntersectionArea(hexPoly, piecePoly);
-        const fraction = interArea / hexArea;
-        if (fraction > 1e-5) {
-          crossResolutionOverlaps.push({ piece, fractionOfHex: fraction });
+      for (const otherRes of otherResolutions) {
+        const overlaps = findIntersectingHexes(
+          { q, r },
+          activeResolution,
+          otherRes,
+          baseConfig,
+          calibration,
+        );
+        const otherMap = index.byResCell[otherRes];
+        for (const ov of overlaps) {
+          const bucket = otherMap.get(ov.key);
+          if (!bucket) continue;
+          for (const piece of bucket) {
+            const piecePoly = getTerritoryPiecePolygon(piece, baseConfig, calibration);
+            const pieceBox = polygonBoundingBox(piecePoly);
+            if (!boxesOverlap(hexBox, pieceBox)) continue;
+            const interArea = polygonIntersectionArea(hexPoly, piecePoly);
+            const fraction = interArea / hexArea;
+            if (fraction > 1e-5) {
+              crossResolutionOverlaps.push({ piece, fractionOfHex: fraction });
+            }
+          }
         }
       }
     }
@@ -1154,6 +1229,8 @@ export function computeDomainSummaries(
 export interface DomainRenderPolygon {
   piece: DomainTerritoryPiece;
   vertices: Point[];
+  /** Precomputed image-pixel bounding box for viewport culling (P-04). */
+  bounds: BoundingBox;
 }
 
 export interface DomainRenderGeometry {
@@ -1162,22 +1239,61 @@ export interface DomainRenderGeometry {
   polygons: DomainRenderPolygon[];
   /** Outer political border segments (shared interior edges between adjacent pieces removed). */
   outerEdges: Array<[Point, Point]>;
+  /** Aggregate image-pixel bounding box across all polygons for O(1) viewport culling (P-04). */
+  bounds: BoundingBox | null;
   labelPoint: Point | null;
 }
 
-function quantizeCoord(v: number): number {
-  return Math.round(v * 2);
-}
-
-function canonicalEdgeKey(a: Point, b: Point): string {
-  const ax = quantizeCoord(a.x);
-  const ay = quantizeCoord(a.y);
-  const bx = quantizeCoord(b.x);
-  const by = quantizeCoord(b.y);
+/**
+ * Shared canonical undirected edge key (0.25 px quantization) reused by both
+ * `buildDomainRenderGeometry` and `projectPoliticalMapGeometries` (M-15).
+ */
+export function canonicalEdgeKey(a: Point, b: Point): string {
+  const ax = Math.round(a.x * 4);
+  const ay = Math.round(a.y * 4);
+  const bx = Math.round(b.x * 4);
+  const by = Math.round(b.y * 4);
   if (ax < bx || (ax === bx && ay <= by)) {
     return `${ax},${ay}|${bx},${by}`;
   }
   return `${bx},${by}|${ax},${ay}`;
+}
+
+/**
+ * O(1) cached lookup of direct territory pieces stored at `(resolution, coord)`.
+ */
+export function getDirectTerritoriesInHex(
+  coord: AxialCoord,
+  resolution: HexResolutionMiles,
+  territories: readonly DomainTerritoryPiece[],
+): readonly DomainTerritoryPiece[] {
+  if (territories.length === 0) return [];
+  const index = getTerritorySpatialIndex(territories);
+  return index.byResCell[resolution].get(hexKey(coord)) ?? [];
+}
+
+const domainMapCache = new WeakMap<
+  readonly DomainRecord[],
+  { length: number; map: Map<string, DomainRecord> }
+>();
+
+/**
+ * O(1) WeakMap-cached domain-by-id lookup map to avoid rebuilding `new Map(domains)`
+ * per visible hex during canvas overlay rendering (P-01).
+ */
+export function getDomainMapCached(
+  domains: readonly DomainRecord[],
+): ReadonlyMap<string, DomainRecord> {
+  const cached = domainMapCache.get(domains);
+  if (cached && cached.length === domains.length) {
+    return cached.map;
+  }
+  const map = new Map<string, DomainRecord>();
+  for (const d of domains) {
+    map.set(d.id, d);
+  }
+  domainMapCache.set(domains, { length: domains.length, map });
+  return map;
 }
 
 /**
@@ -1222,6 +1338,7 @@ export function buildDomainRenderGeometry(
       1: new Map(),
     };
 
+    let domainBounds: BoundingBox | null = null;
     let wx = 0;
     let wy = 0;
     let totalWeight = 0;
@@ -1229,7 +1346,16 @@ export function buildDomainRenderGeometry(
     for (const piece of domainPieces) {
       const vertices = getTerritoryPiecePolygon(piece, baseConfig, calibration);
       if (vertices.length < 3) continue;
-      polygons.push({ piece, vertices });
+      const polyBounds = polygonBoundingBox(vertices);
+      polygons.push({ piece, vertices, bounds: polyBounds });
+      if (!domainBounds) {
+        domainBounds = { ...polyBounds };
+      } else {
+        if (polyBounds.minX < domainBounds.minX) domainBounds.minX = polyBounds.minX;
+        if (polyBounds.minY < domainBounds.minY) domainBounds.minY = polyBounds.minY;
+        if (polyBounds.maxX > domainBounds.maxX) domainBounds.maxX = polyBounds.maxX;
+        if (polyBounds.maxY > domainBounds.maxY) domainBounds.maxY = polyBounds.maxY;
+      }
 
       const area = polygonArea(vertices);
       let cx = 0;
@@ -1273,6 +1399,7 @@ export function buildDomainRenderGeometry(
       domain,
       polygons,
       outerEdges,
+      bounds: domainBounds,
       labelPoint: totalWeight > 0 ? { x: wx / totalWeight, y: wy / totalWeight } : null,
     });
   }

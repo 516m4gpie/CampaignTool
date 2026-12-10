@@ -752,6 +752,40 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       return () => canvas.removeEventListener('wheel', handleWheel);
     }, [applyViewport, getImageSize, updateCursorTracking]);
 
+    const onDomainBrushStrokeEndRef = useRef(onDomainBrushStrokeEnd);
+    onDomainBrushStrokeEndRef.current = onDomainBrushStrokeEnd;
+
+    useEffect(() => {
+      const origin = pointerDownOriginRef.current;
+      if (!origin) return;
+      if (
+        origin.isDomainBrushStroke &&
+        interactionMode !== 'paint-domain' &&
+        interactionMode !== 'erase-domain'
+      ) {
+        origin.isDomainBrushStroke = false;
+        origin.moved = true;
+        onDomainBrushStrokeEndRef.current?.();
+      }
+      if (
+        origin.isBrushStroke &&
+        interactionMode !== 'paint-select' &&
+        interactionMode !== 'paint-deselect'
+      ) {
+        origin.isBrushStroke = false;
+        origin.moved = true;
+      }
+    }, [interactionMode]);
+
+    useEffect(() => {
+      return () => {
+        if (pointerDownOriginRef.current?.isDomainBrushStroke) {
+          pointerDownOriginRef.current.isDomainBrushStroke = false;
+          onDomainBrushStrokeEndRef.current?.();
+        }
+      };
+    }, []);
+
     useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
         const target = event.target as HTMLElement | null;
@@ -781,6 +815,15 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         }
 
         if (event.code === 'Space') {
+          const isInteractiveControl =
+            target !== null &&
+            (target.tagName === 'BUTTON' ||
+              target.tagName === 'A' ||
+              target.getAttribute('role') === 'button');
+          if (isInteractiveControl) {
+            return;
+          }
+          event.preventDefault();
           spaceHeldRef.current = true;
           return;
         }
@@ -870,11 +913,20 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         }
       };
 
+      const handleWindowBlur = () => {
+        spaceHeldRef.current = false;
+        if (activePointersRef.current.size === 0) {
+          setIsPanning(false);
+        }
+      };
+
       window.addEventListener('keydown', handleKeyDown);
       window.addEventListener('keyup', handleKeyUp);
+      window.addEventListener('blur', handleWindowBlur);
       return () => {
         window.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('keyup', handleKeyUp);
+        window.removeEventListener('blur', handleWindowBlur);
       };
     }, [
       applyViewport,
@@ -929,7 +981,15 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         return;
       }
       event.preventDefault();
-      event.currentTarget.setPointerCapture(event.pointerId);
+      // Blur any active drawer input/button by focusing the map canvas (H-15)
+      if (document.activeElement !== event.currentTarget) {
+        event.currentTarget.focus({ preventScroll: true });
+      }
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore capture failures on detached or synthetic pointer events
+      }
 
       const local = getLocalPoint(event);
       activePointersRef.current.set(event.pointerId, local);
@@ -1087,7 +1147,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             origin.hitEntity &&
             origin.entityOriginImagePoint &&
             origin.button === 0 &&
-            !spaceHeldRef.current
+            (!spaceHeldRef.current || draggingEntityRef.current !== null)
           ) {
             if (!origin.moved) {
               const distFromStart = Math.hypot(
@@ -1231,6 +1291,10 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           onEntityClick(origin.hitEntity);
           return;
         }
+        // Suppress duplicate second-click hex selection during double-click zoom gestures (M-27)
+        if (event.pointerType === 'mouse' && event.detail >= 2) {
+          return;
+        }
         if (inside) {
           const coord = imagePointToHex(
             imagePoint,
@@ -1296,11 +1360,13 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           ref={canvasRef}
           id="map-canvas"
           className="map-canvas"
+          tabIndex={-1}
           aria-label={`Interactive campaign map: ${mapImage.name}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={releasePointer}
           onPointerCancel={releasePointer}
+          onLostPointerCapture={releasePointer}
           onPointerLeave={handlePointerLeave}
           onDoubleClick={handleDoubleClick}
         />

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { DraftNumberInput } from './DraftNumberInput';
 import {
   hexKey,
   type HexRecord,
@@ -149,62 +150,59 @@ export function DemographicRulesSection({
             <div className="three-col-inputs">
               <div className="field-block">
                 <label htmlFor="rules-cap-outlands">Outlands</label>
-                <input
+                <DraftNumberInput
                   id="rules-cap-outlands"
-                  type="number"
                   min={0}
                   step={10}
+                  integer
                   className="num-input"
                   value={rules.growthLimitsPer6Mi.outlands}
-                  onChange={(e) => {
-                    const v = Number.parseInt(e.target.value, 10);
+                  onCommit={(v) =>
                     patch({
                       growthLimitsPer6Mi: {
                         ...rules.growthLimitsPer6Mi,
-                        outlands: Number.isFinite(v) ? Math.max(0, v) : 0,
+                        outlands: v,
                       },
-                    });
-                  }}
+                    })
+                  }
                 />
               </div>
               <div className="field-block">
                 <label htmlFor="rules-cap-borderlands">Borderlands</label>
-                <input
+                <DraftNumberInput
                   id="rules-cap-borderlands"
-                  type="number"
                   min={0}
                   step={10}
+                  integer
                   className="num-input"
                   value={rules.growthLimitsPer6Mi.borderlands}
-                  onChange={(e) => {
-                    const v = Number.parseInt(e.target.value, 10);
+                  onCommit={(v) =>
                     patch({
                       growthLimitsPer6Mi: {
                         ...rules.growthLimitsPer6Mi,
-                        borderlands: Number.isFinite(v) ? Math.max(0, v) : 0,
+                        borderlands: v,
                       },
-                    });
-                  }}
+                    })
+                  }
                 />
               </div>
               <div className="field-block">
                 <label htmlFor="rules-cap-civilized">Civilized</label>
-                <input
+                <DraftNumberInput
                   id="rules-cap-civilized"
-                  type="number"
                   min={0}
                   step={20}
+                  integer
                   className="num-input"
                   value={rules.growthLimitsPer6Mi.civilized}
-                  onChange={(e) => {
-                    const v = Number.parseInt(e.target.value, 10);
+                  onCommit={(v) =>
                     patch({
                       growthLimitsPer6Mi: {
                         ...rules.growthLimitsPer6Mi,
-                        civilized: Number.isFinite(v) ? Math.max(0, v) : 0,
+                        civilized: v,
                       },
-                    });
-                  }}
+                    })
+                  }
                 />
               </div>
             </div>
@@ -213,33 +211,25 @@ export function DemographicRulesSection({
           <div className="two-col-inputs">
             <div className="field-block">
               <label htmlFor="rules-persons-per-family">Persons / family</label>
-              <input
+              <DraftNumberInput
                 id="rules-persons-per-family"
-                type="number"
-                min={1}
+                min={0.5}
                 step={0.5}
                 className="num-input"
                 value={rules.personsPerFamily}
-                onChange={(e) => {
-                  const v = Number.parseFloat(e.target.value);
-                  patch({ personsPerFamily: Number.isFinite(v) && v >= 0.5 ? v : 5 });
-                }}
+                onCommit={(v) => patch({ personsPerFamily: v })}
               />
             </div>
 
             <div className="field-block">
               <label htmlFor="rules-river-mult">River cap multiplier</label>
-              <input
+              <DraftNumberInput
                 id="rules-river-mult"
-                type="number"
                 min={0.1}
                 step={0.05}
                 className="num-input"
                 value={rules.majorRiverCapMultiplier}
-                onChange={(e) => {
-                  const v = Number.parseFloat(e.target.value);
-                  patch({ majorRiverCapMultiplier: Number.isFinite(v) && v >= 0 ? v : 1.0 });
-                }}
+                onCommit={(v) => patch({ majorRiverCapMultiplier: v })}
               />
             </div>
           </div>
@@ -271,39 +261,27 @@ export function DemographicRulesSection({
           <div className="two-col-inputs">
             <div className="field-block">
               <label htmlFor="rules-div-cutoff">Non-human diversity %</label>
-              <input
+              <DraftNumberInput
                 id="rules-div-cutoff"
-                type="number"
                 min={0}
                 max={100}
                 step={1}
                 className="num-input"
                 value={rules.nonHumanDiversityCutoffPct}
-                onChange={(e) => {
-                  const v = Number.parseFloat(e.target.value);
-                  patch({
-                    nonHumanDiversityCutoffPct: Number.isFinite(v)
-                      ? Math.min(100, Math.max(0, v))
-                      : 5,
-                  });
-                }}
+                onCommit={(v) => patch({ nonHumanDiversityCutoffPct: v })}
               />
             </div>
 
             <div className="field-block">
               <label htmlFor="rules-racial-bonus">Racial trade bonus (gp)</label>
-              <input
+              <DraftNumberInput
                 id="rules-racial-bonus"
-                type="number"
                 min={0}
                 step={0.1}
                 className="num-input"
                 title="Non-stacking single bonus for elven/dwarven settlements OR non-human share >= cutoff (RULES.md §3.6)"
                 value={rules.racialTradeBonusGp}
-                onChange={(e) => {
-                  const v = Number.parseFloat(e.target.value);
-                  patch({ racialTradeBonusGp: Number.isFinite(v) && v >= 0 ? v : 0.5 });
-                }}
+                onCommit={(v) => patch({ racialTradeBonusGp: v })}
               />
             </div>
           </div>
@@ -347,23 +325,45 @@ export function RaceMixEditor({
   const [inputMode, setInputMode] = useState<'pct' | 'counts'>('pct');
   const [newRaceLabel, setNewRaceLabel] = useState('');
 
+  // Derive effective mode so dropping totalFamilies to 0 never traps the editor in hidden 'counts' mode (H-18)
+  const effectiveInputMode: 'pct' | 'counts' =
+    totalFamilies !== undefined && totalFamilies > 0 ? inputMode : 'pct';
+
   const normalized = normalizeRaceComposition(composition ?? createDefaultRaceComposition());
   const counts =
     totalFamilies !== undefined ? raceCountsFromComposition(normalized, totalFamilies) : null;
-  const otherList = normalized.other ?? [];
+  // Preserve 0% custom races from composition.other so rows stay editable until deleted via × (H-18)
+  const rawOther = composition?.other ?? [];
+  const normalizedOtherById = new Map((normalized.other ?? []).map((o) => [o.id, o]));
+  const otherList: CustomRaceShare[] =
+    rawOther.length > 0
+      ? rawOther.map((o) => normalizedOtherById.get(o.id) ?? { ...o, pct: 0 })
+      : (normalized.other ?? []);
 
-  const handleCorePctChange = (
+  const preserveOtherEntries = (
+    result: RaceComposition,
+    sourceOther: readonly CustomRaceShare[],
+  ): RaceComposition => {
+    if (sourceOther.length === 0) return result;
+    const keptOther: CustomRaceShare[] = sourceOther.map((o) => {
+      const normalizedMatch = result.other?.find((r) => r.id === o.id);
+      return normalizedMatch ?? { ...o, pct: 0 };
+    });
+    return {
+      ...result,
+      other: keptOther,
+    };
+  };
+
+  const handleCorePctCommit = (
     key: 'humans' | 'elves' | 'dwarves' | 'halflings',
-    rawVal: string,
+    clamped: number,
   ) => {
-    const num = Number.parseFloat(rawVal);
-    const clamped = Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : 0;
     const next: RaceComposition = {
       ...normalized,
       [key]: clamped,
       other: otherList.map((o) => ({ ...o })),
     };
-    // Adjust humans (or largest other race) to keep exact 100% if possible
     const otherSum =
       (key === 'humans' ? 0 : next.humans) +
       (key === 'elves' ? 0 : next.elves) +
@@ -372,33 +372,33 @@ export function RaceMixEditor({
       otherList.reduce((acc, o) => acc + o.pct, 0);
     if (key !== 'humans' && clamped + (otherSum - next.humans) <= 100) {
       next.humans = Math.max(0, Math.round((100 - clamped - (otherSum - next.humans)) * 100) / 100);
-      onChange(normalizeRaceComposition(next));
+      onChange(preserveOtherEntries(normalizeRaceComposition(next), otherList));
       return;
     }
-    onChange(normalizeRaceComposition(next));
+    onChange(preserveOtherEntries(normalizeRaceComposition(next), otherList));
   };
 
-  const handleCoreCountChange = (
+  const handleCoreCountCommit = (
     key: 'humans' | 'elves' | 'dwarves' | 'halflings',
-    rawVal: string,
+    val: number,
   ) => {
     if (!counts) return;
-    const num = Number.parseInt(rawVal, 10);
-    const val = Number.isFinite(num) ? Math.max(0, num) : 0;
     onChange(
-      raceCompositionFromCounts({
-        ...counts,
-        [key]: val,
-      }),
+      preserveOtherEntries(
+        raceCompositionFromCounts({
+          ...counts,
+          [key]: val,
+        }),
+        otherList,
+      ),
     );
   };
 
-  const handleOtherPctChange = (id: string, rawVal: string) => {
-    const num = Number.parseFloat(rawVal);
-    const val = Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : 0;
-    const nextOther: CustomRaceShare[] = otherList
-      .map((o) => (o.id === id ? { ...o, pct: val } : { ...o }))
-      .filter((o) => o.pct > 0);
+  const handleOtherPctCommit = (id: string, val: number) => {
+    // Only remove custom race entries via the × button; allow 0% while editing (H-18)
+    const nextOther: CustomRaceShare[] = otherList.map((o) =>
+      o.id === id ? { ...o, pct: val } : { ...o },
+    );
     const nonHumanWithoutTarget =
       normalized.elves +
       normalized.dwarves +
@@ -408,13 +408,12 @@ export function RaceMixEditor({
       nonHumanWithoutTarget <= 100
         ? Math.round((100 - nonHumanWithoutTarget) * 100) / 100
         : normalized.humans;
-    onChange(
-      normalizeRaceComposition({
-        ...normalized,
-        humans: nextHumans,
-        other: nextOther,
-      }),
-    );
+    const result = normalizeRaceComposition({
+      ...normalized,
+      humans: nextHumans,
+      other: nextOther,
+    });
+    onChange(preserveOtherEntries(result, nextOther));
   };
 
   const handleAddCustomRace = () => {
@@ -458,14 +457,14 @@ export function RaceMixEditor({
           <div className="mini-toggle-group">
             <button
               type="button"
-              className={`btn btn-xxs${inputMode === 'pct' ? ' btn-toggled' : ''}`}
+              className={`btn btn-xxs${effectiveInputMode === 'pct' ? ' btn-toggled' : ''}`}
               onClick={() => setInputMode('pct')}
             >
               %
             </button>
             <button
               type="button"
-              className={`btn btn-xxs${inputMode === 'counts' ? ' btn-toggled' : ''}`}
+              className={`btn btn-xxs${effectiveInputMode === 'counts' ? ' btn-toggled' : ''}`}
               onClick={() => setInputMode('counts')}
             >
               Fam
@@ -554,18 +553,19 @@ export function RaceMixEditor({
                 />
                 {race.label}
               </label>
-              <input
+              <DraftNumberInput
                 id={`${idPrefix}-race-${race.id}`}
-                type="number"
                 min={0}
-                max={inputMode === 'pct' ? 100 : undefined}
-                step={inputMode === 'pct' ? 1 : 5}
+                max={effectiveInputMode === 'pct' ? 100 : undefined}
+                step={effectiveInputMode === 'pct' ? 1 : 5}
+                integer={effectiveInputMode === 'counts'}
+                commitOnValidLive={false}
                 className="num-input num-input--xs"
-                value={inputMode === 'pct' ? pctVal : famVal}
-                onChange={(e) =>
-                  inputMode === 'pct'
-                    ? handleCorePctChange(race.id, e.target.value)
-                    : handleCoreCountChange(race.id, e.target.value)
+                value={effectiveInputMode === 'pct' ? pctVal : famVal}
+                onCommit={(val) =>
+                  effectiveInputMode === 'pct'
+                    ? handleCorePctCommit(race.id, val)
+                    : handleCoreCountCommit(race.id, val)
                 }
               />
             </div>
@@ -578,15 +578,15 @@ export function RaceMixEditor({
           {otherList.map((entry) => (
             <div key={entry.id} className="custom-race-row">
               <span className="custom-race-label">{entry.label}</span>
-              <input
-                type="number"
+              <DraftNumberInput
                 min={0}
                 max={100}
                 step={1}
+                commitOnValidLive={false}
                 className="num-input num-input--xs"
                 aria-label={`${entry.label} percentage`}
                 value={Math.round(entry.pct * 10) / 10}
-                onChange={(e) => handleOtherPctChange(entry.id, e.target.value)}
+                onCommit={(val) => handleOtherPctCommit(entry.id, val)}
               />
               <span className="muted-inline">%</span>
               <button
@@ -654,9 +654,7 @@ export function SerfdomEditor({
   const normalized = normalizeSerfdomCounts(counts, targetFamilies);
   const morale = computeFreedomMorale(normalized);
 
-  const handleCountEdit = (cat: SerfdomCategory, raw: string) => {
-    const parsed = Number.parseInt(raw, 10);
-    const clamped = Number.isFinite(parsed) ? Math.min(targetFamilies, Math.max(0, parsed)) : 0;
+  const handleCountCommit = (cat: SerfdomCategory, clamped: number) => {
     const remainder = Math.max(0, targetFamilies - clamped);
     const others = { ...normalized, [cat]: 0 };
     const othersSum =
@@ -683,9 +681,7 @@ export function SerfdomEditor({
     });
   };
 
-  const handlePctEdit = (cat: SerfdomCategory, raw: string) => {
-    const pct = Number.parseFloat(raw);
-    const clampedPct = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
+  const handlePctCommit = (cat: SerfdomCategory, clampedPct: number) => {
     const remPct = Math.max(0, 100 - clampedPct);
     const others: Record<SerfdomCategory, number> = {
       full_serf: cat === 'full_serf' ? 0 : normalized.full_serf,
@@ -821,19 +817,20 @@ export function SerfdomEditor({
                 />
                 {cat.shortLabel}
               </label>
-              <input
+              <DraftNumberInput
                 id={`${idPrefix}-${cat.id}`}
-                type="number"
                 min={0}
                 max={editByPct ? 100 : targetFamilies}
                 step={editByPct ? 5 : 1}
+                integer={!editByPct}
+                commitOnValidLive={false}
                 disabled={targetFamilies === 0}
                 className="num-input num-input--xs"
                 value={val}
-                onChange={(e) =>
+                onCommit={(nextVal) =>
                   editByPct
-                    ? handlePctEdit(cat.id, e.target.value)
-                    : handleCountEdit(cat.id, e.target.value)
+                    ? handlePctCommit(cat.id, nextVal)
+                    : handleCountCommit(cat.id, nextVal)
                 }
               />
             </div>
@@ -1339,9 +1336,7 @@ export function HexDemographicsSection({
   const [bulkFamiliesInput, setBulkFamiliesInput] = useState<string>('200');
   const [bulkChurchPctInput, setBulkChurchPctInput] = useState<string>('10');
 
-  if (selectedCoords.length === 0) return null;
-
-  const domainById = new Map(domains.map((d) => [d.id, d]));
+  const domainById = useMemo(() => new Map(domains.map((d) => [d.id, d])), [domains]);
 
   const activeLayer =
     activeResolution === 6
@@ -1350,8 +1345,8 @@ export function HexDemographicsSection({
         ? hexLayers.hexes3mi
         : hexLayers.hexes1mi;
 
-  // Bulk Edit Mode (multiple hexes selected)
-  if (selectedCoords.length > 1) {
+  const bulkSummary = useMemo(() => {
+    if (selectedCoords.length <= 1) return null;
     let totalRural = 0;
     let totalCap = 0;
     let directDemoCount = 0;
@@ -1377,8 +1372,57 @@ export function HexDemographicsSection({
       totalRural += insp.totalRuralFamilies;
       totalCap += insp.cap.effectiveMaxRuralFamilies;
     }
+    return { totalRural, totalCap, directDemoCount, inspectionByKey };
+  }, [
+    selectedCoords,
+    activeLayer,
+    activeResolution,
+    hexLayers,
+    domains,
+    domainTerritories,
+    hexGridConfig,
+    calibration,
+    demographicRules,
+    mines,
+    miningRules,
+  ]);
+
+  const singleCoord = selectedCoords.length === 1 ? selectedCoords[0] : null;
+  const singleInspection = useMemo(() => {
+    if (!singleCoord) return null;
+    return inspectHexDemographics({
+      coord: singleCoord,
+      resolution: activeResolution,
+      hexLayers,
+      domains,
+      territories: domainTerritories,
+      baseConfig: hexGridConfig,
+      calibration,
+      rules: demographicRules,
+      mines,
+      miningRules,
+    });
+  }, [
+    singleCoord,
+    activeResolution,
+    hexLayers,
+    domains,
+    domainTerritories,
+    hexGridConfig,
+    calibration,
+    demographicRules,
+    mines,
+    miningRules,
+  ]);
+
+  if (selectedCoords.length === 0) return null;
+
+  // Bulk Edit Mode (multiple hexes selected)
+  if (selectedCoords.length > 1 && bulkSummary) {
+    const { totalRural, totalCap, directDemoCount, inspectionByKey } = bulkSummary;
 
     const applyBulkFamilies = (count: number) => {
+      const safeCount = Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0;
       onUpdateSelectedHexes((rec) => {
         const insp = inspectionByKey.get(rec.id);
         const prevDemo = insp
@@ -1389,7 +1433,7 @@ export function HexDemographicsSection({
           ...rec,
           demographics: applyRuralFamiliesToDemographics(
             prevDemo,
-            count,
+            safeCount,
             demographicRules.churchRoundingMode,
             { explicitOverride: activeResolution < 6 },
           ),
@@ -1623,18 +1667,7 @@ export function HexDemographicsSection({
 
   // Single Hex Mode
   const coord = selectedCoords[0];
-  const inspection = inspectHexDemographics({
-    coord,
-    resolution: activeResolution,
-    hexLayers,
-    domains,
-    territories: domainTerritories,
-    baseConfig: hexGridConfig,
-    calibration,
-    rules: demographicRules,
-    mines,
-    miningRules,
-  });
+  const inspection = singleInspection!;
 
   const directRec = activeLayer[hexKey(coord)];
   const hasDirectDemoOverride = activeResolution < 6 && directRec?.demographics != null;

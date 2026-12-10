@@ -1185,10 +1185,18 @@ export function HexSettlementsAndFeaturesSection({
   onFocusEntity,
 }: HexSettlementsAndFeaturesSectionProps) {
   const [newFeatCategory, setNewFeatCategory] = useState<FeatureCategory>('valuable');
-  const [newFeatSubtypeId, setNewFeatSubtypeId] = useState<string>('valuable:ruin');
+  const [rawFeatSubtypeId, setNewFeatSubtypeId] = useState<string>('valuable:ruin');
   const [newFeatName, setNewFeatName] = useState<string>('');
   const [showAddFeatureForm, setShowAddFeatureForm] = useState<boolean>(false);
   const [showRandomGenForm, setShowRandomGenForm] = useState<boolean>(false);
+
+  // Guard against deleted custom feature templates lingering in subtype selection (M-25)
+  const newFeatSubtypeId =
+    newFeatCategory === 'custom'
+      ? customFeatureTemplates.some((t) => t.id === rawFeatSubtypeId)
+        ? rawFeatSubtypeId
+        : (customFeatureTemplates[0]?.id ?? 'custom:ad_hoc')
+      : rawFeatSubtypeId;
 
   const hasSettlement = hexSettlements.length > 0;
   const canGenerateRandom = Boolean(

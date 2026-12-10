@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { DraftNumberInput } from './DraftNumberInput';
 import { DOMAIN_COLOR_PALETTE, type DomainRecord } from '../politics/domains';
 import {
   CHARACTER_ALIGNMENTS,
@@ -307,20 +308,15 @@ export function RulersPanel({
                   <label htmlFor="ruler-cha-input">
                     Charisma (3–18 · Mod {formatSigned(activeSummary.charismaMod)})
                   </label>
-                  <input
+                  <DraftNumberInput
                     id="ruler-cha-input"
-                    type="number"
                     min={3}
                     max={18}
                     step={1}
+                    integer
                     className="num-input"
                     value={activeRuler.charisma}
-                    onChange={(e) => {
-                      const n = Number.parseInt(e.target.value, 10);
-                      onUpdateRuler(activeRuler.id, {
-                        charisma: Number.isFinite(n) ? Math.max(3, Math.min(18, n)) : 10,
-                      });
-                    }}
+                    onCommit={(val) => onUpdateRuler(activeRuler.id, { charisma: val })}
                   />
                 </div>
               </div>
@@ -329,32 +325,26 @@ export function RulersPanel({
                 <label htmlFor="ruler-cha-override-input">
                   CHA Modifier Override (optional, blank = RR p. 18 table)
                 </label>
-                <input
+                <DraftNumberInput
                   id="ruler-cha-override-input"
-                  type="number"
                   min={-4}
                   max={4}
                   step={1}
+                  integer
+                  allowEmpty
                   className="num-input"
                   placeholder={`Auto (${formatSigned(getCharismaModifier(activeRuler.charisma))})`}
                   value={
                     typeof activeRuler.charismaModOverride === 'number'
                       ? activeRuler.charismaModOverride
-                      : ''
+                      : null
                   }
-                  onChange={(e) => {
-                    const raw = e.target.value.trim();
-                    if (raw === '') {
-                      onUpdateRuler(activeRuler.id, { charismaModOverride: null });
-                      return;
-                    }
-                    const n = Number.parseInt(raw, 10);
-                    if (Number.isFinite(n)) {
-                      onUpdateRuler(activeRuler.id, {
-                        charismaModOverride: Math.max(-4, Math.min(4, n)),
-                      });
-                    }
-                  }}
+                  onCommit={(val) =>
+                    onUpdateRuler(activeRuler.id, { charismaModOverride: val })
+                  }
+                  onCommitEmpty={() =>
+                    onUpdateRuler(activeRuler.id, { charismaModOverride: null })
+                  }
                 />
               </div>
 
@@ -505,56 +495,47 @@ export function RulersPanel({
               <div className="three-col-inputs" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
                 <div className="field-block">
                   <label htmlFor="ruler-custom-morale">Morale +/-</label>
-                  <input
+                  <DraftNumberInput
                     id="ruler-custom-morale"
-                    type="number"
                     min={-10}
                     max={10}
                     step={1}
+                    integer
                     className="num-input"
                     value={activeRuler.customDomainMoraleMod}
-                    onChange={(e) => {
-                      const n = Number.parseInt(e.target.value, 10);
-                      onUpdateRuler(activeRuler.id, {
-                        customDomainMoraleMod: Number.isFinite(n) ? n : 0,
-                      });
-                    }}
+                    onCommit={(n) =>
+                      onUpdateRuler(activeRuler.id, { customDomainMoraleMod: n })
+                    }
                   />
                 </div>
                 <div className="field-block">
                   <label htmlFor="ruler-custom-loyalty">Loyalty +/-</label>
-                  <input
+                  <DraftNumberInput
                     id="ruler-custom-loyalty"
-                    type="number"
                     min={-10}
                     max={10}
                     step={1}
+                    integer
                     className="num-input"
                     value={activeRuler.customVassalLoyaltyMod}
-                    onChange={(e) => {
-                      const n = Number.parseInt(e.target.value, 10);
-                      onUpdateRuler(activeRuler.id, {
-                        customVassalLoyaltyMod: Number.isFinite(n) ? n : 0,
-                      });
-                    }}
+                    onCommit={(n) =>
+                      onUpdateRuler(activeRuler.id, { customVassalLoyaltyMod: n })
+                    }
                   />
                 </div>
                 <div className="field-block">
                   <label htmlFor="ruler-custom-vassals">Max Vassals +/-</label>
-                  <input
+                  <DraftNumberInput
                     id="ruler-custom-vassals"
-                    type="number"
                     min={-10}
                     max={20}
                     step={1}
+                    integer
                     className="num-input"
                     value={activeRuler.customMaxVassalsMod}
-                    onChange={(e) => {
-                      const n = Number.parseInt(e.target.value, 10);
-                      onUpdateRuler(activeRuler.id, {
-                        customMaxVassalsMod: Number.isFinite(n) ? n : 0,
-                      });
-                    }}
+                    onCommit={(n) =>
+                      onUpdateRuler(activeRuler.id, { customMaxVassalsMod: n })
+                    }
                   />
                 </div>
               </div>
@@ -731,23 +712,20 @@ export function RulersPanel({
                   <label htmlFor="politics-elven-penalty-val">
                     Elven-under-Human loyalty modifier (−6 to 0)
                   </label>
-                  <input
+                  <DraftNumberInput
                     id="politics-elven-penalty-val"
-                    type="number"
                     min={-6}
                     max={0}
                     step={1}
+                    integer
                     className="num-input"
                     value={politicsRules.elvenUnderHumanLoyaltyPenalty}
-                    onChange={(e) => {
-                      const n = Number.parseInt(e.target.value, 10);
+                    onCommit={(val) =>
                       onChangePoliticsRules({
                         ...politicsRules,
-                        elvenUnderHumanLoyaltyPenalty: Number.isFinite(n)
-                          ? Math.max(-6, Math.min(0, n))
-                          : -2,
-                      });
-                    }}
+                        elvenUnderHumanLoyaltyPenalty: val,
+                      })
+                    }
                   />
                 </div>
               )}

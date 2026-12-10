@@ -1314,9 +1314,13 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
   const validDomainIds = new Set(sortedDomains.map((d) => d.id));
-  const sortedSettlements = sanitizeSettlements(doc.settlements, validDomainIds).sort(
-    (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
-  );
+  const sortedSettlements = prelimSettlements
+    .map((s) =>
+      s.domainIdOverride && !validDomainIds.has(s.domainIdOverride)
+        ? { ...s, domainIdOverride: null }
+        : s,
+    )
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   const sortedFeatures = sanitizeFeatures(doc.features).sort(
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );

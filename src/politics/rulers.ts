@@ -1,7 +1,9 @@
 import { normalizeTags } from '../campaign/hexData';
+import type { BoundingBox } from '../geometry/polygonIntersection';
 import type { Point } from '../map/viewport';
 import {
   DOMAIN_COLOR_PALETTE,
+  canonicalEdgeKey,
   getEffectiveDomainType,
   type DomainClassification,
   type DomainRecord,
@@ -1450,17 +1452,6 @@ export function isPoliticalOverlayMode(mode: string | undefined): mode is Politi
   );
 }
 
-function canonicalEdgeKey(a: Point, b: Point): string {
-  const ax = Math.round(a.x * 4);
-  const ay = Math.round(a.y * 4);
-  const bx = Math.round(b.x * 4);
-  const by = Math.round(b.y * 4);
-  if (ax < bx || (ax === bx && ay <= by)) {
-    return `${ax},${ay}|${bx},${by}`;
-  }
-  return `${bx},${by}|${ax},${ay}`;
-}
-
 /**
  * Projects direct `DomainRenderGeometry[]` into alternative political map modes
  * without mutating any underlying domain or territory records:
@@ -1504,6 +1495,7 @@ export function projectPoliticalMapGeometries(params: {
     syntheticDomain: DomainRecord;
     polygons: DomainRenderGeometry['polygons'];
     edgeMaps: Record<6 | 3 | 1, Map<string, { count: number; edge: [Point, Point] }>>;
+    bounds: BoundingBox | null;
     wx: number;
     wy: number;
     weight: number;
@@ -1550,6 +1542,7 @@ export function projectPoliticalMapGeometries(params: {
         },
         polygons: [],
         edgeMaps: { 6: new Map(), 3: new Map(), 1: new Map() },
+        bounds: null,
         wx: 0,
         wy: 0,
         weight: 0,
@@ -1559,6 +1552,16 @@ export function projectPoliticalMapGeometries(params: {
 
     for (const poly of geom.polygons) {
       acc.polygons.push(poly);
+      if (poly.bounds) {
+        if (!acc.bounds) {
+          acc.bounds = { ...poly.bounds };
+        } else {
+          if (poly.bounds.minX < acc.bounds.minX) acc.bounds.minX = poly.bounds.minX;
+          if (poly.bounds.minY < acc.bounds.minY) acc.bounds.minY = poly.bounds.minY;
+          if (poly.bounds.maxX > acc.bounds.maxX) acc.bounds.maxX = poly.bounds.maxX;
+          if (poly.bounds.maxY > acc.bounds.maxY) acc.bounds.maxY = poly.bounds.maxY;
+        }
+      }
       if (poly.vertices.length >= 3) {
         let cx = 0;
         let cy = 0;
@@ -1603,6 +1606,7 @@ export function projectPoliticalMapGeometries(params: {
       domain: acc.syntheticDomain,
       polygons: acc.polygons,
       outerEdges,
+      bounds: acc.bounds,
       labelPoint: acc.weight > 0 ? { x: acc.wx / acc.weight, y: acc.wy / acc.weight } : null,
     });
   }

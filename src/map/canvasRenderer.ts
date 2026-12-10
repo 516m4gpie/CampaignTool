@@ -1,5 +1,7 @@
 import {
   TERRAIN_BY_ID,
+  getLayerForResolution,
+  hasAnyKeys,
   hexKey,
   isHexDomainsEnabled,
   type HexResolutionMiles,
@@ -29,7 +31,9 @@ import {
   resolveOverlayRecordFast,
 } from '../geometry/multiscale';
 import {
+  boxesOverlap,
   getHexPartPolygon,
+  type BoundingBox,
   type HexPartSelector,
   type HexSplitAxis,
 } from '../geometry/polygonIntersection';
@@ -187,9 +191,9 @@ function traceHexPath(
 function layersHaveAnyData(layers: MultiscaleHexLayers | undefined): boolean {
   if (!layers) return false;
   return (
-    Object.keys(layers.hexes6mi).length > 0 ||
-    Object.keys(layers.hexes3mi).length > 0 ||
-    Object.keys(layers.hexes1mi).length > 0
+    hasAnyKeys(layers.hexes6mi) ||
+    hasAnyKeys(layers.hexes3mi) ||
+    hasAnyKeys(layers.hexes1mi)
   );
 }
 
@@ -239,9 +243,11 @@ function getDemographicOverlayFill(
   return { fill: `rgba(148, 102, 206, ${alpha.toFixed(2)})` };
 }
 
-function getEconomyOverlayFill(
+export function getEconomyOverlayFill(
   mode: 'land_value' | 'rural_revenue',
   sample: HexOverlayEconomySample,
+  activeResolution: HexResolutionMiles = 6,
+  halfFactor = 1,
 ): { fill: string; label?: string } | null {
   if (mode === 'land_value') {
     if (sample.effectiveLV <= 0) return null;
@@ -262,8 +268,11 @@ function getEconomyOverlayFill(
 
   // rural_revenue (monthly gp from rural families on this hex/half)
   if (sample.ruralRevenueGp <= 0) return null;
-  // Scale smoothly from 0..12,000+ gp/mo per 6-mi hex using sqrt curve for readability
-  const t = Math.min(1, Math.sqrt(sample.ruralRevenueGp / 12000));
+  // Scale reference ceiling by area ratio `(activeResolution / 6)^2 * halfFactor` so 3-mi, 1-mi,
+  // and split half-hex cells retain full contrast (M-13).
+  const areaRatio = (activeResolution / 6) ** 2 * halfFactor;
+  const maxRefGp = Math.max(100, 12000 * areaRatio);
+  const t = Math.min(1, Math.sqrt(sample.ruralRevenueGp / maxRefGp));
   const r = Math.round(112 + (226 - 112) * t);
   const g = Math.round(152 + (182 - 152) * t);
   const b = Math.round(118 + (64 - 118) * t);
@@ -330,20 +339,16 @@ function drawHexGridLayer(
   const metrics = computeHexMetrics(activeConfig.hexMiles, calibration.pixelsPerMile);
   const screenFlatPx = metrics.flatToFlatPx * viewport.scale;
 
-  // Prevent rendering tens of thousands of sub-7px hexes when zoomed far out at 1-mile resolution
+  // Prevent rendering tens of thousands of sub-7px hexes when zoomed far out at 1-mile resolution (M-12)
   const gridTooDense = screenFlatPx < MIN_SCREEN_HEX_PX_FOR_GRID;
   if (gridTooDense && !highlightOrigin) {
     return;
   }
 
-  const visibleHexes = getVisibleHexes(
-    viewport,
-    viewportSize,
-    imageSize,
-    activeConfig,
-    calibration,
-  );
-  if (visibleHexes.length === 0) {
+  const visibleHexes = gridTooDense
+    ? []
+    : getVisibleHexes(viewport, viewportSize, imageSize, activeConfig, calibration);
+  if (!gridTooDense && visibleHexes.length === 0) {
     return;
   }
 
@@ -353,173 +358,210 @@ function drawHexGridLayer(
   ctx.clip();
 
   // 1. Optional thematic fill overlay (Terrain, Civilized, Demographics, Land Value, Rural Revenue, Mines)
-  if (hasOverlay) {
+  const activeDirectLayer =
+    hexLayers && activeResolution < 6
+      ? getLayerForResolution(hexLayers, activeResolution)
+      : null;
+
+  if (hasOverlay && !gridTooDense) {
     ctx.globalAlpha = 1;
     for (const coord of visibleHexes) {
+      const coordKey = hexKey(coord);
+      let drewOverlayCell = false;
+
       if (isMinesOverlay && hexesWithMines) {
-        const info = hexesWithMines.get(hexKey(coord));
-        if (!info) continue;
-        ctx.beginPath();
-        traceHexPath(ctx, coord, activeConfig, calibration, viewport);
-        ctx.fillStyle = hexColorToRgba(info.color, 0.44);
-        ctx.fill();
-        if (screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
-          const center = imageToScreen(
-            hexToImagePoint(coord, activeConfig, calibration),
-            viewport,
-          );
-          const lbl = info.totalFamilies > 0 ? `${info.totalFamilies}m` : `${info.count}×`;
-          ctx.save();
-          ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = 'rgba(18, 20, 24, 0.85)';
-          ctx.fillText(lbl, center.x + 1, center.y + 1);
-          ctx.fillStyle = '#fdf4df';
-          ctx.fillText(lbl, center.x, center.y);
-          ctx.restore();
+        const info = hexesWithMines.get(coordKey);
+        if (info) {
+          drewOverlayCell = true;
+          ctx.beginPath();
+          traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+          ctx.fillStyle = hexColorToRgba(info.color, 0.44);
+          ctx.fill();
+          if (screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
+            const center = imageToScreen(
+              hexToImagePoint(coord, activeConfig, calibration),
+              viewport,
+            );
+            const lbl = info.totalFamilies > 0 ? `${info.totalFamilies}m` : `${info.count}×`;
+            ctx.save();
+            ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = 'rgba(18, 20, 24, 0.85)';
+            ctx.fillText(lbl, center.x + 1, center.y + 1);
+            ctx.fillStyle = '#fdf4df';
+            ctx.fillText(lbl, center.x, center.y);
+            ctx.restore();
+          }
         }
-        continue;
-      }
-
-      if (!hexLayers) continue;
-
-      if (isEconomyOverlay && sampleOverlayEconomy) {
+      } else if (hexLayers && isEconomyOverlay && sampleOverlayEconomy) {
         const sampled = sampleOverlayEconomy(coord);
-        if (!sampled) continue;
-        if (overlayMode === 'rural_revenue' && sampled.halfSplit) {
-          const fullVerts = getHexVertices(coord, activeConfig, calibration);
-          const center = hexToImagePoint(coord, activeConfig, calibration);
-          for (const side of ['negative', 'positive'] as const) {
-            const halfSample = sampled.halfSplit[side];
-            const style = getEconomyOverlayFill(overlayMode, halfSample);
-            if (!style) continue;
-            const poly = getHexPartPolygon(fullVerts, center, {
-              kind: 'half',
-              axis: sampled.halfSplit.axis,
-              side,
-            });
-            if (poly.length < 3) continue;
-            ctx.beginPath();
-            traceImagePolygon(ctx, poly, viewport);
-            ctx.fillStyle = style.fill;
-            ctx.fill();
-          }
-        } else {
-          const style = getEconomyOverlayFill(overlayMode, sampled.whole);
-          if (style) {
-            ctx.beginPath();
-            traceHexPath(ctx, coord, activeConfig, calibration, viewport);
-            ctx.fillStyle = style.fill;
-            ctx.fill();
-            if (style.label && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
-              const center = imageToScreen(
-                hexToImagePoint(coord, activeConfig, calibration),
-                viewport,
-              );
-              ctx.save();
-              ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'middle';
-              ctx.fillStyle = 'rgba(18, 20, 24, 0.78)';
-              ctx.fillText(style.label, center.x + 1, center.y + 1);
-              ctx.fillStyle = '#f8efd6';
-              ctx.fillText(style.label, center.x, center.y);
-              ctx.restore();
+        if (sampled) {
+          if (overlayMode === 'rural_revenue' && sampled.halfSplit) {
+            const fullVerts = getHexVertices(coord, activeConfig, calibration);
+            const center = hexToImagePoint(coord, activeConfig, calibration);
+            for (const side of ['negative', 'positive'] as const) {
+              const halfSample = sampled.halfSplit[side];
+              const style = getEconomyOverlayFill(overlayMode, halfSample, activeResolution, 0.5);
+              if (!style) continue;
+              const poly = getHexPartPolygon(fullVerts, center, {
+                kind: 'half',
+                axis: sampled.halfSplit.axis,
+                side,
+              });
+              if (poly.length < 3) continue;
+              drewOverlayCell = true;
+              ctx.beginPath();
+              traceImagePolygon(ctx, poly, viewport);
+              ctx.fillStyle = style.fill;
+              ctx.fill();
+              if (style.label && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
+                let cx = 0;
+                let cy = 0;
+                for (const pt of poly) {
+                  cx += pt.x;
+                  cy += pt.y;
+                }
+                const labelCenter = imageToScreen(
+                  { x: cx / poly.length, y: cy / poly.length },
+                  viewport,
+                );
+                ctx.save();
+                ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle = 'rgba(18, 20, 24, 0.78)';
+                ctx.fillText(style.label, labelCenter.x + 1, labelCenter.y + 1);
+                ctx.fillStyle = '#f8efd6';
+                ctx.fillText(style.label, labelCenter.x, labelCenter.y);
+                ctx.restore();
+              }
+            }
+          } else {
+            const style = getEconomyOverlayFill(overlayMode, sampled.whole, activeResolution, 1);
+            if (style) {
+              drewOverlayCell = true;
+              ctx.beginPath();
+              traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+              ctx.fillStyle = style.fill;
+              ctx.fill();
+              if (style.label && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
+                const center = imageToScreen(
+                  hexToImagePoint(coord, activeConfig, calibration),
+                  viewport,
+                );
+                ctx.save();
+                ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle = 'rgba(18, 20, 24, 0.78)';
+                ctx.fillText(style.label, center.x + 1, center.y + 1);
+                ctx.fillStyle = '#f8efd6';
+                ctx.fillText(style.label, center.x, center.y);
+                ctx.restore();
+              }
             }
           }
         }
-        continue;
-      }
-
-      if (isDemographicOverlay && sampleOverlayDemographics) {
+      } else if (hexLayers && isDemographicOverlay && sampleOverlayDemographics) {
         const sampled = sampleOverlayDemographics(coord);
-        if (!sampled) continue;
-        if (sampled.halfSplit) {
-          const fullVerts = getHexVertices(coord, activeConfig, calibration);
-          const center = hexToImagePoint(coord, activeConfig, calibration);
-          for (const side of ['negative', 'positive'] as const) {
-            const halfSample = sampled.halfSplit[side];
-            const style = getDemographicOverlayFill(overlayMode, halfSample);
-            if (!style) continue;
-            const poly = getHexPartPolygon(fullVerts, center, {
-              kind: 'half',
-              axis: sampled.halfSplit.axis,
-              side,
-            });
-            if (poly.length < 3) continue;
-            ctx.beginPath();
-            traceImagePolygon(ctx, poly, viewport);
-            ctx.fillStyle = style.fill;
-            ctx.fill();
-            if (style.overCap) {
-              ctx.save();
-              ctx.setLineDash([4, 3]);
-              ctx.strokeStyle = 'rgba(255, 168, 158, 0.9)';
-              ctx.lineWidth = 1.4;
-              ctx.stroke();
-              ctx.restore();
+        if (sampled) {
+          if (sampled.halfSplit) {
+            const fullVerts = getHexVertices(coord, activeConfig, calibration);
+            const center = hexToImagePoint(coord, activeConfig, calibration);
+            for (const side of ['negative', 'positive'] as const) {
+              const halfSample = sampled.halfSplit[side];
+              const style = getDemographicOverlayFill(overlayMode, halfSample);
+              if (!style) continue;
+              const poly = getHexPartPolygon(fullVerts, center, {
+                kind: 'half',
+                axis: sampled.halfSplit.axis,
+                side,
+              });
+              if (poly.length < 3) continue;
+              drewOverlayCell = true;
+              ctx.beginPath();
+              traceImagePolygon(ctx, poly, viewport);
+              ctx.fillStyle = style.fill;
+              ctx.fill();
+              if (style.overCap) {
+                ctx.save();
+                ctx.setLineDash([4, 3]);
+                ctx.strokeStyle = 'rgba(255, 168, 158, 0.9)';
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+          } else {
+            const style = getDemographicOverlayFill(overlayMode, sampled.whole);
+            if (style) {
+              drewOverlayCell = true;
+              ctx.beginPath();
+              traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+              ctx.fillStyle = style.fill;
+              ctx.fill();
+              if (style.overCap) {
+                ctx.save();
+                ctx.setLineDash([5, 4]);
+                ctx.strokeStyle = 'rgba(255, 168, 158, 0.9)';
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                ctx.restore();
+              }
             }
           }
-        } else {
-          const style = getDemographicOverlayFill(overlayMode, sampled.whole);
-          if (style) {
-            ctx.beginPath();
-            traceHexPath(ctx, coord, activeConfig, calibration, viewport);
-            ctx.fillStyle = style.fill;
-            ctx.fill();
-            if (style.overCap) {
+        }
+      } else if (hexLayers) {
+        const resolved = resolveOverlayRecordFast(
+          coord,
+          activeResolution,
+          hexLayers,
+          baseConfig,
+          calibration,
+        );
+        if (resolved) {
+          const { record } = resolved;
+          if (overlayMode === 'terrain') {
+            if (record.terrain) {
+              drewOverlayCell = true;
+              const meta = TERRAIN_BY_ID[record.terrain];
+              ctx.beginPath();
+              traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+              ctx.fillStyle = meta.overlayFill;
+              ctx.fill();
+            }
+          } else if (overlayMode === 'civilization') {
+            if (record.civilized) {
+              drewOverlayCell = true;
+              ctx.beginPath();
+              traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+              ctx.fillStyle = CIVILIZED_FILL;
+              ctx.fill();
+            } else if (isHexDomainsEnabled(record)) {
+              drewOverlayCell = true;
+              ctx.beginPath();
+              traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+              ctx.fillStyle = UNCIVILIZED_DOMAIN_FILL;
+              ctx.fill();
               ctx.save();
               ctx.setLineDash([5, 4]);
-              ctx.strokeStyle = 'rgba(255, 168, 158, 0.9)';
-              ctx.lineWidth = 1.6;
+              ctx.strokeStyle = UNCIVILIZED_DOMAIN_STROKE;
+              ctx.lineWidth = 1.5;
               ctx.stroke();
               ctx.restore();
             }
           }
         }
-        continue;
       }
 
-      const resolved = resolveOverlayRecordFast(
-        coord,
-        activeResolution,
-        hexLayers,
-        baseConfig,
-        calibration,
-      );
-      if (!resolved) continue;
-      const { record, isDirect } = resolved;
-
-      if (overlayMode === 'terrain') {
-        if (!record.terrain) continue;
-        const meta = TERRAIN_BY_ID[record.terrain];
-        ctx.beginPath();
-        traceHexPath(ctx, coord, activeConfig, calibration, viewport);
-        ctx.fillStyle = meta.overlayFill;
-        ctx.fill();
-      } else if (overlayMode === 'civilization') {
-        if (record.civilized) {
-          ctx.beginPath();
-          traceHexPath(ctx, coord, activeConfig, calibration, viewport);
-          ctx.fillStyle = CIVILIZED_FILL;
-          ctx.fill();
-        } else if (isHexDomainsEnabled(record)) {
-          ctx.beginPath();
-          traceHexPath(ctx, coord, activeConfig, calibration, viewport);
-          ctx.fillStyle = UNCIVILIZED_DOMAIN_FILL;
-          ctx.fill();
-          ctx.save();
-          ctx.setLineDash([5, 4]);
-          ctx.strokeStyle = UNCIVILIZED_DOMAIN_STROKE;
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-          ctx.restore();
-        }
-      }
-
-      // Visually distinguish direct fine-resolution overrides from inherited regional cells
-      if (isDirect && activeResolution < 6 && screenFlatPx >= 16) {
+      // Visually distinguish direct fine-resolution overrides across ALL thematic overlays (M-13)
+      if (
+        drewOverlayCell &&
+        activeDirectLayer &&
+        screenFlatPx >= 16 &&
+        activeDirectLayer[coordKey] != null
+      ) {
         ctx.save();
         ctx.beginPath();
         traceHexPath(ctx, coord, activeConfig, calibration, viewport);
@@ -791,7 +833,7 @@ export function hitTestWorldEntity(
     if (best) return best;
   }
 
-  if (options.showMines && options.mines && options.mines.length > 0) {
+  if ((options.showMines ?? true) && options.mines && options.mines.length > 0) {
     for (const m of options.mines) {
       const sp = imageToScreen({ x: m.x, y: m.y }, viewport);
       const d = Math.hypot(screenPoint.x - sp.x, screenPoint.y - sp.y);
@@ -1219,8 +1261,25 @@ function drawWorldEntitiesLayer(
   ctx.restore();
 }
 
-function hexColorToRgba(hex: string, alpha: number): string {
-  const cleaned = hex.replace('#', '');
+export function hexColorToRgba(color: string, alpha: number): string {
+  const trimmed = color.trim();
+  const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$/i.exec(
+    trimmed,
+  );
+  if (rgbMatch) {
+    const r = Math.min(255, Number.parseInt(rgbMatch[1], 10));
+    const g = Math.min(255, Number.parseInt(rgbMatch[2], 10));
+    const b = Math.min(255, Number.parseInt(rgbMatch[3], 10));
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  let cleaned = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (cleaned.length === 3) {
+    cleaned = cleaned
+      .split('')
+      .map((ch) => ch + ch)
+      .join('');
+  }
   if (cleaned.length !== 6) {
     return `rgba(201, 166, 107, ${alpha})`;
   }
@@ -1271,10 +1330,24 @@ function drawDomainsLayer(
   ctx.clip();
 
   if (shouldDrawDomains) {
+    // Viewport image-space bounding box for O(1) domain/polygon/edge culling (P-04)
+    const invScale = 1 / Math.max(0.01, viewport.scale);
+    const padImg = 12 * invScale;
+    const viewBox: BoundingBox = {
+      minX: -viewport.offsetX * invScale - padImg,
+      minY: -viewport.offsetY * invScale - padImg,
+      maxX: (viewportSize.width - viewport.offsetX) * invScale + padImg,
+      maxY: (viewportSize.height - viewport.offsetY) * invScale + padImg,
+    };
+
+    const visibleGeoms = geometries.filter(
+      (geom) => geom.bounds == null || boxesOverlap(geom.bounds, viewBox),
+    );
+
     // Pass 1: Political territory fills grouped by resolution (6-mi -> 3-mi -> 1-mi)
     // so finer enclaves render cleanly over coarser domains without visual bleeding.
     for (const res of [6, 3, 1] as const) {
-      for (const geom of geometries) {
+      for (const geom of visibleGeoms) {
         const isActive = geom.domain.id === activeDomainId;
         const fillAlpha = isPoliticalMode
           ? isActive
@@ -1289,6 +1362,7 @@ function drawDomainsLayer(
         ctx.beginPath();
         for (const poly of geom.polygons) {
           if (poly.piece.resolution !== res) continue;
+          if (poly.bounds && !boxesOverlap(poly.bounds, viewBox)) continue;
           hasAnyForRes = true;
           traceImagePolygon(ctx, poly.vertices, viewport);
         }
@@ -1300,17 +1374,28 @@ function drawDomainsLayer(
     }
 
     // Pass 2: Contiguous outer borders (dark ink casing + crisp heraldic border stroke)
-    for (const geom of geometries) {
+    for (const geom of visibleGeoms) {
       if (geom.outerEdges.length === 0) continue;
       const isActive = geom.domain.id === activeDomainId;
 
+      let hasVisibleEdge = false;
       ctx.beginPath();
       for (const [a, b] of geom.outerEdges) {
+        if (
+          Math.max(a.x, b.x) < viewBox.minX ||
+          Math.min(a.x, b.x) > viewBox.maxX ||
+          Math.max(a.y, b.y) < viewBox.minY ||
+          Math.min(a.y, b.y) > viewBox.maxY
+        ) {
+          continue;
+        }
+        hasVisibleEdge = true;
         const sa = imageToScreen(a, viewport);
         const sb = imageToScreen(b, viewport);
         ctx.moveTo(sa.x, sa.y);
         ctx.lineTo(sb.x, sb.y);
       }
+      if (!hasVisibleEdge) continue;
 
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
