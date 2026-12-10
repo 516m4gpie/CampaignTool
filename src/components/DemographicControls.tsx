@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { hashFnv1a32 } from '../simulation/prng';
 import { DraftNumberInput } from './DraftNumberInput';
 import {
   hexKey,
@@ -416,10 +417,42 @@ export function RaceMixEditor({
     onChange(preserveOtherEntries(result, nextOther));
   };
 
+  const handleOtherCountCommit = (id: string, val: number) => {
+    if (!counts) return;
+    const nextOtherCounts = otherList.map((o) => ({
+      id: o.id,
+      label: o.label,
+      count:
+        o.id === id
+          ? Math.max(0, Math.round(val))
+          : counts.other.find((c) => c.id === o.id)?.count ?? 0,
+    }));
+    onChange(
+      preserveOtherEntries(
+        raceCompositionFromCounts({
+          ...counts,
+          other: nextOtherCounts,
+        }),
+        otherList,
+      ),
+    );
+  };
+
   const handleAddCustomRace = () => {
     const label = newRaceLabel.trim();
     if (!label) return;
-    const slug = label.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+    const asciiSlug = label
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const hasNonAscii = /[^\u0020-\u007e]/.test(label);
+    const hashSuffix = hashFnv1a32(label.toLowerCase()).toString(36);
+    const slug =
+      asciiSlug.length === 0
+        ? `custom-${hashSuffix}`
+        : hasNonAscii
+          ? `${asciiSlug}-${hashSuffix}`
+          : asciiSlug;
     if (otherList.some((o) => o.id === slug)) {
       setNewRaceLabel('');
       return;
@@ -575,30 +608,50 @@ export function RaceMixEditor({
 
       {otherList.length > 0 && (
         <div className="custom-race-list">
-          {otherList.map((entry) => (
-            <div key={entry.id} className="custom-race-row">
-              <span className="custom-race-label">{entry.label}</span>
-              <DraftNumberInput
-                min={0}
-                max={100}
-                step={1}
-                commitOnValidLive={false}
-                className="num-input num-input--xs"
-                aria-label={`${entry.label} percentage`}
-                value={Math.round(entry.pct * 10) / 10}
-                onCommit={(val) => handleOtherPctCommit(entry.id, val)}
-              />
-              <span className="muted-inline">%</span>
-              <button
-                type="button"
-                className="btn btn-xxs btn-subtle-danger"
-                aria-label={`Remove ${entry.label}`}
-                onClick={() => handleRemoveCustomRace(entry.id)}
-              >
-                ×
-              </button>
-            </div>
-          ))}
+          {otherList.map((entry) => {
+            const famVal =
+              counts?.other.find((o) => o.id === entry.id)?.count ??
+              Math.round((totalFamilies ?? 0) * (entry.pct / 100));
+            return (
+              <div key={entry.id} className="custom-race-row">
+                <span className="custom-race-label">{entry.label}</span>
+                <DraftNumberInput
+                  min={0}
+                  max={effectiveInputMode === 'pct' ? 100 : undefined}
+                  step={effectiveInputMode === 'pct' ? 1 : 5}
+                  integer={effectiveInputMode === 'counts'}
+                  commitOnValidLive={false}
+                  className="num-input num-input--xs"
+                  aria-label={
+                    effectiveInputMode === 'pct'
+                      ? `${entry.label} percentage`
+                      : `${entry.label} families`
+                  }
+                  value={
+                    effectiveInputMode === 'pct'
+                      ? Math.round(entry.pct * 10) / 10
+                      : famVal
+                  }
+                  onCommit={(val) =>
+                    effectiveInputMode === 'pct'
+                      ? handleOtherPctCommit(entry.id, val)
+                      : handleOtherCountCommit(entry.id, val)
+                  }
+                />
+                <span className="muted-inline">
+                  {effectiveInputMode === 'pct' ? '%' : 'fam'}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-xxs btn-subtle-danger"
+                  aria-label={`Remove ${entry.label}`}
+                  onClick={() => handleRemoveCustomRace(entry.id)}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -1332,7 +1385,18 @@ export function HexDemographicsSection({
   onUpdateSelectedHexes,
   onRedistributeHexRuralWithinDomain,
 }: HexDemographicsSectionProps) {
-  const [activeHalfTab, setActiveHalfTab] = useState<HexHalfSide>('negative');
+  const activeSingleHexKey =
+    selectedCoords.length === 1 && selectedCoords[0]
+      ? `${activeResolution}:${hexKey(selectedCoords[0])}`
+      : '';
+  const [halfTabState, setHalfTabState] = useState<{ hexKey: string; side: HexHalfSide }>({
+    hexKey: activeSingleHexKey,
+    side: 'negative',
+  });
+  const activeHalfTab: HexHalfSide =
+    halfTabState.hexKey === activeSingleHexKey ? halfTabState.side : 'negative';
+  const setActiveHalfTab = (side: HexHalfSide) =>
+    setHalfTabState({ hexKey: activeSingleHexKey, side });
   const [bulkFamiliesInput, setBulkFamiliesInput] = useState<string>('200');
   const [bulkChurchPctInput, setBulkChurchPctInput] = useState<string>('10');
 
@@ -1985,6 +2049,7 @@ export function HexDemographicsSection({
                 type="button"
                 role="tab"
                 aria-selected={activeHalfTab === 'negative'}
+                aria-controls="half-demo-tabpanel"
                 className={`seg-btn${activeHalfTab === 'negative' ? ' is-active' : ''}`}
                 onClick={() => setActiveHalfTab('negative')}
               >
@@ -2000,6 +2065,7 @@ export function HexDemographicsSection({
                 type="button"
                 role="tab"
                 aria-selected={activeHalfTab === 'positive'}
+                aria-controls="half-demo-tabpanel"
                 className={`seg-btn${activeHalfTab === 'positive' ? ' is-active' : ''}`}
                 onClick={() => setActiveHalfTab('positive')}
               >
@@ -2017,7 +2083,13 @@ export function HexDemographicsSection({
 
       {/* Active Profile Editor (Whole Hex OR Selected Half-Hex) */}
       {storedDemo.halfOverrides ? (
-        <div>
+        <div
+          id="half-demo-tabpanel"
+          role="tabpanel"
+          aria-labelledby={
+            activeHalfTab === 'negative' ? 'half-demo-tab-negative' : 'half-demo-tab-positive'
+          }
+        >
           <p className="field-hint">
             Editing{' '}
             <strong>

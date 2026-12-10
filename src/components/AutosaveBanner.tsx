@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { AutosaveState } from '../persistence/useCampaignAutosave';
 
 interface AutosaveBannerProps {
   state: AutosaveState;
   onExportJson: () => void;
+  onLoadJson?: () => void;
   onRetry: () => void;
   onOverwriteStorage: () => void;
   onDownloadUnreadable: () => void;
@@ -23,12 +24,19 @@ function formatSavedAt(lastSavedAt: string | null): string {
 export function AutosaveBanner({
   state,
   onExportJson,
+  onLoadJson,
   onRetry,
   onOverwriteStorage,
   onDownloadUnreadable,
   onReloadLatest,
 }: AutosaveBannerProps) {
+  const [confirmOverwriteKind, setConfirmOverwriteKind] = useState<
+    'paused-recovery' | 'paused-conflict' | null
+  >(null);
+
   if (state.kind === 'ok') return null;
+
+  const isConfirming = confirmOverwriteKind === state.kind;
 
   let message: string;
   let actions: ReactNode;
@@ -51,9 +59,40 @@ export function AutosaveBanner({
           <button type="button" className="btn" onClick={onDownloadUnreadable}>
             Download stored data
           </button>
-          <button type="button" className="btn btn-subtle-danger" onClick={onOverwriteStorage}>
-            Overwrite storage &amp; resume autosave
-          </button>
+          {onLoadJson && (
+            <button type="button" className="btn" onClick={onLoadJson}>
+              Load JSON backup
+            </button>
+          )}
+          {!isConfirming ? (
+            <button
+              type="button"
+              className="btn btn-subtle-danger"
+              onClick={() => setConfirmOverwriteKind('paused-recovery')}
+            >
+              Overwrite storage &amp; resume autosave
+            </button>
+          ) : (
+            <div className="confirm-row">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  setConfirmOverwriteKind(null);
+                  onOverwriteStorage();
+                }}
+              >
+                Confirm overwrite storage
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setConfirmOverwriteKind(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
         </>
       );
       break;
@@ -63,9 +102,35 @@ export function AutosaveBanner({
         <>
           <button type="button" className="btn" onClick={onReloadLatest}>Reload latest</button>
           <button type="button" className="btn" onClick={onExportJson}>Export JSON</button>
-          <button type="button" className="btn btn-subtle-danger" onClick={onOverwriteStorage}>
-            Keep this tab &amp; overwrite
-          </button>
+          {!isConfirming ? (
+            <button
+              type="button"
+              className="btn btn-subtle-danger"
+              onClick={() => setConfirmOverwriteKind('paused-conflict')}
+            >
+              Keep this tab &amp; overwrite
+            </button>
+          ) : (
+            <div className="confirm-row">
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  setConfirmOverwriteKind(null);
+                  onOverwriteStorage();
+                }}
+              >
+                Confirm overwrite other tab
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setConfirmOverwriteKind(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
         </>
       );
       break;

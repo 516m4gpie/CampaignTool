@@ -101,7 +101,7 @@ export function SingleHexFeatureGenerator({
     if (plan.features.length === 0) return;
     onAddGeneratedFeatures(
       plan.features,
-      `Generated ${plan.features.length} feature${plan.features.length === 1 ? '' : 's'} on (${coord.q},${coord.r}) [seed: ${seed.trim() || 'c1028-features'}]`,
+      `Generated ${plan.features.length} feature${plan.features.length === 1 ? '' : 's'} on (${coord.q},${coord.r}) [seed: ${plan.seed}]`,
     );
     // Advance seed slightly so repeated rolls produce fresh results if clicked again
     setSeed(nextRandomSeed('hex'));

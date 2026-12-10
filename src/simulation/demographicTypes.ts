@@ -60,8 +60,15 @@ export function createDefaultDemographicRules(): DemographicRulesConfig {
   };
 }
 
-export const DEFAULT_DEMOGRAPHIC_RULES: Readonly<DemographicRulesConfig> =
-  createDefaultDemographicRules();
+const _defaultDemographicRules = createDefaultDemographicRules();
+export const DEFAULT_DEMOGRAPHIC_RULES: Readonly<
+  Omit<DemographicRulesConfig, 'growthLimitsPer6Mi'> & {
+    readonly growthLimitsPer6Mi: Readonly<DemographicRulesConfig['growthLimitsPer6Mi']>;
+  }
+> = Object.freeze({
+  ..._defaultDemographicRules,
+  growthLimitsPer6Mi: Object.freeze({ ..._defaultDemographicRules.growthLimitsPer6Mi }),
+});
 
 // ---------------------------------------------------------------------------
 // Peasant Serfdom & Level of Freedom (RULES.md §3.7)
@@ -180,12 +187,12 @@ export function isDefaultHumanRaceComposition(
   comp: RaceComposition | null | undefined,
 ): boolean {
   if (!comp) return true;
-  const hasOther = Boolean(comp.other && comp.other.some((o) => o.pct > 0));
+  const hasOther = Boolean(comp.other && comp.other.some((o) => Math.abs(o.pct) >= 1e-6));
   return (
     Math.abs(comp.humans - 100) < 1e-6 &&
-    comp.elves === 0 &&
-    comp.dwarves === 0 &&
-    comp.halflings === 0 &&
+    Math.abs(comp.elves) < 1e-6 &&
+    Math.abs(comp.dwarves) < 1e-6 &&
+    Math.abs(comp.halflings) < 1e-6 &&
     !hasOther
   );
 }

@@ -23,6 +23,7 @@ import {
 import type { DemographicRulesConfig } from '../simulation/demographicTypes';
 import {
   MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP,
+  STRONGHOLD_MAINTENANCE_RATE_MONTHLY,
   getSettlementFiscalRatesForDomain,
   type DomainFiscalLedger,
 } from '../simulation/economy';
@@ -84,9 +85,29 @@ export const SettlementsPanel = memo(function SettlementsPanel({
   const [rawDomainFilter, setDomainFilter] = useState<string>('all');
   const [fortifiedOnly, setFortifiedOnly] = useState(false);
   const [sortMode, setSortMode] = useState<SettlementSortMode>('stronghold_desc');
-  const [expandedSettlementId, setExpandedSettlementId] = useState<string | null>(
-    selectedEntity?.kind === 'settlement' ? selectedEntity.id : null,
-  );
+  const selectedSettlementId =
+    selectedEntity?.kind === 'settlement' ? selectedEntity.id : null;
+  const [expandedOverride, setExpandedOverride] = useState<{
+    forSelectedId: string | null;
+    id: string | null;
+  }>({
+    forSelectedId: selectedSettlementId,
+    id: selectedSettlementId,
+  });
+  const expandedSettlementId =
+    expandedOverride.forSelectedId === selectedSettlementId
+      ? expandedOverride.id
+      : selectedSettlementId;
+  const setExpandedSettlementId = (
+    updater: string | null | ((prev: string | null) => string | null),
+  ) => {
+    setExpandedOverride((prev) => {
+      const current =
+        prev.forSelectedId === selectedSettlementId ? prev.id : selectedSettlementId;
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      return { forSelectedId: selectedSettlementId, id: next };
+    });
+  };
   const [benchmarksExpanded, setBenchmarksExpanded] = useState(true);
 
   const validDomainIds = useMemo(() => new Set(domains.map((d) => d.id)), [domains]);
@@ -295,6 +316,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
               id="settlements-tab-place-btn"
               type="button"
               className={`btn btn-xs${interactionMode === 'place-settlement' ? ' btn-toggled' : ' btn-primary'}`}
+              aria-pressed={interactionMode === 'place-settlement'}
               onClick={() =>
                 onChangeInteractionMode(
                   interactionMode === 'place-settlement' ? 'select' : 'place-settlement',
@@ -362,6 +384,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
               <button
                 type="button"
                 className="btn btn-xs"
+                aria-expanded={benchmarksExpanded}
                 onClick={() => setBenchmarksExpanded((prev) => !prev)}
               >
                 {benchmarksExpanded ? 'Hide' : 'Show'}
@@ -571,7 +594,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
                       />
                       <span className="muted-inline mono-value">
                         {item.strongholdValueGp > 0
-                          ? `${formatGpCompact(item.strongholdValueGp * 0.005)}/mo`
+                          ? `${formatGpCompact(item.strongholdValueGp * STRONGHOLD_MAINTENANCE_RATE_MONTHLY)}/mo`
                           : '—'}
                       </span>
                     </div>

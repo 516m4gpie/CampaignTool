@@ -170,8 +170,8 @@ export function HexLandValueSection({
         </div>
 
         <div className="field-block">
-          <label htmlFor="bulk-ore-mode-select">Bulk Ore / Quarry Mode</label>
-          <div className="button-row">
+          <span className="field-label">Bulk Ore / Quarry Mode</span>
+          <div className="button-row" role="group" aria-label="Bulk Ore / Quarry Mode">
             <button
               type="button"
               className="btn btn-xs"
@@ -424,9 +424,29 @@ export function DomainFiscalLedgerSection({
   ledger,
   onUpdateFiscal,
 }: DomainFiscalLedgerSectionProps) {
-  const [settingsExpanded, setSettingsExpanded] = useState(false);
-  const [settlementsExpanded, setSettlementsExpanded] = useState(false);
-  const [minesExpanded, setMinesExpanded] = useState(false);
+  const [expandedState, setExpandedState] = useState<{
+    domainId: string;
+    settings: boolean;
+    settlements: boolean;
+    mines: boolean;
+  }>({
+    domainId: domain.id,
+    settings: false,
+    settlements: false,
+    mines: false,
+  });
+  const settingsExpanded = expandedState.domainId === domain.id && expandedState.settings;
+  const settlementsExpanded = expandedState.domainId === domain.id && expandedState.settlements;
+  const minesExpanded = expandedState.domainId === domain.id && expandedState.mines;
+  const toggleLedgerSection = (key: 'settings' | 'settlements' | 'mines') => {
+    setExpandedState((prev) => {
+      const base =
+        prev.domainId === domain.id
+          ? prev
+          : { domainId: domain.id, settings: false, settlements: false, mines: false };
+      return { ...base, [key]: !base[key] };
+    });
+  };
 
   const fiscal: DomainFiscalSettings = domain.fiscal ?? DEFAULT_DOMAIN_FISCAL_SETTINGS;
 
@@ -455,7 +475,7 @@ export function DomainFiscalLedgerSection({
           type="button"
           className={`btn btn-xs${settingsExpanded ? ' btn-toggled' : ''}`}
           aria-expanded={settingsExpanded}
-          onClick={() => setSettingsExpanded((prev) => !prev)}
+          onClick={() => toggleLedgerSection('settings')}
         >
           {settingsExpanded ? 'Hide Rates' : 'Rates & Tribute'}
         </button>
@@ -882,7 +902,8 @@ export function DomainFiscalLedgerSection({
             <button
               type="button"
               className="btn btn-xs"
-              onClick={() => setSettlementsExpanded((prev) => !prev)}
+              aria-expanded={settlementsExpanded}
+              onClick={() => toggleLedgerSection('settlements')}
             >
               {settlementsExpanded ? 'Hide' : 'Details'}
             </button>
@@ -938,7 +959,8 @@ export function DomainFiscalLedgerSection({
             <button
               type="button"
               className="btn btn-xs"
-              onClick={() => setMinesExpanded((prev) => !prev)}
+              aria-expanded={minesExpanded}
+              onClick={() => toggleLedgerSection('mines')}
             >
               {minesExpanded ? 'Hide' : 'Details'}
             </button>

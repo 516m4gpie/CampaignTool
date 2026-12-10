@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   CAMPAIGN_STORAGE_META_KEY,
   prepareSerializedCampaign,
   saveCampaignToStorage,
-  type CampaignDocumentV6,
+  type CampaignDocument,
   type CampaignStorageReadFailure,
 } from './campaignFile';
 
@@ -33,7 +33,7 @@ export interface CampaignAutosaveControllerArgs {
    * Campaign as loaded from the current storage key, or `null` if it came from
    * a legacy key / fresh start (and therefore must be written once).
    */
-  initialStoredDocument: CampaignDocumentV6 | null;
+  initialStoredDocument: CampaignDocument | null;
   /** Coalescing delay in milliseconds (defaults to `AUTOSAVE_DEBOUNCE_MS`). */
   debounceMs?: number;
   onStateChange?: (state: AutosaveState) => void;
@@ -44,11 +44,11 @@ export interface CampaignAutosaveControllerArgs {
 export interface CampaignAutosaveController {
   getState: () => AutosaveState;
   hasPending: () => boolean;
-  schedule: (buildDocument: () => CampaignDocumentV6) => void;
+  schedule: (buildDocument: () => CampaignDocument) => void;
   /** Synchronously flushes any queued debounced autosave; returns `true` when state is `ok`. */
   flush: () => boolean;
-  retry: (buildDocument?: () => CampaignDocumentV6) => void;
-  overwriteStorage: (buildDocument?: () => CampaignDocumentV6) => void;
+  retry: (buildDocument?: () => CampaignDocument) => void;
+  overwriteStorage: (buildDocument?: () => CampaignDocument) => void;
   handleExternalStorageEvent: (event: {
     key: string | null;
     newValue: string | null;
@@ -82,7 +82,7 @@ export function createCampaignAutosaveController({
 
   // Lazily initialized on the first save so startup mount does zero serialization.
   let storedContentKey: string | null | undefined = undefined;
-  let latestBuildDocument: (() => CampaignDocumentV6) | null = null;
+  let latestBuildDocument: (() => CampaignDocument) | null = null;
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
 
   const setState = (next: AutosaveState) => {
@@ -134,7 +134,7 @@ export function createCampaignAutosaveController({
     }
   };
 
-  const schedule = (buildDocument: () => CampaignDocumentV6) => {
+  const schedule = (buildDocument: () => CampaignDocument) => {
     latestBuildDocument = buildDocument;
     if (paused) return;
     clearPendingTimer();
@@ -160,13 +160,13 @@ export function createCampaignAutosaveController({
     return state.kind === 'ok';
   };
 
-  const retry = (buildDocument?: () => CampaignDocumentV6) => {
+  const retry = (buildDocument?: () => CampaignDocument) => {
     if (buildDocument) latestBuildDocument = buildDocument;
     clearPendingTimer();
     runSave('retry');
   };
 
-  const overwriteStorage = (buildDocument?: () => CampaignDocumentV6) => {
+  const overwriteStorage = (buildDocument?: () => CampaignDocument) => {
     if (buildDocument) latestBuildDocument = buildDocument;
     clearPendingTimer();
     runSave('force');
@@ -206,11 +206,11 @@ interface UseCampaignAutosaveArgs {
    * Campaign as loaded from the current storage key, or `null` if it came from
    * a legacy key / fresh start (and therefore must be written once).
    */
-  initialStoredDocument: CampaignDocumentV6 | null;
+  initialStoredDocument: CampaignDocument | null;
   /** Autosave waits until the app has finished its startup work (e.g. map discovery). */
   enabled: boolean;
   /** Must change identity whenever saved campaign content changes. */
-  buildDocument: () => CampaignDocumentV6;
+  buildDocument: () => CampaignDocument;
   /** Optional override for the coalescing window (defaults to `AUTOSAVE_DEBOUNCE_MS`). */
   debounceMs?: number;
 }
@@ -248,23 +248,22 @@ export function useCampaignAutosave({
   );
 
   const buildDocumentRef = useRef(buildDocument);
-  buildDocumentRef.current = buildDocument;
-
   const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
+  useLayoutEffect(() => {
+    buildDocumentRef.current = buildDocument;
+    enabledRef.current = enabled;
+  });
 
-  const controllerRef = useRef<CampaignAutosaveController | null>(null);
-  if (controllerRef.current === null) {
-    controllerRef.current = createCampaignAutosaveController({
+  const [controller] = useState<CampaignAutosaveController>(() =>
+    createCampaignAutosaveController({
       storage,
       initialFailures,
       initialRevision,
       initialStoredDocument,
       debounceMs,
       onStateChange: setState,
-    });
-  }
-  const controller = controllerRef.current;
+    }),
+  );
 
   useEffect(() => {
     if (!enabled) return;

@@ -477,6 +477,7 @@ export function DomainSenateSection({
                 id="new-senate-faction-name"
                 type="text"
                 className="text-input"
+                aria-label="New faction name"
                 placeholder="New faction name (e.g. Optimates)"
                 value={newFactionName}
                 onChange={(e) => setNewFactionName(e.target.value)}
@@ -484,6 +485,7 @@ export function DomainSenateSection({
               <select
                 id="new-senate-faction-align"
                 className="select-input"
+                aria-label="New faction alignment"
                 value={newFactionAlignment}
                 onChange={(e) =>
                   setNewFactionAlignment(e.target.value as CharacterAlignment)
@@ -501,6 +503,7 @@ export function DomainSenateSection({
                 id="new-senate-faction-agenda"
                 type="text"
                 className="text-input"
+                aria-label="New faction agenda"
                 placeholder="Faction agenda (optional)"
                 value={newFactionAgenda}
                 onChange={(e) => setNewFactionAgenda(e.target.value)}
@@ -581,6 +584,7 @@ export function DomainSenateSection({
                 id="new-senate-senator-name"
                 type="text"
                 className="text-input"
+                aria-label="New senator name"
                 placeholder="Senator name (e.g. Ulrand Valerian)"
                 value={newSenatorName}
                 onChange={(e) => setNewSenatorName(e.target.value)}
@@ -591,6 +595,7 @@ export function DomainSenateSection({
                 min={1}
                 max={20000}
                 className="num-input"
+                aria-label="New senator influence votes"
                 placeholder="Votes"
                 title="Influence Votes controlled by this leading senator (RR p. 356)"
                 value={newSenatorVotes}
@@ -602,6 +607,7 @@ export function DomainSenateSection({
               <select
                 id="new-senate-senator-faction"
                 className="select-input"
+                aria-label="New senator faction"
                 value={effectiveNewSenatorFactionId}
                 onChange={(e) => setNewSenatorFactionId(e.target.value)}
               >
@@ -616,6 +622,7 @@ export function DomainSenateSection({
               <select
                 id="new-senate-senator-ruler"
                 className="select-input"
+                aria-label="Link ruler to new senator"
                 value={effectiveNewSenatorRulerId}
                 onChange={(e) => {
                   const rid = e.target.value;
@@ -639,6 +646,7 @@ export function DomainSenateSection({
               <select
                 id="new-senate-senator-domain"
                 className="select-input"
+                aria-label="Link domain to new senator"
                 value={effectiveNewSenatorDomainId}
                 onChange={(e) => setNewSenatorDomainId(e.target.value)}
               >
@@ -653,6 +661,7 @@ export function DomainSenateSection({
               <select
                 id="new-senate-senator-objective-preset"
                 className="select-input"
+                aria-label="Insert policy objective preset"
                 value=""
                 onChange={(e) => {
                   if (e.target.value) {
@@ -676,6 +685,7 @@ export function DomainSenateSection({
               type="text"
               className="text-input"
               style={{ marginTop: 4 }}
+              aria-label="New senator policy objectives"
               placeholder="Policy objectives (secret until revealed in play)"
               value={newSenatorObjective}
               onChange={(e) => setNewSenatorObjective(e.target.value)}

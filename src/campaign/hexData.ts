@@ -363,7 +363,7 @@ export function updateHexRecords(
   updater: (current: HexRecord) => HexRecord,
 ): Record<string, HexRecord> {
   if (coords.length === 0) {
-    return { ...hexes };
+    return hexes as Record<string, HexRecord>;
   }
   const next: Record<string, HexRecord> = { ...hexes };
   for (const coord of coords) {

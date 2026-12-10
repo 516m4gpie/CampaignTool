@@ -907,7 +907,10 @@ export interface CampaignWorldState {
 export function createStableId(
   prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr' | 'evt' | 'snp',
 ): string {
-  const rand = Math.random().toString(36).slice(2, 8);
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `${prefix}-${globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  }
+  const rand = Math.random().toString(36).slice(2).padEnd(8, '0').slice(0, 8);
   return `${prefix}-${Date.now().toString(36)}-${rand}`;
 }
 

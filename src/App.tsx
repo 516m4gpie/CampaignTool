@@ -97,7 +97,7 @@ import {
   loadCampaignStartup,
   parseAndMigrateCampaignDocument,
   serializeCampaignDocument,
-  type CampaignDocumentV10,
+  type CampaignDocument,
   type CampaignMapReference,
 } from './persistence/campaignFile';
 import { useCampaignAutosave } from './persistence/useCampaignAutosave';
@@ -208,7 +208,7 @@ export function App() {
   const dragDepthRef = useRef(0);
 
   const [startupLoad] = useState(() => loadCampaignStartup(window.localStorage));
-  const initialCampaign: CampaignDocumentV10 = startupLoad.doc;
+  const initialCampaign: CampaignDocument = startupLoad.doc;
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
   const [simulationRules, setSimulationRules] = useState<SimulationRulesConfig>(
     initialCampaign.simulationRules,
@@ -677,7 +677,7 @@ export function App() {
     [activeDrawer, buildLiveWorldSnapshot],
   );
 
-  const buildCurrentCampaignDocument = useCallback((): CampaignDocumentV10 => {
+  const buildCurrentCampaignDocument = useCallback((): CampaignDocument => {
     return {
       schemaVersion: CAMPAIGN_SCHEMA_VERSION,
       app: 'C1028',
@@ -3848,6 +3848,7 @@ export function App() {
         <AutosaveBanner
           state={autosave.state}
           onExportJson={handleSaveCampaignFile}
+          onLoadJson={() => campaignFileInputRef.current?.click()}
           onRetry={autosave.retry}
           onOverwriteStorage={autosave.overwriteStorage}
           onDownloadUnreadable={handleDownloadUnreadableStorage}

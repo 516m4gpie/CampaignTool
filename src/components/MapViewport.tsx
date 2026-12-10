@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -308,36 +309,39 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       entityOriginImagePoint: Point | null;
     } | null>(null);
     const lastPinchDistRef = useRef<number | null>(null);
+    const lastPinchMidpointRef = useRef<Point | null>(null);
     const [isPanning, setIsPanning] = useState(false);
     const [isHoveringEntity, setIsHoveringEntity] = useState(false);
     const [isDraggingEntity, setIsDraggingEntity] = useState(false);
 
-    imageRef.current = mapImage;
-    hexConfigRef.current = hexGridConfig;
-    activeResolutionRef.current = activeResolution;
-    calibrationRef.current = calibration;
-    overlayModeRef.current = overlayMode;
-    hexLayersRef.current = hexLayers;
-    settlementsRef.current = settlements;
-    featuresRef.current = features;
-    minesRef.current = mines;
-    customTemplatesRef.current = customFeatureTemplates;
-    domainGeometriesRef.current = domainGeometries;
-    showDomainBordersRef.current = showDomainBorders;
-    activeDomainIdRef.current = activeDomainId;
-    activeDomainColorRef.current = activeDomainColor;
-    domainBrushShapeRef.current = domainBrushShape;
-    showSettlementsRef.current = showSettlements;
-    showFeaturesRef.current = showFeatures;
-    showMinesRef.current = showMines;
-    selectedEntityRef.current = selectedEntity;
-    selectedHexKeysRef.current = selectedHexKeys;
-    coarseOverridesRef.current = coarseHexesWithOverrides;
-    hexesWithMinesRef.current = hexesWithMines;
-    sampleOverlayDemographicsRef.current = sampleOverlayDemographics;
-    sampleOverlayEconomyRef.current = sampleOverlayEconomy;
-    interactionModeRef.current = interactionMode;
-    calibrationPointsRef.current = calibrationPoints;
+    useLayoutEffect(() => {
+      imageRef.current = mapImage;
+      hexConfigRef.current = hexGridConfig;
+      activeResolutionRef.current = activeResolution;
+      calibrationRef.current = calibration;
+      overlayModeRef.current = overlayMode;
+      hexLayersRef.current = hexLayers;
+      settlementsRef.current = settlements;
+      featuresRef.current = features;
+      minesRef.current = mines;
+      customTemplatesRef.current = customFeatureTemplates;
+      domainGeometriesRef.current = domainGeometries;
+      showDomainBordersRef.current = showDomainBorders;
+      activeDomainIdRef.current = activeDomainId;
+      activeDomainColorRef.current = activeDomainColor;
+      domainBrushShapeRef.current = domainBrushShape;
+      showSettlementsRef.current = showSettlements;
+      showFeaturesRef.current = showFeatures;
+      showMinesRef.current = showMines;
+      selectedEntityRef.current = selectedEntity;
+      selectedHexKeysRef.current = selectedHexKeys;
+      coarseOverridesRef.current = coarseHexesWithOverrides;
+      hexesWithMinesRef.current = hexesWithMines;
+      sampleOverlayDemographicsRef.current = sampleOverlayDemographics;
+      sampleOverlayEconomyRef.current = sampleOverlayEconomy;
+      interactionModeRef.current = interactionMode;
+      calibrationPointsRef.current = calibrationPoints;
+    });
 
     const getImageSize = useCallback((): Size => {
       return { width: imageRef.current.width, height: imageRef.current.height };
@@ -734,6 +738,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         const factor = Math.exp(-deltaY * sensitivity);
 
         const size = sizeRef.current;
+        if (size.width <= 0 || size.height <= 0) return;
         const imageSize = getImageSize();
         const bounds = computeZoomBounds(size, imageSize);
         const next = zoomByFactorAtPoint(
@@ -753,7 +758,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     }, [applyViewport, getImageSize, updateCursorTracking]);
 
     const onDomainBrushStrokeEndRef = useRef(onDomainBrushStrokeEnd);
-    onDomainBrushStrokeEndRef.current = onDomainBrushStrokeEnd;
+    useLayoutEffect(() => {
+      onDomainBrushStrokeEndRef.current = onDomainBrushStrokeEnd;
+    });
 
     useEffect(() => {
       const origin = pointerDownOriginRef.current;
@@ -879,24 +886,28 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             onEscapeShortcut();
             break;
           case 'ArrowLeft':
+            if (target?.getAttribute('role') === 'radio') return;
             event.preventDefault();
             applyViewport(
               panViewport(viewportRef.current, step, 0, sizeRef.current, getImageSize()),
             );
             break;
           case 'ArrowRight':
+            if (target?.getAttribute('role') === 'radio') return;
             event.preventDefault();
             applyViewport(
               panViewport(viewportRef.current, -step, 0, sizeRef.current, getImageSize()),
             );
             break;
           case 'ArrowUp':
+            if (target?.getAttribute('role') === 'radio') return;
             event.preventDefault();
             applyViewport(
               panViewport(viewportRef.current, 0, step, sizeRef.current, getImageSize()),
             );
             break;
           case 'ArrowDown':
+            if (target?.getAttribute('role') === 'radio') return;
             event.preventDefault();
             applyViewport(
               panViewport(viewportRef.current, 0, -step, sizeRef.current, getImageSize()),
@@ -1087,8 +1098,11 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         const [p0, p1] = Array.from(activePointersRef.current.values());
         lastPinchDistRef.current =
           p0 && p1 ? Math.hypot(p1.x - p0.x, p1.y - p0.y) : null;
+        lastPinchMidpointRef.current =
+          p0 && p1 ? { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 } : null;
       } else {
         lastPinchDistRef.current = null;
+        lastPinchMidpointRef.current = null;
       }
 
       if (isMiddlePan || spaceHeldRef.current) {
@@ -1207,23 +1221,36 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             y: (p0.y + p1.y) / 2,
           };
 
+          const size = sizeRef.current;
+          const imageSize = getImageSize();
+          let nextViewport = viewportRef.current;
+
+          if (lastPinchMidpointRef.current) {
+            const mdx = midpoint.x - lastPinchMidpointRef.current.x;
+            const mdy = midpoint.y - lastPinchMidpointRef.current.y;
+            if (mdx !== 0 || mdy !== 0) {
+              nextViewport = panViewport(nextViewport, mdx, mdy, size, imageSize);
+            }
+          }
+
           if (lastPinchDistRef.current && lastPinchDistRef.current > 0 && dist > 0) {
             const factor = dist / lastPinchDistRef.current;
-            const size = sizeRef.current;
-            const imageSize = getImageSize();
             const bounds = computeZoomBounds(size, imageSize);
-            applyViewport(
-              zoomByFactorAtPoint(
-                viewportRef.current,
-                factor,
-                midpoint,
-                bounds,
-                size,
-                imageSize,
-              ),
+            nextViewport = zoomByFactorAtPoint(
+              nextViewport,
+              factor,
+              midpoint,
+              bounds,
+              size,
+              imageSize,
             );
           }
+
+          if (nextViewport !== viewportRef.current) {
+            applyViewport(nextViewport);
+          }
           lastPinchDistRef.current = dist;
+          lastPinchMidpointRef.current = midpoint;
         }
       }
 
@@ -1250,8 +1277,15 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         }
         pointerDownOriginRef.current = null;
       }
-      if (activePointersRef.current.size < 2) {
+      if (activePointersRef.current.size === 2) {
+        const [p0, p1] = Array.from(activePointersRef.current.values());
+        lastPinchDistRef.current =
+          p0 && p1 ? Math.hypot(p1.x - p0.x, p1.y - p0.y) : null;
+        lastPinchMidpointRef.current =
+          p0 && p1 ? { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 } : null;
+      } else {
         lastPinchDistRef.current = null;
+        lastPinchMidpointRef.current = null;
       }
       if (activePointersRef.current.size === 0) {
         setIsPanning(false);

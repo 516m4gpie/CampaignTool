@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { WorkspaceMode } from '../campaign/campaignClock';
 import {
+  normalizeTags,
   parseTagInput,
   type HexResolutionMiles,
 } from '../campaign/hexData';
@@ -326,6 +327,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                 id={mode === 'political' ? 'switch-political-overlay-btn' : `switch-${mode}-btn`}
                 type="button"
                 className={`btn btn-xs${overlayMode === mode ? ' btn-toggled' : ''}`}
+                aria-pressed={overlayMode === mode}
                 onClick={() =>
                   onChangeOverlayMode(overlayMode === mode ? 'terrain' : mode)
                 }
@@ -519,6 +521,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                   id="paint-domain-territory-btn"
                   type="button"
                   className={`btn btn-sm${isPainting ? ' btn-toggled' : ' btn-primary'}`}
+                  aria-pressed={isPainting}
                   onClick={() =>
                     onChangeInteractionMode(isPainting ? 'select' : 'paint-domain')
                   }
@@ -529,6 +532,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                   id="erase-domain-territory-btn"
                   type="button"
                   className={`btn btn-sm${isErasing ? ' btn-toggled' : ''}`}
+                  aria-pressed={isErasing}
                   onClick={() =>
                     onChangeInteractionMode(isErasing ? 'select' : 'erase-domain')
                   }
@@ -548,6 +552,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                     id="domain-brush-full"
                     type="button"
                     className={`btn btn-xs${domainBrushShape === 'full' ? ' btn-toggled' : ''}`}
+                    aria-pressed={domainBrushShape === 'full'}
                     onClick={() => onChangeDomainBrushShape('full')}
                   >
                     Full Hex
@@ -558,6 +563,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                       id={`domain-brush-${item.axis}`}
                       type="button"
                       className={`btn btn-xs${domainBrushShape === item.axis ? ' btn-toggled' : ''}`}
+                      aria-pressed={domainBrushShape === item.axis}
                       title={`Half-hex split: ${item.label}`}
                       onClick={() => onChangeDomainBrushShape(item.axis)}
                     >
@@ -1493,7 +1499,9 @@ export const DomainsPanel = memo(function DomainsPanel({
                           return (
                             <div style={{ marginTop: 6 }}>
                               <div className="revenue-summary-row">
-                                <span>Current Morale (RR p. 350)</span>
+                                <label htmlFor="edit-domain-current-morale">
+                                  Current Morale (RR p. 350)
+                                </label>
                                 <select
                                   id="edit-domain-current-morale"
                                   className="select-input"
@@ -1557,7 +1565,9 @@ export const DomainsPanel = memo(function DomainsPanel({
               })()}
 
               <div className="field-stack">
-                <span className="field-label">Tags</span>
+                <label className="field-label" htmlFor="domain-tag-draft-input">
+                  Tags
+                </label>
                 {activeDomain.tags.length > 0 && (
                   <div className="tag-list">
                     {activeDomain.tags.map((tag) => (
@@ -1581,6 +1591,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                 )}
                 <div className="input-inline">
                   <input
+                    id="domain-tag-draft-input"
                     type="text"
                     className="text-input"
                     placeholder="Add tags (comma-separated)"
@@ -1590,7 +1601,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                       if (e.key === 'Enter' && tagDraft.trim()) {
                         e.preventDefault();
                         onUpdateDomain(activeDomain.id, {
-                          tags: [...activeDomain.tags, ...parseTagInput(tagDraft)],
+                          tags: normalizeTags([...activeDomain.tags, ...parseTagInput(tagDraft)]),
                         });
                         setTagDraft('');
                       }
@@ -1602,7 +1613,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                     disabled={!tagDraft.trim()}
                     onClick={() => {
                       onUpdateDomain(activeDomain.id, {
-                        tags: [...activeDomain.tags, ...parseTagInput(tagDraft)],
+                        tags: normalizeTags([...activeDomain.tags, ...parseTagInput(tagDraft)]),
                       });
                       setTagDraft('');
                     }}

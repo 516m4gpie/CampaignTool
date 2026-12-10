@@ -9,6 +9,7 @@ import {
   classifySettlementByFamilies,
   computeSettlementUrbanRevenue,
   formatFamilyRange,
+  getEffectiveMarketClass,
   getEntityHexCoord,
   getFeatureDisplayColor,
   getFeaturePresetsForCategory,
@@ -51,6 +52,7 @@ import {
   BulkOutlandsFeatureGenerator,
   SingleHexFeatureGenerator,
 } from './FeatureGeneratorControls';
+import { STRONGHOLD_MAINTENANCE_RATE_MONTHLY } from '../simulation/economyTypes';
 import type { MapInteractionMode } from './MapViewport';
 
 // ---------------------------------------------------------------------------
@@ -640,7 +642,7 @@ export function SettlementEditorCard({
         <label htmlFor={`stl-shval-${settlement.id}`}>
           Stronghold value (gp)
           {(settlement.strongholdValueGp ?? 0) > 0
-            ? ` · ${(Math.round((settlement.strongholdValueGp ?? 0) * 0.005 * 100) / 100).toLocaleString()} gp/mo (0.5%)`
+            ? ` · ${(Math.round((settlement.strongholdValueGp ?? 0) * STRONGHOLD_MAINTENANCE_RATE_MONTHLY * 100) / 100).toLocaleString()} gp/mo (${STRONGHOLD_MAINTENANCE_RATE_MONTHLY * 100}%)`
             : ' · optional'}
         </label>
         <input
@@ -995,7 +997,11 @@ function FeatureEditorCard({
             <select
               id={`ftr-sub-${feature.id}`}
               className="select-input"
-              value={feature.subtypeId}
+              value={
+                customTemplates.some((t) => t.id === feature.subtypeId)
+                  ? feature.subtypeId
+                  : 'custom:ad_hoc'
+              }
               onChange={(e) => {
                 const val = e.target.value;
                 const tpl = customTemplates.find((t) => t.id === val);
@@ -1656,7 +1662,7 @@ export function WorldEntitiesOverviewSection({
                 activeResolution,
                 calibration,
               );
-              const rev = computeSettlementUrbanRevenue(s);
+              const marketClass = getEffectiveMarketClass(s);
               return (
                 <button
                   key={s.id}
@@ -1668,7 +1674,7 @@ export function WorldEntitiesOverviewSection({
                 >
                   <span className="entity-dir-name">{s.name}</span>
                   <span className="entity-dir-meta">
-                    {SETTLEMENT_TYPE_BY_ID[s.settlementType].label} · Cl.{rev.effectiveMarketClass} ·{' '}
+                    {SETTLEMENT_TYPE_BY_ID[s.settlementType].label} · Cl.{marketClass} ·{' '}
                     {formatHexCoord(coord)}
                   </span>
                 </button>
@@ -1677,9 +1683,15 @@ export function WorldEntitiesOverviewSection({
           </div>
         ) : (
           <p className="field-hint">
-            No settlements yet. Click <em>Recognize Settlements from Map</em>, use{' '}
-            <em>+ Place Settlement</em>, or click any hex and check{' '}
-            <em>Settlement present on this hex</em>.
+            {settlements.length === 0 ? (
+              <>
+                No settlements yet. Click <em>Recognize Settlements from Map</em>, use{' '}
+                <em>+ Place Settlement</em>, or click any hex and check{' '}
+                <em>Settlement present on this hex</em>.
+              </>
+            ) : (
+              'No settlements match the current search filter.'
+            )}
           </p>
         )}
       </section>
@@ -1769,9 +1781,15 @@ export function WorldEntitiesOverviewSection({
           </div>
         ) : (
           <p className="field-hint">
-            No geographical features placed yet. Select any hex to add Judges Journal
-            Valuable, Unique, Dangerous, Lair, or Custom features—or click{' '}
-            <em>Generate Outlands</em> above.
+            {features.length === 0 ? (
+              <>
+                No geographical features placed yet. Select any hex to add Judges Journal
+                Valuable, Unique, Dangerous, Lair, or Custom features—or click{' '}
+                <em>Generate Outlands</em> above.
+              </>
+            ) : (
+              'No geographical features match the current filter.'
+            )}
           </p>
         )}
       </section>

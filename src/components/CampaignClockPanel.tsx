@@ -82,6 +82,8 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
   const [filterSource, setFilterSource] = useState<'all' | 'manual' | 'auto'>('all');
   const [filterCategory, setFilterCategory] = useState<string>('all');
   const [filterQuery, setFilterQuery] = useState('');
+  const [showAllSnapshots, setShowAllSnapshots] = useState(false);
+  const [showAllChronicle, setShowAllChronicle] = useState(false);
 
   useEffect(() => {
     setDateDraft(formattedCurrent);
@@ -394,6 +396,7 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
               id="snapshot-label-input"
               type="text"
               className="text-input"
+              aria-label="Snapshot label"
               placeholder="Snapshot label (optional, e.g. End of Spring)…"
               value={snapshotLabelDraft}
               onChange={(e) => setSnapshotLabelDraft(e.target.value)}
@@ -522,32 +525,44 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
 
           {clock.snapshots.length > 0 && (
             <div className="mini-entity-list" style={{ marginTop: 6 }}>
-              {clock.snapshots
-                .slice()
-                .reverse()
-                .slice(0, 6)
-                .map((snap) => (
-                  <div key={snap.id} className="mini-entity-pill">
-                    <span>
-                      <span className="mono-value">{formatCampaignDate(snap.date)}</span> ·{' '}
-                      <strong>{snap.label}</strong>
+              {(showAllSnapshots
+                ? clock.snapshots.slice().reverse()
+                : clock.snapshots.slice().reverse().slice(0, 6)
+              ).map((snap) => (
+                <div key={snap.id} className="mini-entity-pill">
+                  <span>
+                    <span className="mono-value">{formatCampaignDate(snap.date)}</span> ·{' '}
+                    <strong>{snap.label}</strong>
+                  </span>
+                  <span className="inline-check">
+                    <span className="muted-inline">
+                      {Math.round(snap.totalFamilies).toLocaleString()} fam
                     </span>
-                    <span className="inline-check">
-                      <span className="muted-inline">
-                        {Math.round(snap.totalFamilies).toLocaleString()} fam
-                      </span>
-                      <button
-                        type="button"
-                        className="btn-dismiss"
-                        title="Delete snapshot"
-                        aria-label={`Delete snapshot ${snap.label}`}
-                        onClick={() => onDeleteSnapshot(snap.id)}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  </div>
-                ))}
+                    <button
+                      type="button"
+                      className="btn-dismiss"
+                      title="Delete snapshot"
+                      aria-label={`Delete snapshot ${snap.label}`}
+                      onClick={() => onDeleteSnapshot(snap.id)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                </div>
+              ))}
+              {clock.snapshots.length > 6 && (
+                <button
+                  id="toggle-all-snapshots-btn"
+                  type="button"
+                  className="btn btn-xs"
+                  aria-expanded={showAllSnapshots}
+                  onClick={() => setShowAllSnapshots((prev) => !prev)}
+                >
+                  {showAllSnapshots
+                    ? 'Show recent 6 snapshots'
+                    : `Show all ${clock.snapshots.length} snapshots (6 shown)`}
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -622,6 +637,7 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
                 id="new-event-details-input"
                 className="notes-input"
                 rows={2}
+                aria-label="Event details and GM notes"
                 placeholder="Optional GM notes, casualties, treaties, or session summary…"
                 value={eventDetails}
                 onChange={(e) => setEventDetails(e.target.value)}
@@ -674,6 +690,7 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
               id="chronicle-search-input"
               type="search"
               className="text-input"
+              aria-label="Search chronicle entries"
               placeholder="Search chronicle by date, title, or domain…"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
@@ -690,7 +707,25 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
             </p>
           ) : (
             <div id="campaign-chronicle-list" className="chronicle-list">
-              {filteredEvents.slice(0, 120).map((ev) => {
+              {filteredEvents.length > 120 && (
+                <div className="field-label-row">
+                  <span className="muted-inline">
+                    {showAllChronicle
+                      ? `Showing all ${filteredEvents.length} entries`
+                      : `Showing 120 of ${filteredEvents.length} entries`}
+                  </span>
+                  <button
+                    id="toggle-all-chronicle-btn"
+                    type="button"
+                    className="btn btn-xs"
+                    aria-expanded={showAllChronicle}
+                    onClick={() => setShowAllChronicle((prev) => !prev)}
+                  >
+                    {showAllChronicle ? 'Show recent 120' : 'Show all'}
+                  </button>
+                </div>
+              )}
+              {(showAllChronicle ? filteredEvents : filteredEvents.slice(0, 120)).map((ev) => {
                 const catMeta = CAMPAIGN_EVENT_CATEGORY_BY_ID[ev.category];
                 const dom = ev.domainId ? domainById.get(ev.domainId) : null;
                 return (

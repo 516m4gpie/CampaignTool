@@ -1299,11 +1299,11 @@ export interface SerializedCampaignPayload {
 }
 
 /**
- * Normalizes and serializes a v7 campaign document once, returning both the
+ * Normalizes and serializes a v11 campaign document once, returning both the
  * persisted JSON and a volatile-timestamp-free `contentKey` so autosave can
  * detect no-op writes without serializing the campaign twice.
  */
-export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCampaignPayload {
+export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCampaignPayload {
   const prelimSettlements = sanitizeSettlements(doc.settlements);
   const validSettlementIds = new Set(prelimSettlements.map((s) => s.id));
   const sortedRulers = sanitizeRulers(doc.rulers).sort(
@@ -1335,7 +1335,7 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
   );
   const savedAt = doc.updatedAt || new Date().toISOString();
 
-  const normalized: CampaignDocumentV10 = {
+  const normalized: CampaignDocument = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -1377,22 +1377,17 @@ export function prepareSerializedCampaign(doc: CampaignDocumentV8): SerializedCa
 }
 
 /**
- * Serializes a v10 campaign document (multiscale hexes + demographics + land value +
- * settlements w/ strongholds, independent city morale & Customize overrides + geographical
- * features + custom templates + domains w/ domainType, ruler/vassalage, currentMoraleScore &
- * fiscal settings + full/half-hex territories + Stage 7 rulers & politicsRules + demographic
- * rules + Stage 9 mines & miningRules + Stage 12 clock/chronicle + Stage 11 simulationRules)
- * to deterministic JSON.
+ * Serializes a v11 campaign document to deterministic JSON.
  */
-export function serializeCampaignDocument(doc: CampaignDocumentV10): string {
+export function serializeCampaignDocument(doc: CampaignDocument): string {
   return prepareSerializedCampaign(doc).json;
 }
 
 /**
- * Parses and validates/migrates a saved JSON campaign file (v1..v10 -> v10).
+ * Parses and validates/migrates a saved JSON campaign file (v1..v11 -> v11).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
  */
-export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocumentV10 {
+export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocument {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -1531,7 +1526,7 @@ export interface CampaignStorageReadFailure {
 
 export interface CampaignStartupLoad {
   /** Recovered campaign, or a fresh campaign when nothing could be recovered. */
-  doc: CampaignDocumentV6;
+  doc: CampaignDocument;
   /** Storage key the campaign was recovered from; `null` for a fresh campaign. */
   sourceKey: string | null;
   /**
@@ -1597,10 +1592,10 @@ export function loadCampaignStartup(storage: Pick<Storage, 'getItem'>): Campaign
 
 /**
  * Loads the persisted campaign from browser storage, automatically migrating
- * v5, v4, v3, v2, v1, or Stage 2 grid/calibration settings if v6 storage is absent.
+ * v1..v10 or Stage 2 grid/calibration settings if v11 storage is absent.
  * Convenience wrapper around `loadCampaignStartup` that discards failure details.
  */
-export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocumentV6 {
+export function loadCampaignFromStorage(storage: Pick<Storage, 'getItem'>): CampaignDocument {
   return loadCampaignStartup(storage).doc;
 }
 
@@ -1639,7 +1634,7 @@ function generateRevisionToken(updatedAt: string): string {
  */
 export function saveCampaignToStorage(
   storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>>,
-  doc: CampaignDocumentV6,
+  doc: CampaignDocument,
   options: SaveCampaignOptions = {},
 ): CampaignSaveResult {
   try {

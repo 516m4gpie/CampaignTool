@@ -614,7 +614,9 @@ export function distributeUrbanFamiliesByPriority(params: {
     if (metaB.defaultFamilies !== metaA.defaultFamilies) {
       return metaB.defaultFamilies - metaA.defaultFamilies;
     }
-    if (b.urbanFamilies !== a.urbanFamilies) return b.urbanFamilies - a.urbanFamilies;
+    const famA = Number.isFinite(a.urbanFamilies) ? a.urbanFamilies : 0;
+    const famB = Number.isFinite(b.urbanFamilies) ? b.urbanFamilies : 0;
+    if (famB !== famA) return famB - famA;
     return a.id.localeCompare(b.id);
   });
 

@@ -319,6 +319,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
               id="setup-calibrate-distance-btn"
               type="button"
               className={`btn btn-xs${interactionMode === 'calibrate-scale' ? ' btn-toggled' : ''}`}
+              aria-pressed={interactionMode === 'calibrate-scale'}
               onClick={() => {
                 if (interactionMode === 'calibrate-scale') {
                   onChangeInteractionMode('select');
@@ -336,6 +337,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
               id="setup-pick-origin-btn"
               type="button"
               className={`btn btn-xs${interactionMode === 'pick-origin' ? ' btn-toggled' : ''}`}
+              aria-pressed={interactionMode === 'pick-origin'}
               onClick={() =>
                 onChangeInteractionMode(
                   interactionMode === 'pick-origin' ? 'select' : 'pick-origin',
@@ -370,7 +372,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
               </select>
             </div>
             <div className="field-block">
-              <label>Current Scale</label>
+              <span className="field-label">Current Scale</span>
               <div className="static-readout mono-value">
                 {calibration.pixelsPerMile.toFixed(2)} px/mi ({metrics.flatToFlatPx.toFixed(1)} px)
               </div>
@@ -405,12 +407,13 @@ export const MapSetupPanel = memo(function MapSetupPanel({
           <h3 className="section-heading">3. Campaign Rules &amp; Toggles</h3>
 
           <div className="field-block">
-            <label>Population Density Preset (families per 6-mi hex)</label>
+            <span className="field-label">Population Density Preset (families per 6-mi hex)</span>
             <div className="action-row">
               <button
                 id="setup-density-c1028-btn"
                 type="button"
                 className={`btn btn-xs${isC1028Density ? ' btn-toggled' : ''}`}
+                aria-pressed={isC1028Density}
                 onClick={() =>
                   onChangeDemographicRules({
                     ...demographicRules,
@@ -424,6 +427,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
                 id="setup-density-acks-btn"
                 type="button"
                 className={`btn btn-xs${isAcksDensity ? ' btn-toggled' : ''}`}
+                aria-pressed={isAcksDensity}
                 onClick={() =>
                   onChangeDemographicRules({
                     ...demographicRules,

@@ -165,11 +165,9 @@ export function pickNextDomainColor(existingDomains: readonly DomainRecord[]): s
 export function getDomainKindDisplayLabel(
   domain: Pick<DomainRecord, 'kind' | 'customKindLabel'>,
 ): string {
-  if (domain.kind === 'other' && domain.customKindLabel.trim().length > 0) {
-    return domain.customKindLabel.trim();
-  }
-  if (domain.customKindLabel.trim().length > 0) {
-    return domain.customKindLabel.trim();
+  const custom = domain.customKindLabel.trim();
+  if (custom.length > 0) {
+    return custom;
   }
   return DOMAIN_KIND_BY_ID[domain.kind].label;
 }

@@ -206,13 +206,6 @@ export function getHexVertices(
   return vertices;
 }
 
-export interface VisibleHexBounds {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-}
-
 /**
  * Enumerates all axial hexes whose bounding box intersects the visible portion of
  * the map image inside the current viewport. Keeps rendering bounded to visible hexes.

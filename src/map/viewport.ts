@@ -230,13 +230,15 @@ export function preserveCenterOnResize(
   if (previousSize.width <= 0 || previousSize.height <= 0) {
     return fitImageToViewport(nextSize, imageSize);
   }
-  const dx = (nextSize.width - previousSize.width) / 2;
-  const dy = (nextSize.height - previousSize.height) / 2;
+  const bounds = computeZoomBounds(nextSize, imageSize);
+  const clampedScale = Math.min(bounds.maxScale, Math.max(bounds.minScale, viewport.scale));
+  const prevCenterImageX = (previousSize.width / 2 - viewport.offsetX) / viewport.scale;
+  const prevCenterImageY = (previousSize.height / 2 - viewport.offsetY) / viewport.scale;
   return clampPan(
     {
-      scale: viewport.scale,
-      offsetX: viewport.offsetX + dx,
-      offsetY: viewport.offsetY + dy,
+      scale: clampedScale,
+      offsetX: nextSize.width / 2 - prevCenterImageX * clampedScale,
+      offsetY: nextSize.height / 2 - prevCenterImageY * clampedScale,
     },
     nextSize,
     imageSize,

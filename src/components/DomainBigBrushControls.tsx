@@ -278,17 +278,25 @@ export function DomainBigBrushControls({
   };
 
   const toggleSlotPin = (slotId: string, currentPinned: boolean) => {
-    setSlotPinOverrides((prev) => ({
-      ...prev,
-      [slotId]: !currentPinned,
-    }));
+    setSlotPinOverrides((prev) => {
+      if (slotId in prev) {
+        const next = { ...prev };
+        delete next[slotId];
+        return next;
+      }
+      return { ...prev, [slotId]: !currentPinned };
+    });
   };
 
   const toggleSettlementPin = (settlementId: string, currentPinned: boolean) => {
-    setSettlementPinOverrides((prev) => ({
-      ...prev,
-      [settlementId]: !currentPinned,
-    }));
+    setSettlementPinOverrides((prev) => {
+      if (settlementId in prev) {
+        const next = { ...prev };
+        delete next[settlementId];
+        return next;
+      }
+      return { ...prev, [settlementId]: !currentPinned };
+    });
   };
 
   const racePreviewFamilies =
@@ -598,7 +606,7 @@ export function DomainBigBrushControls({
 
         {hasTerritorySlots && (
           <>
-            <div className="stacked-bar" aria-label="Target serfdom shares">
+            <div className="stacked-bar" role="img" aria-label="Target serfdom shares">
               {SERFDOM_CATALOG.map((cat) => {
                 const pct = targetSerfdomShares[cat.id];
                 if (pct <= 0) return null;
@@ -844,6 +852,7 @@ export function DomainBigBrushControls({
                           <button
                             type="button"
                             className={`btn btn-xxs${s.isPinned ? ' btn-toggled' : ''}`}
+                            aria-pressed={s.isPinned}
                             onClick={() => toggleSettlementPin(s.settlementId, s.isPinned)}
                             title={
                               s.isPinned
@@ -902,6 +911,7 @@ export function DomainBigBrushControls({
                             <button
                               type="button"
                               className={`btn btn-xxs${slot.isPinned ? ' btn-toggled' : ''}`}
+                              aria-pressed={slot.isPinned}
                               onClick={() => toggleSlotPin(slot.slotId, slot.isPinned)}
                               title={
                                 slot.isPinned

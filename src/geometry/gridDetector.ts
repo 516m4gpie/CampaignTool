@@ -519,6 +519,10 @@ function finalizeFromEdgeMaps(
     flatToFlatPx,
   );
 
+  if (!Number.isFinite(hexMiles) || hexMiles <= 0) {
+    throw new Error(`Invalid hexMiles (${hexMiles}): must be a finite positive number.`);
+  }
+
   return {
     method,
     orientation,
@@ -537,6 +541,18 @@ function finalizeFromEdgeMaps(
   };
 }
 
+function assertValidRgbaBuffer(buf: RgbaBuffer, label: string): void {
+  if (!Number.isInteger(buf.width) || !Number.isInteger(buf.height) || buf.width <= 0 || buf.height <= 0) {
+    throw new Error(`Invalid ${label} dimensions (${buf.width}×${buf.height}).`);
+  }
+  const requiredLength = buf.width * buf.height * 4;
+  if (buf.data.length < requiredLength) {
+    throw new Error(
+      `Invalid ${label} RGBA buffer length (${buf.data.length}; expected at least ${requiredLength}).`,
+    );
+  }
+}
+
 /**
  * Mode (a): Detects a regular hexagonal grid from two aligned RGBA pixel buffers
  * (hexless map + map with drawn hex overlay).
@@ -546,6 +562,8 @@ export function detectHexGridFromPairedBuffers(
   hexmap: RgbaBuffer,
   options: DetectionOptions = {},
 ): GridDetectionResult {
+  assertValidRgbaBuffer(hexless, 'hexless image');
+  assertValidRgbaBuffer(hexmap, 'hexmap image');
   if (hexless.width !== hexmap.width || hexless.height !== hexmap.height) {
     throw new Error(
       `Paired images must share identical dimensions (${hexless.width}×${hexless.height} vs ${hexmap.width}×${hexmap.height}).`,
@@ -606,6 +624,7 @@ export function detectHexGridFromSingleBuffer(
   hexmap: RgbaBuffer,
   options: DetectionOptions = {},
 ): GridDetectionResult {
+  assertValidRgbaBuffer(hexmap, 'hexmap image');
   const { width, height, data } = hexmap;
   const lum = new Uint8Array(width * height);
   for (let i = 0, p = 0; p < lum.length; i += 4, p += 1) {

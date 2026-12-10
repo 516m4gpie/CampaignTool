@@ -188,7 +188,7 @@ export function MiningRulesSection({
                     opacity: rules.bergregalPreset === preset.id ? 1 : 0.72,
                   }}
                 >
-                  <strong>{preset.id === 'saxon_german' ? 'Saxon/German:' : 'Bohemian 1300:'}</strong>{' '}
+                  <strong>{preset.label}:</strong>{' '}
                   {preset.description}
                 </div>
               ))}
@@ -859,7 +859,7 @@ export function MineEditorCard({
         </div>
         <div className="revenue-formula">{evaluation.formulaSummary}</div>
         {evaluation.warnings.length > 0 && (
-          <div className="field-hint" style={{ color: '#e6b86a', marginTop: 4 }}>
+          <div className="field-hint" role="alert" style={{ color: '#e6b86a', marginTop: 4 }}>
             {evaluation.warnings.map((w, idx) => (
               <div key={idx}>⚠ {w}</div>
             ))}
@@ -1009,9 +1009,19 @@ export function MinesOverviewSection({
   onToggleShowMines,
   onChangeInteractionMode,
   onSelectEntity,
-  onFocusEntity,
 }: MinesOverviewSectionProps) {
-  const totalAssigned = mines.reduce((sum, m) => sum + m.assignedFamilies, 0);
+  const totalAssigned = useMemo(
+    () => mines.reduce((sum, m) => sum + m.assignedFamilies, 0),
+    [mines],
+  );
+  const minesWithCoords = useMemo(
+    () =>
+      mines.map((mine) => ({
+        mine,
+        coord: getEntityHexCoord(mine, baseConfig, activeResolution, calibration),
+      })),
+    [mines, baseConfig, activeResolution, calibration],
+  );
 
   return (
     <section className="drawer-section" id="mines-overview-section">
@@ -1023,6 +1033,7 @@ export function MinesOverviewSection({
           id="place-mine-mode-btn"
           type="button"
           className={`btn btn-xs${interactionMode === 'place-mine' ? ' btn-toggled' : ''}`}
+          aria-pressed={interactionMode === 'place-mine'}
           onClick={() =>
             onChangeInteractionMode(interactionMode === 'place-mine' ? 'select' : 'place-mine')
           }
@@ -1047,9 +1058,8 @@ export function MinesOverviewSection({
         </p>
       ) : (
         <div id="mine-directory-list" className="entity-directory-list">
-          {mines.map((m) => {
+          {minesWithCoords.map(({ mine: m, coord }) => {
             const meta = MINE_DEPOSIT_BY_ID[m.depositType];
-            const coord = getEntityHexCoord(m, baseConfig, activeResolution, calibration);
             const badge =
               m.laborRegime === 'dwarf_bta'
                 ? 'Dwarf'
@@ -1061,10 +1071,7 @@ export function MinesOverviewSection({
                 key={m.id}
                 type="button"
                 className="entity-dir-row"
-                onClick={() => {
-                  onSelectEntity({ kind: 'mine', id: m.id });
-                  onFocusEntity({ kind: 'mine', id: m.id });
-                }}
+                onClick={() => onSelectEntity({ kind: 'mine', id: m.id })}
               >
                 <span className="entity-dir-name">
                   <span

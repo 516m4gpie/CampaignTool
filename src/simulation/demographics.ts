@@ -1097,11 +1097,13 @@ export function computeHexCarryingCapacity(params: {
   const domainById = getDomainMapCached(domains);
 
   let classification: DomainClassification;
+  let classificationLabel: string;
   let classificationSource: 'hex_override' | 'domain' | 'civilized_default';
   let baseCapPer6Mi: number;
 
   if (hexRecord.demographics?.classificationOverride != null) {
     classification = hexRecord.demographics.classificationOverride;
+    classificationLabel = classification;
     classificationSource = 'hex_override';
     baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
   } else {
@@ -1122,12 +1124,17 @@ export function computeHexCarryingCapacity(params: {
       const capA = safeNonNeg(rules.growthLimitsPer6Mi[domA.classification]);
       const capB = safeNonNeg(rules.growthLimitsPer6Mi[domB.classification]);
       classification = domA.classification;
+      classificationLabel =
+        domA.classification === domB.classification
+          ? domA.classification
+          : `${domA.classification}/${domB.classification} split`;
       classificationSource = 'domain';
       baseCapPer6Mi = (capA + capB) / 2;
     } else if (directPieces.length === 1) {
       const onlyPiece = directPieces[0]!;
       const dom = domainById.get(onlyPiece.domainId)!;
       classification = dom.classification;
+      classificationLabel = classification;
       classificationSource = 'domain';
       if (onlyPiece.part.kind === 'half') {
         const capClaimed = safeNonNeg(rules.growthLimitsPer6Mi[dom.classification]);
@@ -1166,6 +1173,9 @@ export function computeHexCarryingCapacity(params: {
           }
         }
         const capComp = safeNonNeg(rules.growthLimitsPer6Mi[compClass]);
+        if (compClass !== dom.classification) {
+          classificationLabel = `${dom.classification}/${compClass} split`;
+        }
         baseCapPer6Mi = (capClaimed + capComp) / 2;
       } else {
         baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
@@ -1187,10 +1197,12 @@ export function computeHexCarryingCapacity(params: {
 
       if (enclosingDomain) {
         classification = enclosingDomain.classification;
+        classificationLabel = classification;
         classificationSource = 'domain';
         baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
       } else {
         classification = hexRecord.civilized ? 'civilized' : 'outlands';
+        classificationLabel = classification;
         classificationSource = 'civilized_default';
         baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
       }
@@ -1250,7 +1262,7 @@ export function computeHexCarryingCapacity(params: {
   if (isWaterHex) {
     parts.push('Water hex -> 0 computed cap');
   } else {
-    parts.push(`${formatCompactNumber(baseCapPer6Mi)} (${classification})`);
+    parts.push(`${formatCompactNumber(baseCapPer6Mi)} (${classificationLabel})`);
     if (resolution !== 6) {
       parts.push(`× 1/${Math.round(1 / areaScaleFactor)} (${resolution}-mi)`);
     }

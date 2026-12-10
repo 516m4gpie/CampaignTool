@@ -52,6 +52,7 @@ export const RulersPanel = memo(function RulersPanel({
 }: RulersPanelProps) {
   const [newRulerName, setNewRulerName] = useState('');
   const [rulesExpanded, setRulesExpanded] = useState(true);
+  const [confirmDeleteRulerId, setConfirmDeleteRulerId] = useState<string | null>(null);
 
   const effectiveActiveId =
     activeRulerId && rulers.some((r) => r.id === activeRulerId)
@@ -135,6 +136,7 @@ export const RulersPanel = memo(function RulersPanel({
                     key={r.id}
                     type="button"
                     className={`mini-entity-pill${isSelected ? ' is-active' : ''}`}
+                    aria-pressed={isSelected}
                     onClick={() => onSelectRuler(r.id)}
                   >
                     <span className="inline-check">
@@ -164,14 +166,37 @@ export const RulersPanel = memo(function RulersPanel({
             <section className="drawer-section">
               <div className="field-label-row">
                 <h3 className="section-heading">Character Attributes</h3>
-                <button
-                  id="delete-ruler-btn"
-                  type="button"
-                  className="btn btn-xs btn-subtle-danger"
-                  onClick={() => onDeleteRuler(activeRuler.id)}
-                >
-                  Delete Ruler
-                </button>
+                {confirmDeleteRulerId !== activeRuler.id ? (
+                  <button
+                    id="delete-ruler-btn"
+                    type="button"
+                    className="btn btn-xs btn-subtle-danger"
+                    onClick={() => setConfirmDeleteRulerId(activeRuler.id)}
+                  >
+                    Delete Ruler
+                  </button>
+                ) : (
+                  <div className="confirm-row">
+                    <button
+                      id="confirm-delete-ruler-btn"
+                      type="button"
+                      className="btn btn-xs btn-danger"
+                      onClick={() => {
+                        setConfirmDeleteRulerId(null);
+                        onDeleteRuler(activeRuler.id);
+                      }}
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs"
+                      onClick={() => setConfirmDeleteRulerId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="two-col-inputs">
@@ -346,18 +371,24 @@ export const RulersPanel = memo(function RulersPanel({
               </div>
 
               <div className="field-block">
-                <label>Map Color (Political: Rulers mode)</label>
-                <div className="swatch-row">
-                  {DOMAIN_COLOR_PALETTE.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className={`color-swatch${activeRuler.color.toLowerCase() === c.toLowerCase() ? ' is-active' : ''}`}
-                      style={{ backgroundColor: c }}
-                      title={c}
-                      onClick={() => onUpdateRuler(activeRuler.id, { color: c })}
-                    />
-                  ))}
+                <span className="field-label">Map Color (Political: Rulers mode)</span>
+                <div className="swatch-row" role="radiogroup" aria-label="Ruler map color">
+                  {DOMAIN_COLOR_PALETTE.map((c) => {
+                    const isActive = activeRuler.color.toLowerCase() === c.toLowerCase();
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        role="radio"
+                        aria-checked={isActive}
+                        aria-label={`Ruler color ${c}`}
+                        className={`color-swatch${isActive ? ' is-active' : ''}`}
+                        style={{ backgroundColor: c }}
+                        title={c}
+                        onClick={() => onUpdateRuler(activeRuler.id, { color: c })}
+                      />
+                    );
+                  })}
                 </div>
               </div>
 
@@ -623,6 +654,7 @@ export const RulersPanel = memo(function RulersPanel({
             <button
               type="button"
               className="btn btn-xs"
+              aria-expanded={rulesExpanded}
               onClick={() => setRulesExpanded((prev) => !prev)}
             >
               {rulesExpanded ? 'Hide' : 'Show'}

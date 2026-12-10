@@ -402,6 +402,7 @@ export const GridControlsPanel = memo(function GridControlsPanel({
               id="orientation-flat-btn"
               type="button"
               className={`seg-btn${config.orientation === 'flat-top' ? ' is-active' : ''}`}
+              aria-pressed={config.orientation === 'flat-top'}
               onClick={() => handleOrientationChange('flat-top')}
             >
               Flat-top
@@ -410,6 +411,7 @@ export const GridControlsPanel = memo(function GridControlsPanel({
               id="orientation-pointy-btn"
               type="button"
               className={`seg-btn${config.orientation === 'pointy-top' ? ' is-active' : ''}`}
+              aria-pressed={config.orientation === 'pointy-top'}
               onClick={() => handleOrientationChange('pointy-top')}
             >
               Pointy-top
@@ -458,6 +460,7 @@ export const GridControlsPanel = memo(function GridControlsPanel({
             id="pick-origin-btn"
             type="button"
             className={`btn btn-full${interactionMode === 'pick-origin' ? ' btn-active-tool' : ''}`}
+            aria-pressed={interactionMode === 'pick-origin'}
             onClick={() =>
               onChangeInteractionMode(
                 interactionMode === 'pick-origin' ? 'select' : 'pick-origin',
@@ -509,6 +512,7 @@ export const GridControlsPanel = memo(function GridControlsPanel({
             id="measure-distance-btn"
             type="button"
             className={`btn btn-full${interactionMode === 'calibrate-scale' ? ' btn-active-tool' : ''}`}
+            aria-pressed={interactionMode === 'calibrate-scale'}
             onClick={handleStartCalibration}
           >
             {interactionMode === 'calibrate-scale'

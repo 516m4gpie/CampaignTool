@@ -813,7 +813,6 @@ function sanitizeSettlementSnapshotEntry(raw: unknown): SettlementSnapshotEntry 
 
 export function sanitizeCampaignWorldSnapshot(
   raw: unknown,
-  _calendarMode?: CampaignCalendarMode,
   fallbackId = 'snp-imported',
 ): CampaignWorldSnapshot | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
@@ -861,10 +860,7 @@ export function sanitizeCampaignWorldSnapshot(
   };
 }
 
-export function sanitizeCampaignEvents(
-  raw: unknown,
-  _calendarMode?: CampaignCalendarMode,
-): CampaignEventRecord[] {
+export function sanitizeCampaignEvents(raw: unknown): CampaignEventRecord[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: CampaignEventRecord[] = [];
@@ -927,21 +923,13 @@ export function sanitizeCampaignClockState(raw: unknown): CampaignClockState {
   const startDate = sanitizeCampaignDate(obj.startDate, calendarMode, def.startDate);
   const currentDate = sanitizeCampaignDate(obj.currentDate, calendarMode, startDate);
 
-  const baselineSnapshot = sanitizeCampaignWorldSnapshot(
-    obj.baselineSnapshot,
-    calendarMode,
-    'snp-baseline',
-  );
+  const baselineSnapshot = sanitizeCampaignWorldSnapshot(obj.baselineSnapshot, 'snp-baseline');
 
   const seenSnap = new Set<string>();
   const snapshots: CampaignWorldSnapshot[] = [];
   if (Array.isArray(obj.snapshots)) {
     for (let i = 0; i < obj.snapshots.length; i++) {
-      const snap = sanitizeCampaignWorldSnapshot(
-        obj.snapshots[i],
-        calendarMode,
-        `snp-imported-${i + 1}`,
-      );
+      const snap = sanitizeCampaignWorldSnapshot(obj.snapshots[i], `snp-imported-${i + 1}`);
       if (!snap || seenSnap.has(snap.id)) continue;
       seenSnap.add(snap.id);
       snapshots.push(snap);
@@ -967,6 +955,6 @@ export function sanitizeCampaignClockState(raw: unknown): CampaignClockState {
       snapshots.length > MAX_CAMPAIGN_SNAPSHOTS
         ? snapshots.slice(snapshots.length - MAX_CAMPAIGN_SNAPSHOTS)
         : snapshots,
-    events: sanitizeCampaignEvents(obj.events, calendarMode),
+    events: sanitizeCampaignEvents(obj.events),
   };
 }

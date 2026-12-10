@@ -177,7 +177,8 @@ export interface RolledOreDetail {
 
 /** Exact 1d100 Ore sub-table (JJ p. 63; integrates with Stage 10 economy.ts inferOreGradeFromFeatures). */
 export function resolveOreRoll(roll100: number): RolledOreDetail {
-  const r = Math.min(100, Math.max(1, Math.round(roll100)));
+  const safeRoll = Number.isFinite(roll100) ? roll100 : 1;
+  const r = Math.min(100, Math.max(1, Math.round(safeRoll)));
   if (r <= 35) {
     return { roll: r, oreName: 'Stone', tag: 'ore:stone', jjLvSummary: '+1 LV (min 5) in JJ Ore mode' };
   }
@@ -201,7 +202,8 @@ export function resolveMonsterRarity(
   roll20: number,
   territoryClass: StockingTerritoryClass,
 ): MonsterRarityTier {
-  const r = Math.min(20, Math.max(1, Math.round(roll20)));
+  const safeRoll = Number.isFinite(roll20) ? roll20 : 1;
+  const r = Math.min(20, Math.max(1, Math.round(safeRoll)));
   switch (territoryClass) {
     case 'civilized':
       if (r <= 14) return 'Common';
@@ -722,6 +724,7 @@ export interface SingleHexFeatureGenRequest {
 }
 
 export interface SingleHexFeatureGenPlan {
+  seed: string;
   coord: AxialCoord;
   resolution: HexResolutionMiles;
   terrain: TerrainType;
@@ -835,6 +838,7 @@ export function planSingleHexFeatureGeneration(params: {
   });
 
   return {
+    seed: cleanSeed,
     coord,
     resolution,
     terrain,
