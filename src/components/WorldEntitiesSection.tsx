@@ -282,7 +282,7 @@ function SettlementFixedDomainUrbanRedistributionBox({
 
       {enabled && plan && (
         <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {!plan.canRedistribute ? (
+          {!plan.canRedistribute && plan.otherEditableSettlementCount === 0 ? (
             <p className="field-hint">{plan.reason}</p>
           ) : (
             <>
@@ -393,7 +393,7 @@ function SettlementFixedDomainUrbanRedistributionBox({
                 id={`stl-redistribute-apply-btn-${settlement.id}`}
                 type="button"
                 className="btn btn-primary btn-xs"
-                disabled={!plan.hasAnyChanges}
+                disabled={!plan.canRedistribute || plan.exceedsFixedTotal || !plan.hasAnyChanges}
                 onClick={() => onApply(request)}
               >
                 Apply &amp; Redistribute ({plan.changedSettlementCount} settlement

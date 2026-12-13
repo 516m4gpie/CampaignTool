@@ -17,7 +17,7 @@
 import {
   createDefaultHexRecord,
   hexKey,
-  parseHexKey,
+  getLayerForResolution,
   type HexRecord,
   type HexResolutionMiles,
   type MultiscaleHexLayers,
@@ -69,13 +69,15 @@ import {
   makePolyEntry,
   mergeHalfDemographicsIntoWhole,
   normalizeSerfdomCounts,
-  sampleInheritedDemographicsForHex,
+  computeDomainRuralTotals,
   splitWholeDemographicsToHalves,
   type PolyEntry,
 } from './demographics';
 import {
   applyForeignEnclaveFreezes,
-  buildHexDemographicsFromInheritedSample,
+  allocateRawFamilies,
+  compareRuralSlots,
+  sampleInheritedCell,
   collectForeignEnclaveFreezes,
 } from './domainBigBrush';
 import type { DomainFiscalLedger } from './economyTypes';
@@ -1005,41 +1007,45 @@ function roundSymmetric(value: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
-/**
- * Applies an approved integer rural family delta for a domain proportionally across
- * its owned territory pieces (and exclusively-owned fine demographic override cells)
- * in `hexLayers`, preserving exact serfdom & church ratios and never leaking growth
- * across split hexes or multiscale enclaves.
- *
- * - Split hexes without `halfOverrides` materialize exact per-half allocations via
- *   `splitWholeDemographicsToHalves` so complementary halves stay untouched.
- * - Finer (`3-mi` / `1-mi`) pieces inheriting population from coarser layers materialize
- *   their baseline inherited demographics (`explicitOverride: true`), automatically
- *   conserving parent-layer population via `demographics.ts` inclusion-exclusion carving.
- * - Exclusively-owned fine (`3-mi` / `1-mi`) demographic overrides inside coarser
- *   territory pieces participate directly so fully overridden coarse hexes never drop growth.
- * - Empty owned pieces can accept positive growth (e.g. investment / GM override).
- * - Shrinkage clamped at 0 redistributes leftover negative delta to remaining positive slots.
- * - Modifying a coarser hex uses shared `collectForeignEnclaveFreezes` / `applyForeignEnclaveFreezes`
- *   so 0-family enclaves and lone foreign halves are frozen accurately without leaking.
- *
- * Returns updated `hexLayers`, `appliedDelta`, and `unallocatedDelta`.
- */
-export function applyDomainRuralDeltaToHexLayers(params: {
-  domainId: string;
-  deltaFamilies: number;
+interface RuralTurnContext {
   territories: readonly DomainTerritoryPiece[];
   hexLayers: MultiscaleHexLayers;
   baseConfig?: HexGridConfig;
   calibration?: ScaleCalibration;
   demographicRules?: DemographicRulesConfig;
-}): { hexLayers: MultiscaleHexLayers; appliedDelta: number; unallocatedDelta: number } {
-  const { domainId, territories, hexLayers, baseConfig, calibration, demographicRules } = params;
-  const delta = Number.isFinite(params.deltaFamilies) ? roundSymmetric(params.deltaFamilies) : 0;
-  if (delta === 0) {
-    return { hexLayers, appliedDelta: 0, unallocatedDelta: 0 };
-  }
+}
 
+interface RuralChange {
+  domainId: string;
+  deltaFamilies: number;
+}
+
+interface RuralResult {
+  appliedDelta: number;
+  unallocatedDelta: number;
+}
+
+interface TargetSlot {
+  resolution: HexResolutionMiles;
+  key: string;
+  q: number;
+  r: number;
+  halfSide: 'whole' | HexHalfSide;
+  splitAxis: HexSplitAxis | null;
+  /** Effective families owned by `domainId` in this slot (accounting for half splits & carving). */
+  currentFamilies: number;
+  /** Ratio of uncarved area to the slot's full polygon area in (0, 1]. */
+  uncarvedFraction: number;
+  /** Seed demographics sampled from coarser layers when no direct demographics existed. */
+  seededDemo: HexDemographics | null;
+}
+
+/** Plan against the immutable pre-turn world. No change is applied here. */
+function planDomainRuralDelta(
+  { territories, hexLayers, baseConfig, calibration, demographicRules }: RuralTurnContext,
+  domainId: string,
+  delta: number,
+) {
   const roundingMode = demographicRules?.churchRoundingMode ?? 'round';
   const hasGeoContext = Boolean(baseConfig && calibration);
 
@@ -1106,52 +1112,8 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     }
   }
 
-  interface TargetSlot {
-    resolution: HexResolutionMiles;
-    key: string;
-    q: number;
-    r: number;
-    halfSide: 'whole' | HexHalfSide;
-    splitAxis: HexSplitAxis | null;
-    /** Effective families owned by `domainId` in this slot (accounting for half splits & carving). */
-    currentFamilies: number;
-    /** Ratio of uncarved area to the slot's full polygon area in (0, 1]. */
-    uncarvedFraction: number;
-    /** Seed demographics sampled from coarser layers when no direct demographics existed. */
-    seededDemo: HexDemographics | null;
-  }
-
   const slots: TargetSlot[] = [];
   const seen = new Set<string>();
-  const seededCache = new Map<string, HexDemographics | null>();
-
-  const getSeededDemo = (
-    res: HexResolutionMiles,
-    q: number,
-    r: number,
-    key: string,
-  ): HexDemographics | null => {
-    const cacheKey = `${res}:${key}`;
-    if (seededCache.has(cacheKey)) {
-      return seededCache.get(cacheKey) ?? null;
-    }
-    if (!hasGeoContext || !baseConfig || !calibration || res === 6) {
-      seededCache.set(cacheKey, null);
-      return null;
-    }
-    const sample = sampleInheritedDemographicsForHex(
-      { q, r },
-      res,
-      hexLayers,
-      baseConfig,
-      calibration,
-      roundingMode,
-    );
-    const built = sample ? buildHexDemographicsFromInheritedSample(sample, res) : null;
-    seededCache.set(cacheKey, built);
-    return built;
-  };
-
   const computeSlotUncarvedFraction = (piece: DomainTerritoryPiece): number => {
     if (!hasGeoContext || !baseConfig || !calibration || piece.resolution === 1) {
       return 1;
@@ -1170,8 +1132,19 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     const layer = origLayerFor(piece.resolution);
     const rec = layer[key];
     const directDemo = rec?.demographics ?? null;
-    const seededDemo = directDemo ? null : getSeededDemo(piece.resolution, piece.q, piece.r, key);
+    const seededDemo = !directDemo && baseConfig && calibration
+      ? sampleInheritedCell(
+          piece, piece.resolution, hexLayers, baseConfig, calibration, roundingMode,
+          piece.part.kind === 'half' ? piece.part.axis : null,
+        )
+      : null;
     const effectiveDemo = directDemo ?? seededDemo;
+    // Repainting ownership on a different axis can put both owners inside
+    // either profile. Never rotate or flatten those profiles implicitly.
+    if (piece.part.kind === 'half' && effectiveDemo?.halfOverrides &&
+        effectiveDemo.halfOverrides.axis !== piece.part.axis) {
+      continue;
+    }
 
     const cellId = `${piece.resolution}:${key}`;
     const ownedHalves = ownedSidesByCell.get(cellId);
@@ -1253,7 +1226,9 @@ export function applyDomainRuralDeltaToHexLayers(params: {
         });
       }
     } else {
-      const uncarvedFraction = computeSlotUncarvedFraction(piece);
+      const uncarvedFraction = computeSlotUncarvedFraction(
+        ownsBothHalves ? { ...piece, part: { kind: 'full' } } : piece,
+      );
       if (uncarvedFraction <= 1e-6) continue;
 
       const slotKey = `${piece.resolution}:${key}:whole`;
@@ -1404,185 +1379,104 @@ export function applyDomainRuralDeltaToHexLayers(params: {
     }
   }
 
-  if (slots.length === 0) {
-    return { hexLayers, appliedDelta: 0, unallocatedDelta: delta };
-  }
-
-  // Distribute integer delta across slots proportionally. For shrinkage (delta < 0),
-  // iteratively clamp slots at 0 and redistribute leftover negative delta across remaining
-  // positive slots so domain-wide shrinkage is never prematurely dropped (M-03).
-  const allocAddBySlot = new Array<number>(slots.length).fill(0);
-  if (delta > 0) {
-    const totalWeight = slots.reduce((acc, s) => acc + s.currentFamilies, 0);
-    const items = slots.map((s, idx) => {
-      const share =
-        totalWeight > 0 ? (s.currentFamilies / totalWeight) * delta : delta / slots.length;
-      const base = Math.floor(share);
-      return { idx, add: base, frac: share - base };
-    });
-    let rem = delta - items.reduce((acc, a) => acc + a.add, 0);
-    items.sort((a, b) => b.frac - a.frac);
-    for (let i = 0; rem > 0 && i < items.length; i++) {
-      items[i]!.add += 1;
-      rem -= 1;
-    }
-    for (const item of items) {
-      allocAddBySlot[item.idx] = item.add;
-    }
-  } else {
-    let remainingToRemove = -delta;
-    const capacityBySlot = slots.map((s) => Math.max(0, roundSymmetric(s.currentFamilies)));
-    const removedBySlot = new Array<number>(slots.length).fill(0);
-
-    for (let pass = 0; pass < slots.length + 1 && remainingToRemove > 0; pass++) {
-      const eligible: number[] = [];
-      let totalRemCap = 0;
-      for (let i = 0; i < slots.length; i++) {
-        const avail = capacityBySlot[i]! - removedBySlot[i]!;
-        if (avail > 0) {
-          eligible.push(i);
-          totalRemCap += avail;
-        }
-      }
-      if (eligible.length === 0 || totalRemCap <= 0) break;
-
-      const stepBudget = Math.min(remainingToRemove, totalRemCap);
-      const items = eligible.map((idx) => {
-        const avail = capacityBySlot[idx]! - removedBySlot[idx]!;
-        const exact = (avail / totalRemCap) * stepBudget;
-        const base = Math.min(avail, Math.floor(exact));
-        return { idx, take: base, avail, frac: exact - base };
-      });
-      let rem = stepBudget - items.reduce((acc, it) => acc + it.take, 0);
-      items.sort((a, b) => b.frac - a.frac);
-      for (let i = 0; rem > 0 && i < items.length; i++) {
-        const item = items[i]!;
-        if (item.take < item.avail) {
-          item.take += 1;
-          rem -= 1;
-        }
-      }
-      let tookThisPass = 0;
-      for (const it of items) {
-        removedBySlot[it.idx] = (removedBySlot[it.idx] ?? 0) + it.take;
-        tookThisPass += it.take;
-      }
-      remainingToRemove -= tookThisPass;
-      if (tookThisPass === 0) break;
-    }
-
-    for (let i = 0; i < slots.length; i++) {
-      const removed = removedBySlot[i]!;
-      allocAddBySlot[i] = removed > 0 ? -removed : 0;
-    }
-  }
-
-  const next6 = { ...hexLayers.hexes6mi };
-  const next3 = { ...hexLayers.hexes3mi };
-  const next1 = { ...hexLayers.hexes1mi };
-  const layerFor = (res: HexResolutionMiles): Record<string, HexRecord> =>
-    res === 6 ? next6 : res === 3 ? next3 : next1;
-
-  // Before mutating any coarse hex, collect shared foreign-enclave freeze snapshots
-  // (including 0-family foreign enclaves and lone foreign halves — H-01).
-  const modifiedCoarseSlots = slots.filter(
-    (slot, idx) => allocAddBySlot[idx] !== 0 && slot.resolution > 1,
+  slots.sort(compareRuralSlots);
+  const weights = slots.map((s) => s.currentFamilies);
+  const available = weights.reduce((sum, count) => sum + count, 0);
+  const raw = allocateRawFamilies(
+    delta < 0 ? Math.min(-delta, available) : delta,
+    weights,
+    slots.map((s) => s.uncarvedFraction),
+    delta < 0 ? slots.map((s) => Math.round(s.currentFamilies / s.uncarvedFraction)) : undefined,
   );
-  const pendingFreezes =
-    hasGeoContext && baseConfig && calibration && modifiedCoarseSlots.length > 0
-      ? collectForeignEnclaveFreezes({
-          domainId,
-          modifiedSlots: modifiedCoarseSlots,
-          territories,
-          hexLayers,
-          baseConfig,
-          calibration,
-          roundingMode,
-        })
-      : [];
+  return slots.map((slot, i) => ({
+    ...slot,
+    domainId,
+    add: Math.sign(delta) * raw[i]!,
+  })).filter((slot) => slot.add !== 0);
+}
 
-  let appliedDelta = 0;
-  for (let i = 0; i < slots.length; i++) {
-    const slot = slots[i]!;
-    const add = allocAddBySlot[i]!;
-    if (add === 0) continue;
-    const layer = layerFor(slot.resolution);
-    const coord = parseHexKey(slot.key) ?? { q: slot.q, r: slot.r };
-    const existingRec = layer[slot.key] ?? createDefaultHexRecord(coord);
-    const baseDemo: HexDemographics =
-      existingRec.demographics ??
-      slot.seededDemo ??
+/**
+ * Plan every domain before writing. A shared split cell can receive two
+ * independent changes, so merge updated sides rather than replacing records.
+ */
+export function applyMonthlyRuralDeltas(
+  context: RuralTurnContext,
+  changes: readonly RuralChange[],
+): { hexLayers: MultiscaleHexLayers; byDomain: Map<string, RuralResult> } {
+  const { hexLayers, territories, baseConfig, calibration, demographicRules } = context;
+  const roundingMode = demographicRules?.churchRoundingMode ?? 'round';
+  const requested = new Map<string, number>();
+  for (const { domainId, deltaFamilies } of changes) {
+    requested.set(domainId, (requested.get(domainId) ?? 0) + roundSymmetric(deltaFamilies));
+  }
+  const byDomain = new Map<string, RuralResult>();
+  const writes = [...requested.keys()].sort().flatMap((domainId) => {
+    const delta = requested.get(domainId)!;
+    byDomain.set(domainId, { appliedDelta: 0, unallocatedDelta: delta });
+    return delta ? planDomainRuralDelta(context, domainId, delta) : [];
+  });
+  if (!writes.length) return { hexLayers, byDomain };
+
+  const nextLayers = {
+    hexes6mi: { ...hexLayers.hexes6mi },
+    hexes3mi: { ...hexLayers.hexes3mi },
+    hexes1mi: { ...hexLayers.hexes1mi },
+  };
+  const geometry = baseConfig && calibration ? { baseConfig, calibration, roundingMode } : null;
+  const pendingFreezes = geometry ? collectForeignEnclaveFreezes({
+    modifiedSlots: writes, territories, hexLayers, ...geometry,
+  }) : [];
+
+  for (const slot of writes) {
+    const layer = getLayerForResolution(nextLayers, slot.resolution);
+    const record = layer[slot.key] ?? createDefaultHexRecord(slot);
+    const demo = record.demographics ?? slot.seededDemo ??
       createDefaultHexDemographics(0, { explicitOverride: slot.resolution < 6 });
+    const scale = (profile: RuralDemographicProfile) =>
+      scaleRuralProfileToFamilies(profile, profile.ruralFamilies + slot.add, roundingMode);
+    let halfOverrides = null;
+    if (slot.halfSide !== 'whole' && slot.splitAxis) {
+      const halves = demo.halfOverrides?.axis === slot.splitAxis
+        ? demo.halfOverrides
+        : splitWholeDemographicsToHalves(demo.whole, slot.splitAxis, roundingMode);
+      halfOverrides = { ...halves, [slot.halfSide]: scale(halves[slot.halfSide]) };
+    }
+    layer[slot.key] = {
+      ...record,
+      demographics: {
+        ...demo,
+        whole: halfOverrides ? mergeHalfDemographicsIntoWhole(halfOverrides, roundingMode) : scale(demo.whole),
+        halfOverrides,
+        ...(slot.resolution < 6 ? { explicitOverride: true } : {}),
+      },
+    };
+    if (!geometry) byDomain.get(slot.domainId)!.appliedDelta += slot.add;
+  }
 
-    // Convert desired effective delta on this slot to whole/half storage delta when partially carved
-    const rawStorageAdd =
-      slot.uncarvedFraction < 1 - 1e-6 ? roundSymmetric(add / slot.uncarvedFraction) : add;
-
-    if (slot.halfSide === 'whole') {
-      const oldFam = Math.max(0, Math.round(baseDemo.whole.ruralFamilies));
-      const newFam = Math.max(0, oldFam + rawStorageAdd);
-      const storageActual = newFam - oldFam;
-      if (storageActual === 0) continue;
-      const effectiveActual =
-        slot.uncarvedFraction < 1 - 1e-6
-          ? roundSymmetric(storageActual * slot.uncarvedFraction)
-          : storageActual;
-      appliedDelta += effectiveActual;
-      layer[slot.key] = {
-        ...existingRec,
-        demographics: {
-          ...baseDemo,
-          whole: scaleRuralProfileToFamilies(baseDemo.whole, newFam, roundingMode),
-          halfOverrides: null,
-          ...(slot.resolution < 6 ? { explicitOverride: true } : {}),
-        },
-      };
-    } else {
-      const axis = slot.splitAxis ?? baseDemo.halfOverrides?.axis ?? 'vertical';
-      const existingHalves =
-        baseDemo.halfOverrides && baseDemo.halfOverrides.axis === axis
-          ? baseDemo.halfOverrides
-          : splitWholeDemographicsToHalves(baseDemo.whole, axis, roundingMode);
-      const oldProf = existingHalves[slot.halfSide];
-      const oldFam = Math.max(0, Math.round(oldProf.ruralFamilies));
-      const newFam = Math.max(0, oldFam + rawStorageAdd);
-      const storageActual = newFam - oldFam;
-      if (storageActual === 0) continue;
-      const effectiveActual =
-        slot.uncarvedFraction < 1 - 1e-6
-          ? roundSymmetric(storageActual * slot.uncarvedFraction)
-          : storageActual;
-      appliedDelta += effectiveActual;
-      const nextHalf = {
-        ...existingHalves,
-        [slot.halfSide]: scaleRuralProfileToFamilies(oldProf, newFam, roundingMode),
-      };
-      layer[slot.key] = {
-        ...existingRec,
-        demographics: {
-          ...baseDemo,
-          whole: mergeHalfDemographicsIntoWhole(nextHalf, roundingMode),
-          halfOverrides: nextHalf,
-          ...(slot.resolution < 6 ? { explicitOverride: true } : {}),
-        },
-      };
+  if (geometry) {
+    applyForeignEnclaveFreezes({ pendingFreezes, nextLayers, ...geometry });
+    // Measure both worlds with exactly the same polygon coverage as the
+    // domain ledger. A raw integer change may have fractional effective size.
+    const totals = (layers: MultiscaleHexLayers) => computeDomainRuralTotals(
+      territories, layers, geometry.baseConfig, geometry.calibration, roundingMode,
+    );
+    const before = totals(hexLayers);
+    const after = totals(nextLayers);
+    for (const [id, result] of byDomain) {
+      const actual = (after.get(id) ?? 0) - (before.get(id) ?? 0);
+      result.appliedDelta = Math.round(actual * 1e8) / 1e8 || 0;
     }
   }
-
-  // Materialize foreign enclave freezes after coarse writes (H-01)
-  if (hasGeoContext && baseConfig && calibration && pendingFreezes.length > 0) {
-    applyForeignEnclaveFreezes({
-      pendingFreezes,
-      nextLayers: { hexes6mi: next6, hexes3mi: next3, hexes1mi: next1 },
-      baseConfig,
-      calibration,
-      roundingMode,
-    });
+  for (const [id, result] of byDomain) {
+    result.unallocatedDelta = requested.get(id)! - result.appliedDelta;
   }
+  return { hexLayers: nextLayers, byDomain };
+}
 
-  return {
-    hexLayers: { hexes6mi: next6, hexes3mi: next3, hexes1mi: next1 },
-    appliedDelta: appliedDelta === 0 ? 0 : appliedDelta,
-    unallocatedDelta: delta - appliedDelta === 0 ? 0 : delta - appliedDelta,
-  };
+/** Single-domain entry point for callers outside the monthly turn. */
+export function applyDomainRuralDeltaToHexLayers(
+  params: RuralTurnContext & RuralChange,
+): RuralResult & { hexLayers: MultiscaleHexLayers } {
+  const { hexLayers, byDomain } = applyMonthlyRuralDeltas(params, [params]);
+  return { hexLayers, ...byDomain.get(params.domainId)! };
 }

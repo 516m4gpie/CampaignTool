@@ -115,7 +115,6 @@ import {
   type DomainClassification,
   type DomainKind,
   type DomainRecord,
-  type DomainTerritoryPiece,
   type TerritoryTarget,
 } from './politics/domains';
 import {
@@ -138,7 +137,6 @@ import {
   computeRegionalDemographicsSummary,
   createDefaultDemographicRules,
   evaluateHexOverlayDemographicsFast,
-  mergeHalfDemographicsIntoWhole,
   type DemographicRulesConfig,
 } from './simulation/demographics';
 import {
@@ -163,7 +161,7 @@ import {
   type MiningRulesConfig,
 } from './simulation/miningTypes';
 import {
-  applyDomainRuralDeltaToHexLayers,
+  applyMonthlyRuralDeltas,
   createDefaultSimulationRules,
   getMoraleLevelMeta,
   type SimulationRulesConfig,
@@ -1324,28 +1322,20 @@ export function App() {
         const prevClock = world.campaignClock;
         if (prevClock.workspaceMode !== 'campaign') return null;
 
-        // 1. Apply rural deltas ONCE with full multiscale & half-hex awareness
-        let nextLayers = world.hexLayers;
-        const appliedByDomainId = new Map<string, number>();
+        const { hexLayers: nextLayers, byDomain } = applyMonthlyRuralDeltas({
+          territories: world.domainTerritories,
+          hexLayers: world.hexLayers,
+          baseConfig: hexGridConfig,
+          calibration,
+          demographicRules: world.demographicRules,
+        }, payload.domainResults.map((dr) => ({
+          domainId: dr.domainId, deltaFamilies: dr.finalRuralDelta,
+        })));
         let totalAppliedRuralDelta = 0;
         let totalUnallocated = 0;
-
-        for (const dr of payload.domainResults) {
-          if (dr.finalRuralDelta !== 0) {
-            const res = applyDomainRuralDeltaToHexLayers({
-              domainId: dr.domainId,
-              deltaFamilies: dr.finalRuralDelta,
-              territories: world.domainTerritories,
-              hexLayers: nextLayers,
-              baseConfig: hexGridConfig,
-              calibration,
-              demographicRules: world.demographicRules,
-            });
-            nextLayers = res.hexLayers;
-            appliedByDomainId.set(dr.domainId, res.appliedDelta);
-            totalAppliedRuralDelta += res.appliedDelta;
-            totalUnallocated += Math.abs(res.unallocatedDelta);
-          }
+        for (const result of byDomain.values()) {
+          totalAppliedRuralDelta += result.appliedDelta;
+          totalUnallocated += Math.abs(result.unallocatedDelta);
         }
 
         const nextDomains = world.domains.map((d) =>
@@ -1361,9 +1351,9 @@ export function App() {
 
         const summaryParts: string[] = payload.domainResults.slice(0, 6).map((dr) => {
           const meta = getMoraleLevelMeta(dr.finalMorale);
-          const applied = appliedByDomainId.get(dr.domainId) ?? 0;
+          const applied = byDomain.get(dr.domainId)?.appliedDelta ?? 0;
           const dSign = applied >= 0 ? '+' : '';
-          return `${dr.domainName}: ${dr.finalMorale >= 0 ? '+' : ''}${dr.finalMorale} ${meta.label}, ${dSign}${applied} fam`;
+          return `${dr.domainName}: ${dr.finalMorale >= 0 ? '+' : ''}${dr.finalMorale} ${meta.label}, ${dSign}${applied.toLocaleString()} fam`;
         });
         if (payload.cityResults.length > 0) {
           summaryParts.push(
@@ -1485,8 +1475,8 @@ export function App() {
       setStatusToast(
         `Applied Monthly Turn (${payload.domainResults.length} domains, ${
           prepared.totalAppliedRuralDelta >= 0 ? '+' : ''
-        }${prepared.totalAppliedRuralDelta} rural fam${
-          prepared.totalUnallocated > 0 ? ` · ${prepared.totalUnallocated} unallocated` : ''
+        }${prepared.totalAppliedRuralDelta.toLocaleString()} rural fam${
+          prepared.totalUnallocated > 0 ? ` · ${prepared.totalUnallocated.toLocaleString()} absolute residual` : ''
         }${payload.advanceMonthOnApply ? '; advanced +1 month' : ''}).`,
       );
     },
@@ -2749,6 +2739,7 @@ export function App() {
         !precomputed.redistributionPlan.canRedistribute ||
         !precomputed.redistributionPlan.brushPlan?.hasAnyChanges
       ) {
+        if (precomputed.redistributionPlan.reason) setStatusToast(precomputed.redistributionPlan.reason);
         return;
       }
 
@@ -2785,7 +2776,7 @@ export function App() {
           campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
             category: 'demographics',
             title: `Redistributed rural families in ${domain.name}`,
-            details: `Hex ${hexLabel} ${result.redistributionPlan.currentHexRawRural.toLocaleString()} → ${result.redistributionPlan.targetHexRawRural.toLocaleString()} fam · Domain ${result.redistributionPlan.fixedDomainRuralTotal.toLocaleString()} → ${Math.round(bp.plannedRuralTotal).toLocaleString()} fam (${request.redistributionMode})`,
+            details: `Hex ${hexLabel} ${result.redistributionPlan.currentHexRawRural.toLocaleString()} → ${result.redistributionPlan.targetHexRawRural.toLocaleString()} fam · Domain ${result.redistributionPlan.fixedDomainRuralTotal.toLocaleString()} → ${bp.plannedRuralTotal.toLocaleString()} fam (${request.redistributionMode})`,
             domainId: domain.id,
             coalesceKey: `hex-redistribute:${domain.id}:${request.resolution}:${hexLabel}`,
           }),
@@ -2860,49 +2851,8 @@ export function App() {
     [hexGridConfig, calibration, withCampaignAutoEvent],
   );
 
-  const reconcileHalfDemographicsWithTerritories = useCallback(
-    (
-      layers: CampaignWorldState['hexLayers'],
-      nextTerritories: readonly DomainTerritoryPiece[],
-      roundingMode: DemographicRulesConfig['churchRoundingMode'],
-    ): CampaignWorldState['hexLayers'] => {
-      let nextLayers = layers;
-      for (const res of [6, 3, 1] as const) {
-        const layer = getLayerForResolution(nextLayers, res);
-        let updatedLayer: Record<string, HexRecord> | null = null;
-        for (const [key, rec] of Object.entries(layer)) {
-          const halfOv = rec.demographics?.halfOverrides;
-          if (!halfOv) continue;
-          const stillSplitSameAxis = nextTerritories.some(
-            (p) =>
-              p.resolution === res &&
-              p.q === rec.q &&
-              p.r === rec.r &&
-              p.part.kind === 'half' &&
-              p.part.axis === halfOv.axis,
-          );
-          if (!stillSplitSameAxis) {
-            if (!updatedLayer) updatedLayer = { ...layer };
-            const mergedWhole = mergeHalfDemographicsIntoWhole(halfOv, roundingMode);
-            updatedLayer[key] = {
-              ...rec,
-              demographics: {
-                ...rec.demographics!,
-                whole: mergedWhole,
-                halfOverrides: null,
-              },
-            };
-          }
-        }
-        if (updatedLayer) {
-          nextLayers = withUpdatedLayerForResolution(nextLayers, res, updatedLayer);
-        }
-      }
-      return nextLayers;
-    },
-    [],
-  );
-
+  // Population profiles belong to the land. Only an explicit demographic
+  // merge may flatten them, even if a single owner now holds both halves.
   const handleDeleteDomain = useCallback(
     (id: string) => {
       const deleted = domains.find((d) => d.id === id);
@@ -2916,14 +2866,8 @@ export function App() {
           id,
           prev.present.mines,
         );
-        const reconciledLayers = reconcileHalfDemographicsWithTerritories(
-          prev.present.hexLayers,
-          cleaned.territories,
-          prev.present.demographicRules.churchRoundingMode,
-        );
         return pushHistoryState(prev, {
           ...prev.present,
-          hexLayers: reconciledLayers,
           domains: cleaned.domains,
           domainTerritories: cleaned.territories,
           settlements: cleaned.settlements,
@@ -2950,7 +2894,6 @@ export function App() {
       domains,
       activeDomainId,
       interactionMode,
-      reconcileHalfDemographicsWithTerritories,
       withCampaignAutoEvent,
     ],
   );
@@ -3036,12 +2979,6 @@ export function App() {
           options,
         );
 
-        nextLayers = reconcileHalfDemographicsWithTerritories(
-          nextLayers,
-          nextTerritories,
-          prev.present.demographicRules.churchRoundingMode,
-        );
-
         const territoriesUnchanged =
           nextTerritories.length === prev.present.domainTerritories.length &&
           nextTerritories.every(
@@ -3084,7 +3021,6 @@ export function App() {
       hexGridConfig,
       calibration,
       autoEnableUncivilizedDomains,
-      reconcileHalfDemographicsWithTerritories,
       withCampaignAutoEvent,
     ],
   );
@@ -3098,11 +3034,6 @@ export function App() {
           targets,
           filterDomainId,
         );
-        const nextLayers = reconcileHalfDemographicsWithTerritories(
-          prev.present.hexLayers,
-          nextTerritories,
-          prev.present.demographicRules.churchRoundingMode,
-        );
         const unchanged =
           nextTerritories.length === prev.present.domainTerritories.length &&
           nextTerritories.every(
@@ -3110,7 +3041,7 @@ export function App() {
               p.id === prev.present.domainTerritories[idx]?.id &&
               p.domainId === prev.present.domainTerritories[idx]?.domainId,
           );
-        if (unchanged && nextLayers === prev.present.hexLayers) return prev;
+        if (unchanged) return prev;
         const removedCount = Math.max(
           1,
           Math.abs(prev.present.domainTerritories.length - nextTerritories.length),
@@ -3122,7 +3053,6 @@ export function App() {
           prev,
           {
             ...prev.present,
-            hexLayers: nextLayers,
             domainTerritories: nextTerritories,
             campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
               category: 'territory',
@@ -3138,7 +3068,7 @@ export function App() {
         );
       });
     },
-    [reconcileHalfDemographicsWithTerritories, withCampaignAutoEvent],
+    [withCampaignAutoEvent],
   );
 
   const handleDomainBrushStrokeStart = useCallback(() => {

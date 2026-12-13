@@ -59,6 +59,7 @@ import {
 } from '../simulation/demographics';
 import {
   planHexRuralRedistribution,
+  sampleInheritedCell,
   type HexRedistributionMode,
   type HexRuralRedistributionRequest,
 } from '../simulation/domainBigBrush';
@@ -1244,7 +1245,7 @@ function HexFixedDomainRedistributionBox({
 
       {enabled && plan && (
         <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {!plan.canRedistribute ? (
+          {!plan.canRedistribute && plan.otherEditableSlotCount === 0 ? (
             <p className="field-hint">{plan.reason}</p>
           ) : (
             <>
@@ -1318,6 +1319,9 @@ function HexFixedDomainRedistributionBox({
                 </div>
               )}
 
+              {!plan.canRedistribute && !plan.exceedsFixedTotal && (
+                <div className="demo-warning-box" role="alert">{plan.reason}</div>
+              )}
               {plan.exceedsFixedTotal && (
                 <div className="demo-warning-box" role="alert">
                   <div>
@@ -1340,7 +1344,7 @@ function HexFixedDomainRedistributionBox({
                 id="hex-redistribute-apply-btn"
                 type="button"
                 className="btn btn-primary btn-xs"
-                disabled={!plan.brushPlan?.hasAnyChanges}
+                disabled={!plan.canRedistribute || plan.exceedsFixedTotal || !plan.brushPlan?.hasAnyChanges}
                 onClick={() => onApply(request)}
               >
                 Apply &amp; Redistribute ({plan.brushPlan?.changedRuralSlotCount ?? 0} hex
@@ -1749,26 +1753,6 @@ export function HexDemographicsSection({
       p.part.kind === 'half',
   );
   const firstHalfPiece = directHalfPieces[0];
-  const splitAxisFromTerritory: HexSplitAxis | null =
-    firstHalfPiece && firstHalfPiece.part.kind === 'half'
-      ? firstHalfPiece.part.axis
-      : storedDemo.halfOverrides?.axis ?? null;
-  const isHexSplit = splitAxisFromTerritory !== null;
-
-  const negOwnerPiece = directHalfPieces.find(
-    (p) => p.part.kind === 'half' && p.part.side === 'negative',
-  );
-  const posOwnerPiece = directHalfPieces.find(
-    (p) => p.part.kind === 'half' && p.part.side === 'positive',
-  );
-  const negOwnerName = negOwnerPiece
-    ? domainById.get(negOwnerPiece.domainId)?.name ?? negOwnerPiece.domainId
-    : 'Unclaimed';
-  const posOwnerName = posOwnerPiece
-    ? domainById.get(posOwnerPiece.domainId)?.name ?? posOwnerPiece.domainId
-    : 'Unclaimed';
-
-  // Resolve owning domain & slot for optional "Fix domain rural total & redistribute" workflow
   const directFullPiece = domainTerritories.find(
     (p) =>
       p.resolution === activeResolution &&
@@ -1776,6 +1760,22 @@ export function HexDemographicsSection({
       p.r === coord.r &&
       p.part.kind === 'full',
   );
+  const demographicAxis: HexSplitAxis | null = storedDemo.halfOverrides?.axis ??
+    (firstHalfPiece?.part.kind === 'half' ? firstHalfPiece.part.axis : null);
+  const crossedSplit = firstHalfPiece?.part.kind === 'half' && firstHalfPiece.part.axis !== demographicAxis;
+  const ownerForHalf = (side: HexHalfSide) => directFullPiece ?? directHalfPieces.find(
+    (p) => p.part.kind === 'half' && p.part.axis === demographicAxis && p.part.side === side,
+  );
+  const negOwnerPiece = ownerForHalf('negative');
+  const posOwnerPiece = ownerForHalf('positive');
+  const negOwnerName = negOwnerPiece
+    ? domainById.get(negOwnerPiece.domainId)?.name ?? negOwnerPiece.domainId
+    : crossedSplit ? 'Crosses ownership boundary' : 'Unclaimed';
+  const posOwnerName = posOwnerPiece
+    ? domainById.get(posOwnerPiece.domainId)?.name ?? posOwnerPiece.domainId
+    : crossedSplit ? 'Crosses ownership boundary' : 'Unclaimed';
+
+  // Resolve owning domain & slot for optional "Fix domain rural total & redistribute" workflow
   let redistributeDomainId: string | null = null;
   let redistributeHalfSide: 'whole' | HexHalfSide = 'whole';
   let redistributeCurrentRural = storedDemo.whole.ruralFamilies;
@@ -1825,13 +1825,18 @@ export function HexDemographicsSection({
   };
 
   const handleToggleHalfCustomization = (enabled: boolean) => {
-    if (!splitAxisFromTerritory) return;
+    if (!demographicAxis) return;
     if (enabled) {
+      const sampled = directRec?.demographics ? null : sampleInheritedCell(
+        coord, activeResolution, hexLayers, hexGridConfig, calibration,
+        demographicRules.churchRoundingMode, demographicAxis,
+      );
       commitDemographics((cur) => ({
         ...cur,
-        halfOverrides: splitWholeDemographicsToHalves(
+        whole: sampled?.whole ?? cur.whole,
+        halfOverrides: sampled?.halfOverrides ?? splitWholeDemographicsToHalves(
           cur.whole,
-          splitAxisFromTerritory,
+          demographicAxis,
           demographicRules.churchRoundingMode,
         ),
       }));
@@ -2008,7 +2013,7 @@ export function HexDemographicsSection({
       </div>
 
       {/* Half-Hex Demographic Override Toggle (visible when hex is split) */}
-      {isHexSplit && splitAxisFromTerritory && (
+      {demographicAxis && (
         <div id="half-hex-demo-box" className="half-hex-inspector-box">
           <label className="toggle-row" htmlFor="hex-half-demo-override-toggle">
             <span>Customize each half-hex independently</span>
@@ -2020,6 +2025,13 @@ export function HexDemographicsSection({
             />
           </label>
 
+          {storedDemo.halfOverrides && (
+            <p className="field-hint">
+              These population profiles are independent of ownership. Uncheck to merge them
+              into one uniform profile. This may change totals under finer overrides.
+              {crossedSplit && ' Domain edits skip this hex until the population and ownership splits align.'}
+            </p>
+          )}
           {!storedDemo.halfOverrides ? (
             <p className="field-hint">
               Default: each half automatically derives <strong>50%</strong> of this hex’s rural
@@ -2028,7 +2040,7 @@ export function HexDemographicsSection({
               <strong>
                 {formatHexPartLabel({
                   kind: 'half',
-                  axis: splitAxisFromTerritory,
+                  axis: demographicAxis,
                   side: 'negative',
                 })}
               </strong>{' '}
@@ -2036,7 +2048,7 @@ export function HexDemographicsSection({
               <strong>
                 {formatHexPartLabel({
                   kind: 'half',
-                  axis: splitAxisFromTerritory,
+                  axis: demographicAxis,
                   side: 'positive',
                 })}
               </strong>{' '}
@@ -2055,7 +2067,7 @@ export function HexDemographicsSection({
               >
                 {formatHexPartLabel({
                   kind: 'half',
-                  axis: splitAxisFromTerritory,
+                  axis: demographicAxis,
                   side: 'negative',
                 })}{' '}
                 ({storedDemo.halfOverrides.negative.ruralFamilies})
@@ -2071,7 +2083,7 @@ export function HexDemographicsSection({
               >
                 {formatHexPartLabel({
                   kind: 'half',
-                  axis: splitAxisFromTerritory,
+                  axis: demographicAxis,
                   side: 'positive',
                 })}{' '}
                 ({storedDemo.halfOverrides.positive.ruralFamilies})

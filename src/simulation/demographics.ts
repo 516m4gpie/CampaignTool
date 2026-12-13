@@ -20,6 +20,8 @@ import {
 import {
   findIntersectingHexes,
   gridConfigForResolution,
+  hexSourcesAtCenter,
+  resolveGeography,
   resolveHexAtResolution,
   resolveOverlayRecordFast,
 } from '../geometry/multiscale';
@@ -1593,51 +1595,8 @@ export function resolveHexRecordForCap(
 ): HexRecord {
   const cleanCoord: AxialCoord = { q: normalizeZero(coord.q), r: normalizeZero(coord.r) };
   const key = hexKey(cleanCoord);
-  const direct = getLayerForResolution(hexLayers, resolution)[key] ?? null;
-
-  if (resolution === 6) {
-    return direct ?? createDefaultHexRecord(cleanCoord);
-  }
-
-  const activeCfg = gridConfigForResolution(baseConfig, resolution);
-  const center = hexToImagePoint(cleanCoord, activeCfg, calibration);
-
-  let rec3: HexRecord | null = null;
-  if (resolution === 1 && hasAnyKeys(hexLayers.hexes3mi)) {
-    const cfg3 = gridConfigForResolution(baseConfig, 3);
-    const p3 = imagePointToHex(center, cfg3, calibration);
-    rec3 = hexLayers.hexes3mi[hexKey(p3)] ?? null;
-  }
-
-  let rec6: HexRecord | null = null;
-  if (hasAnyKeys(hexLayers.hexes6mi)) {
-    const cfg6 = gridConfigForResolution(baseConfig, 6);
-    const p6 = imagePointToHex(center, cfg6, calibration);
-    rec6 = hexLayers.hexes6mi[hexKey(p6)] ?? null;
-  }
-
-  const terrain = direct?.terrain ?? rec3?.terrain ?? rec6?.terrain ?? null;
-
-  let hasRiver: boolean;
-  let hasMaritimeAccess: boolean;
-  let civilized: boolean;
-  if (direct && direct.terrain !== null) {
-    // Explicit terrain override on this cell carries its own river/maritime/civilized flags
-    hasRiver = Boolean(direct.hasRiver);
-    hasMaritimeAccess = Boolean(direct.hasMaritimeAccess);
-    civilized = Boolean(direct.civilized);
-  } else if (rec3 && rec3.terrain !== null) {
-    // Explicit 3-mi terrain override stops coarser 6-mi flag inheritance while preserving any 1-mi flags
-    hasRiver = Boolean(direct?.hasRiver || rec3.hasRiver);
-    hasMaritimeAccess = Boolean(direct?.hasMaritimeAccess || rec3.hasMaritimeAccess);
-    civilized = Boolean(direct?.civilized || rec3.civilized);
-  } else {
-    hasRiver = Boolean(direct?.hasRiver || rec3?.hasRiver || rec6?.hasRiver);
-    hasMaritimeAccess = Boolean(
-      direct?.hasMaritimeAccess || rec3?.hasMaritimeAccess || rec6?.hasMaritimeAccess,
-    );
-    civilized = Boolean(direct?.civilized || rec3?.civilized || rec6?.civilized);
-  }
+  const { direct, rec3, rec6 } = hexSourcesAtCenter(cleanCoord, resolution, hexLayers, baseConfig, calibration);
+  if (resolution === 6) return direct ?? createDefaultHexRecord(cleanCoord);
 
   let demographics = direct?.demographics ?? null;
   if (!demographics) {
@@ -1668,10 +1627,7 @@ export function resolveHexRecordForCap(
     id: key,
     q: cleanCoord.q,
     r: cleanCoord.r,
-    terrain,
-    hasRiver,
-    hasMaritimeAccess,
-    civilized,
+    ...resolveGeography(direct, rec3, rec6),
     demographics,
   };
 }
@@ -2594,60 +2550,16 @@ function addMineFreedomToSerfdom(
   return { ...counts, freeholder: counts.freeholder + families };
 }
 
-export function computeDomainDemographics(
-  domains: readonly DomainRecord[],
+/** One polygon walk for the Inspector totals and for checking committed edits. */
+function visitRuralContributions(
   territories: readonly DomainTerritoryPiece[],
-  settlements: readonly SettlementRecord[],
   hexLayers: MultiscaleHexLayers,
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
-  rules: DemographicRulesConfig,
-  mines: readonly MineRecord[] = [],
-  miningRules: MiningRulesConfig = DEFAULT_MINING_RULES,
-): Map<string, DomainDemographicSummary> {
-  const result = new Map<string, DomainDemographicSummary>();
-  if (domains.length === 0) return result;
-
-  const personsPerFamily =
-    Number.isFinite(rules.personsPerFamily) && rules.personsPerFamily > 0
-      ? rules.personsPerFamily
-      : 5;
-  const roundingMode = rules.churchRoundingMode;
-  const validDomainIds = new Set(domains.map((d) => d.id));
-
-  interface DomainAccumulator {
-    ruralFamilies: number;
-    minerFamilies: number;
-    urbanFamilies: number;
-    ruralCarryingCapacity: number;
-    churchFamilies: number;
-    secularFamilies: number;
-    pooledSerfdom: SerfdomCounts;
-    secularSerfdom: SerfdomCounts;
-    churchSerfdom: SerfdomCounts;
-    ruralRaceEntries: Array<{ weight: number; composition: RaceComposition }>;
-    urbanRaceEntries: Array<{ weight: number; composition: RaceComposition | null | undefined }>;
-    warnings: string[];
-  }
-
-  const accByDomain = new Map<string, DomainAccumulator>();
-  for (const dom of domains) {
-    accByDomain.set(dom.id, {
-      ruralFamilies: 0,
-      minerFamilies: 0,
-      urbanFamilies: 0,
-      ruralCarryingCapacity: 0,
-      churchFamilies: 0,
-      secularFamilies: 0,
-      pooledSerfdom: createZeroSerfdomCounts(),
-      secularSerfdom: createZeroSerfdomCounts(),
-      churchSerfdom: createZeroSerfdomCounts(),
-      ruralRaceEntries: [],
-      urbanRaceEntries: [],
-      warnings: [],
-    });
-  }
-
+  roundingMode: RoundingMode,
+  validDomainIds: ReadonlySet<string> | null,
+  visit: (domainId: string, atom: DemographicAtom, fraction: number) => void,
+) {
   // Prepare territory polygon entries by resolution
   const territoryByRes: Record<HexResolutionMiles, TerritoryPolyEntry[]> = {
     6: [],
@@ -2655,24 +2567,14 @@ export function computeDomainDemographics(
     1: [],
   };
   for (const piece of territories) {
-    if (!validDomainIds.has(piece.domainId)) continue;
+    if (validDomainIds && !validDomainIds.has(piece.domainId)) continue;
     const entry = makePolyEntry(getTerritoryPiecePolygon(piece, baseConfig, calibration));
     if (!entry) continue;
     territoryByRes[piece.resolution].push({ ...entry, piece });
   }
 
-  // Build demographic & carrying-capacity atoms across all resolutions
+  // Build demographic atoms across all resolutions
   const demoAtoms = buildDemographicAtoms(hexLayers, baseConfig, calibration, roundingMode);
-  const capAtoms = buildCapacityAtoms(
-    hexLayers,
-    domains,
-    territories,
-    baseConfig,
-    calibration,
-    rules,
-    mines,
-  );
-
   // Precompute mutually disjoint carving polygon sets for all (R_t, R_d) combinations
   const emptySet = new Set<string>();
   const demoCarve3Both = buildDisjointCarvingAtResolution(
@@ -2773,7 +2675,6 @@ export function computeDomainDemographics(
       const { carve3, carve1 } = pickDemoCarve(resT, resD);
 
       for (const tEntry of tList) {
-        const acc = accByDomain.get(tEntry.piece.domainId)!;
         const tCoord = { q: tEntry.piece.q, r: tEntry.piece.r };
         const candidateAtoms =
           resT === resD
@@ -2800,33 +2701,126 @@ export function computeDomainDemographics(
           if (effAreaPx2 <= AREA_EPS) continue;
 
           const fraction = effAreaPx2 / atom.areaPx2;
-          const contribRural = atom.ruralFamilies * fraction;
-          acc.ruralFamilies += contribRural;
-          acc.minerFamilies += atom.minerFamilies * fraction;
-          acc.churchFamilies += atom.churchFamilies * fraction;
-          acc.secularFamilies += atom.secularFamilies * fraction;
-          acc.secularSerfdom = addSerfdomCounts(
-            acc.secularSerfdom,
-            scaleSerfdomCounts(atom.secularSerfdom, fraction),
-          );
-          acc.churchSerfdom = addSerfdomCounts(
-            acc.churchSerfdom,
-            scaleSerfdomCounts(atom.churchSerfdom, fraction),
-          );
-          acc.pooledSerfdom = addSerfdomCounts(
-            acc.pooledSerfdom,
-            scaleSerfdomCounts(atom.pooledSerfdom, fraction),
-          );
-          if (contribRural > EPS) {
-            acc.ruralRaceEntries.push({
-              weight: contribRural,
-              composition: atom.raceComposition,
-            });
-          }
+          visit(tEntry.piece.domainId, atom, fraction);
         }
       }
     }
   }
+
+  return { territoryByRes, demoCarve3OnlyT, demoCarve1OnlyT };
+}
+
+/** Measure effective families without recomputing capacities, morale or settlement data. */
+export function computeDomainRuralTotals(
+  territories: readonly DomainTerritoryPiece[],
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+  roundingMode: RoundingMode,
+): Map<string, number> {
+  const totals = new Map<string, number>();
+  visitRuralContributions(
+    territories, hexLayers, baseConfig, calibration, roundingMode, null,
+    (id, atom, fraction) => {
+      totals.set(id, (totals.get(id) ?? 0) + atom.ruralFamilies * fraction);
+    },
+  );
+  return totals;
+}
+
+export function computeDomainDemographics(
+  domains: readonly DomainRecord[],
+  territories: readonly DomainTerritoryPiece[],
+  settlements: readonly SettlementRecord[],
+  hexLayers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+  rules: DemographicRulesConfig,
+  mines: readonly MineRecord[] = [],
+  miningRules: MiningRulesConfig = DEFAULT_MINING_RULES,
+): Map<string, DomainDemographicSummary> {
+  const result = new Map<string, DomainDemographicSummary>();
+  if (domains.length === 0) return result;
+
+  const personsPerFamily =
+    Number.isFinite(rules.personsPerFamily) && rules.personsPerFamily > 0
+      ? rules.personsPerFamily
+      : 5;
+  const roundingMode = rules.churchRoundingMode;
+  const validDomainIds = new Set(domains.map((d) => d.id));
+
+  interface DomainAccumulator {
+    ruralFamilies: number;
+    minerFamilies: number;
+    urbanFamilies: number;
+    ruralCarryingCapacity: number;
+    churchFamilies: number;
+    secularFamilies: number;
+    pooledSerfdom: SerfdomCounts;
+    secularSerfdom: SerfdomCounts;
+    churchSerfdom: SerfdomCounts;
+    ruralRaceEntries: Array<{ weight: number; composition: RaceComposition }>;
+    urbanRaceEntries: Array<{ weight: number; composition: RaceComposition | null | undefined }>;
+    warnings: string[];
+  }
+
+  const accByDomain = new Map<string, DomainAccumulator>();
+  for (const dom of domains) {
+    accByDomain.set(dom.id, {
+      ruralFamilies: 0,
+      minerFamilies: 0,
+      urbanFamilies: 0,
+      ruralCarryingCapacity: 0,
+      churchFamilies: 0,
+      secularFamilies: 0,
+      pooledSerfdom: createZeroSerfdomCounts(),
+      secularSerfdom: createZeroSerfdomCounts(),
+      churchSerfdom: createZeroSerfdomCounts(),
+      ruralRaceEntries: [],
+      urbanRaceEntries: [],
+      warnings: [],
+    });
+  }
+
+  const { territoryByRes, demoCarve3OnlyT, demoCarve1OnlyT } = visitRuralContributions(
+    territories, hexLayers, baseConfig, calibration, roundingMode, validDomainIds,
+    (domainId, atom, fraction) => {
+      const acc = accByDomain.get(domainId)!;
+      const contribRural = atom.ruralFamilies * fraction;
+      acc.ruralFamilies += contribRural;
+      acc.minerFamilies += atom.minerFamilies * fraction;
+      acc.churchFamilies += atom.churchFamilies * fraction;
+      acc.secularFamilies += atom.secularFamilies * fraction;
+      acc.secularSerfdom = addSerfdomCounts(
+        acc.secularSerfdom,
+        scaleSerfdomCounts(atom.secularSerfdom, fraction),
+      );
+      acc.churchSerfdom = addSerfdomCounts(
+        acc.churchSerfdom,
+        scaleSerfdomCounts(atom.churchSerfdom, fraction),
+      );
+      acc.pooledSerfdom = addSerfdomCounts(
+        acc.pooledSerfdom,
+        scaleSerfdomCounts(atom.pooledSerfdom, fraction),
+      );
+      if (contribRural > EPS) {
+        acc.ruralRaceEntries.push({
+          weight: contribRural,
+          composition: atom.raceComposition,
+        });
+      }
+    },
+  );
+
+  const capAtoms = buildCapacityAtoms(
+    hexLayers,
+    domains,
+    territories,
+    baseConfig,
+    calibration,
+    rules,
+    mines,
+  );
 
   // 2. Exact carrying capacity aggregation (using CapacityAtoms indexed by cellKey, P-03)
   const capAtomsByResCell: Record<HexResolutionMiles, Map<string, CapacityAtom[]>> = {

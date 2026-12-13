@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — Wave 2, spatial population and monthly turns
+
+- Keep per-half population profiles when territory changes hands. Use the Inspector to merge them explicitly.
+- Sample inherited halves independently in Big Brush and monthly turns. Plan all domains from the same pre-turn population and protect finer holdings during coarse edits.
+- Distribute whole families against the combined effective target, break ties consistently after reload, and report actual growth or loss and any remainder.
+- Reject rural and urban edits that would exceed a fixed domain total. The editor still offers **Set to max**.
+- Inherit geography and domain eligibility through terrain-less fine records using the existing v11 save format.
+
 ## Unreleased — Wave 1, persistence and session safety
 
 - Validate the structure of v1–v11 campaigns before importing. Keep current data, undo history and drafts when validation fails. Reset drawer drafts and confirmations after a successful import or campaign reset.

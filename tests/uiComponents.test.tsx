@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DraftNumberInput } from '../src/components/DraftNumberInput';
-import { RaceMixEditor } from '../src/components/DemographicControls';
+import { SettlementEditorCard } from '../src/components/WorldEntitiesSection';
+import { HexDemographicsSection, RaceMixEditor } from '../src/components/DemographicControls';
 import { HexLandValueSection } from '../src/components/EconomyControls';
 import { MapViewport, type MapInteractionMode } from '../src/components/MapViewport';
 import { App } from '../src/App';
@@ -24,7 +25,8 @@ import {
   serializeCampaignDocument,
 } from '../src/persistence/campaignFile';
 import { assignTerritoryPieces } from '../src/politics/domains';
-import { createDefaultHexDemographics } from '../src/simulation/demographicTypes';
+import { computeRegionalDemographicsSummary } from '../src/simulation/demographics';
+import { createDefaultHexDemographics, createDefaultRuralProfile } from '../src/simulation/demographicTypes';
 import type { LoadedMapImage } from '../src/map/imageLoader';
 import type { RaceComposition } from '../src/simulation/demographicTypes';
 
@@ -765,6 +767,100 @@ describe('campaign session safety', () => {
       element: document.createElement('canvas'), revoke: vi.fn(),
     };
   }
+
+  it('retains demographic halves through ownership changes until an explicit merge', async () => {
+    const doc = campaign();
+    const coord = { q: 0, r: 0 };
+    doc.domains.push({ ...doc.domains[0]!, id: 'b', name: 'South' });
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'b', [
+      { coord, resolution: 6, part: { kind: 'half', axis: 'vertical', side: 'positive' } },
+    ]);
+    const demo = createDefaultHexDemographics(480);
+    demo.halfOverrides = {
+      axis: 'vertical',
+      negative: { ...createDefaultRuralProfile(480), churchSharePct: 25 },
+      positive: createDefaultRuralProfile(0),
+    };
+    doc.hexes6mi['0,0']!.demographics = demo;
+    doc.hexes3mi['1,0'] = {
+      ...createDefaultHexRecord({ q: 1, r: 0 }),
+      demographics: createDefaultHexDemographics(0, { explicitOverride: true }),
+    };
+    const checkPopulation = () => {
+      const current = flush();
+      const summary = computeRegionalDemographicsSummary(
+        current.domains, current.domainTerritories, [], current,
+        current.grid, current.calibration, current.demographicRules,
+      );
+      expect(summary.ruralFamilies).toBeCloseTo(480);
+      expect(summary.churchFamilies).toBeCloseTo(120);
+      expect(current.hexes6mi['0,0']!.demographics?.halfOverrides?.positive.ruralFamilies).toBe(0);
+    };
+    start(doc);
+    fireEvent.click(input('open-domains-panel-btn'));
+    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+    fireEvent.click(await waitForControl('inspector-assign-full-hex-btn'));
+    expect(flush().domainTerritories[0]?.part.kind).toBe('full');
+    checkPopulation();
+    expect(input('hex-half-demo-override-toggle').checked).toBe(true);
+    fireEvent.click(input('inspector-clear-ownership-btn'));
+    expect(flush().domainTerritories).toHaveLength(0);
+    checkPopulation();
+    fireEvent.click(input('undo-hex-btn'));
+    fireEvent.click(input('hex-half-demo-override-toggle'));
+    expect(flush().hexes6mi['0,0']!.demographics?.halfOverrides).toBeNull();
+    fireEvent.click(input('undo-hex-btn'));
+    checkPopulation();
+    fireEvent.click(input('open-domains-panel-btn'));
+    fireEvent.click(await waitForControl('delete-domain-btn'));
+    fireEvent.click(input('confirm-delete-domain-btn'));
+    expect(flush().domains).toHaveLength(1);
+    checkPopulation();
+  });
+
+  it('blocks both fixed-total forms on overflow while keeping Set to max usable', () => {
+    const doc = campaign();
+    const coord = { q: 1, r: 0 };
+    doc.hexes6mi['1,0'] = { ...createDefaultHexRecord(coord), demographics: createDefaultHexDemographics(100) };
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'a', [
+      { coord, resolution: 6, part: { kind: 'full' } },
+    ]);
+    doc.settlements = ['town', 'other'].map((id) => ({
+      id, name: id, x: 0, y: 0, settlementType: 'village', urbanFamilies: 100,
+      domainIdOverride: 'a', marketClassOverride: null, isFortified: false, source: 'manual', tags: [], notes: '',
+    }));
+    const apply = vi.fn();
+    const shared = {
+      domains: doc.domains, domainTerritories: doc.domainTerritories, hexGridConfig: doc.grid,
+      calibration: doc.calibration, demographicRules: doc.demographicRules,
+    };
+    render(
+      <>
+        <HexDemographicsSection
+          {...shared} hexLayers={doc} activeResolution={6} selectedCoords={[{ q: 0, r: 0 }]}
+          onUpdateSelectedHexes={vi.fn()} onRedistributeHexRuralWithinDomain={apply}
+        />
+        <SettlementEditorCard
+          {...shared} allSettlements={doc.settlements} settlement={doc.settlements[0]!}
+          isHighlighted={false} onUpdate={vi.fn()} onDelete={vi.fn()} onFocus={vi.fn()}
+          onRedistributeUrbanWithinDomain={apply}
+        />
+      </>,
+    );
+    for (const [toggle, target, button, clamp] of [
+      ['hex-fix-domain-total-toggle', 'hex-redistribute-target-input', 'hex-redistribute-apply-btn', 'hex-redistribute-clamp-btn'],
+      ['stl-fix-domain-urban-toggle-town', 'stl-redistribute-target-town', 'stl-redistribute-apply-btn-town', 'stl-redistribute-clamp-btn-town'],
+    ] as const) {
+      fireEvent.click(input(toggle));
+      fireEvent.change(input(target), { target: { value: '300' } });
+      expect(input(button).disabled).toBe(true);
+      fireEvent.click(input(button));
+      expect(apply).not.toHaveBeenCalled();
+      fireEvent.click(input(clamp));
+      expect(input(target).value).toBe('200');
+      expect(input(button).disabled).toBe(false);
+    }
+  });
 
   it('keeps the edited world, undo stack and stored bytes after a malformed import', async () => {
     start();

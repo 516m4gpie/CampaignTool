@@ -273,6 +273,52 @@ function hasDifferingParentData(overlaps: readonly ParentOverlapRecord[]): boole
   return false;
 }
 
+/** Center projection used in the canvas, carrying-capacity and land-value paths. */
+export function hexSourcesAtCenter(
+  coord: AxialCoord,
+  resolution: HexResolutionMiles,
+  layers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+) {
+  const direct = getLayerForResolution(layers, resolution)[hexKey(coord)] ?? null;
+  if (resolution === 6) return { direct, rec3: null, rec6: null };
+  const center = hexToImagePoint(coord, gridConfigForResolution(baseConfig, resolution), calibration);
+  const parentKey = (res: 3 | 6) =>
+    hexKey(imagePointToHex(center, gridConfigForResolution(baseConfig, res), calibration));
+  const rec3 = resolution === 1 ? layers.hexes3mi[parentKey(3)] ?? null : null;
+  const rec6 = layers.hexes6mi[parentKey(6)] ?? null;
+  return { direct, rec3, rec6 };
+}
+
+/**
+ * In v11 a terrain-less record can add a positive flag, but false is also
+ * the default for a sparse record. An explicit terrain starts a new set of
+ * flags. The nullable eligibility override can express either boolean.
+ */
+export function resolveGeography(
+  direct: HexRecord | null,
+  rec3: HexRecord | null,
+  rec6: HexRecord | null,
+) {
+  let hasRiver = false;
+  let civilized = false;
+  let hasMaritimeAccess = false;
+  let domainsEnabledOverride: boolean | null = null;
+  for (const rec of [direct, rec3, rec6]) {
+    if (!rec) continue;
+    hasRiver ||= rec.hasRiver;
+    civilized ||= rec.civilized;
+    hasMaritimeAccess ||= rec.hasMaritimeAccess;
+    domainsEnabledOverride ??= rec.domainsEnabledOverride;
+    if (rec.terrain != null) break;
+  }
+  return {
+    terrain: direct?.terrain ?? rec3?.terrain ?? rec6?.terrain ?? null,
+    hasRiver, civilized, hasMaritimeAccess, domainsEnabledOverride,
+  };
+}
+
 /**
  * Resolves the unified single-world view of any hex at 6-mile, 3-mile, or 1-mile
  * resolution using hierarchical sparse overrides + exact polygon area inheritance.
@@ -330,34 +376,22 @@ export function resolveHexAtResolution(
     calibration,
   );
 
-  if (directRecord) {
-    return {
-      coord,
-      key,
-      resolutionMiles: resolution,
-      provenance: 'direct',
-      record: directRecord,
-      parentOverlaps,
-      straddlesBoundary,
-      fineOverrides,
-    };
-  }
-
   // Derive inherited view from dominant 3-mi override (if 1-mi) or dominant 6-mi parent
   const centerParent6Key = activeCenter
     ? hexKey(imagePointToHex(activeCenter, gridConfigForResolution(baseConfig, 6), calibration))
     : null;
   const dominant6mi = pickDominantParentRecord(parentOverlaps, centerParent6Key);
-  const inheritedSource = inheritedFrom3mi ?? dominant6mi;
+  const source = directRecord ?? inheritedFrom3mi ?? dominant6mi;
 
-  if (inheritedSource) {
+  if (source) {
     return {
       coord,
       key,
       resolutionMiles: resolution,
-      provenance: 'inherited',
+      provenance: directRecord ? 'direct' : 'inherited',
       record: {
-        ...inheritedSource,
+        ...source,
+        ...resolveGeography(directRecord, inheritedFrom3mi, dominant6mi),
         id: key,
         q: coord.q === 0 ? 0 : coord.q,
         r: coord.r === 0 ? 0 : coord.r,
@@ -392,38 +426,13 @@ export function resolveOverlayRecordFast(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
 ): { record: HexRecord; isDirect: boolean } | null {
-  const key = hexKey(coord);
-  const direct = getLayerForResolution(layers, resolution)[key];
-  if (direct) {
-    return { record: direct, isDirect: true };
-  }
-
-  if (resolution === 6) {
-    return null;
-  }
-
-  const activeCfg = gridConfigForResolution(baseConfig, resolution);
-  const center = hexToImagePoint(coord, activeCfg, calibration);
-
-  if (resolution === 1 && hasAnyKeys(layers.hexes3mi)) {
-    const cfg3 = gridConfigForResolution(baseConfig, 3);
-    const parent3 = imagePointToHex(center, cfg3, calibration);
-    const rec3 = layers.hexes3mi[hexKey(parent3)];
-    if (rec3) {
-      return { record: rec3, isDirect: false };
-    }
-  }
-
-  if (hasAnyKeys(layers.hexes6mi)) {
-    const cfg6 = gridConfigForResolution(baseConfig, 6);
-    const parent6 = imagePointToHex(center, cfg6, calibration);
-    const rec6 = layers.hexes6mi[hexKey(parent6)];
-    if (rec6) {
-      return { record: rec6, isDirect: false };
-    }
-  }
-
-  return null;
+  const { direct, rec3, rec6 } = hexSourcesAtCenter(coord, resolution, layers, baseConfig, calibration);
+  const source = direct ?? rec3 ?? rec6;
+  if (!source) return null;
+  const record = source.terrain != null || resolution === 6
+    ? source
+    : { ...source, ...resolveGeography(direct, rec3, rec6) };
+  return { record, isDirect: direct !== null };
 }
 
 /**

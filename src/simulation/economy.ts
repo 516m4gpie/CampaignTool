@@ -1,9 +1,7 @@
 import {
   getLayerForResolution,
-  hasAnyKeys,
   hexKey,
   parseHexKey,
-  type HexRecord,
   type HexResolutionMiles,
   type MultiscaleHexLayers,
   type TerrainType,
@@ -17,12 +15,11 @@ import {
 import {
   getHexVertices,
   hexToImagePoint,
-  imagePointToHex,
   type AxialCoord,
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
-import { findIntersectingHexes, gridConfigForResolution } from '../geometry/multiscale';
+import { findIntersectingHexes, gridConfigForResolution, hexSourcesAtCenter, resolveGeography } from '../geometry/multiscale';
 import {
   boxesOverlap,
   clipConvexPolygon,
@@ -207,81 +204,12 @@ function resolveHexTerrainAndLandValue(
   lvData: HexLandValueData;
   isInherited: boolean;
 } {
-  const cleanCoord: AxialCoord = { q: normalizeZero(coord.q), r: normalizeZero(coord.r) };
-  const key = hexKey(cleanCoord);
-  const direct = getLayerForResolution(hexLayers, resolution)[key] ?? null;
-
-  const center =
-    resolution < 6
-      ? hexToImagePoint(cleanCoord, gridConfigForResolution(baseConfig, resolution), calibration)
-      : null;
-  const rec3: HexRecord | null =
-    resolution === 1 && center && hasAnyKeys(hexLayers.hexes3mi)
-      ? (hexLayers.hexes3mi[
-          hexKey(imagePointToHex(center, gridConfigForResolution(baseConfig, 3), calibration))
-        ] ?? null)
-      : null;
-  const rec6: HexRecord | null =
-    resolution < 6 && center && hasAnyKeys(hexLayers.hexes6mi)
-      ? (hexLayers.hexes6mi[
-          hexKey(imagePointToHex(center, gridConfigForResolution(baseConfig, 6), calibration))
-        ] ?? null)
-      : null;
-
-  // Property-by-property inheritance down 1-mi -> 3-mi -> 6-mi:
-  // - If a layer explicitly overrides `terrain !== null`, its own `hasRiver`/`civilized` flags govern
-  //   (matching `resolveHexRecordForCap` in demographics.ts).
-  // - If a fine HexRecord has `terrain === null` (e.g. demographics/notes-only), inherit from coarser layers.
-  const terrain: TerrainType | null =
-    direct?.terrain ?? rec3?.terrain ?? rec6?.terrain ?? null;
-  let hasRiver: boolean;
-  let civilized: boolean;
-  if (direct && direct.terrain !== null) {
-    hasRiver = Boolean(direct.hasRiver);
-    civilized = Boolean(direct.civilized);
-  } else if (rec3 && rec3.terrain !== null) {
-    hasRiver = Boolean(direct?.hasRiver || rec3.hasRiver);
-    civilized = Boolean(direct?.civilized || rec3.civilized);
-  } else {
-    hasRiver = Boolean(direct?.hasRiver || rec3?.hasRiver || rec6?.hasRiver);
-    civilized = Boolean(direct?.civilized || rec3?.civilized || rec6?.civilized);
-  }
-
-  // Land value data resolution: direct first, then coarser layer (1m -> 3m -> 6m) at hex center
-  if (direct?.landValue != null) {
-    return {
-      terrain,
-      hasRiver,
-      civilized,
-      lvData: direct.landValue,
-      isInherited: false,
-    };
-  }
-  if (rec3?.landValue != null) {
-    return {
-      terrain,
-      hasRiver,
-      civilized,
-      lvData: rec3.landValue,
-      isInherited: true,
-    };
-  }
-  if (rec6?.landValue != null) {
-    return {
-      terrain,
-      hasRiver,
-      civilized,
-      lvData: rec6.landValue,
-      isInherited: true,
-    };
-  }
-
+  const { direct, rec3, rec6 } = hexSourcesAtCenter(coord, resolution, hexLayers, baseConfig, calibration);
+  const inherited = rec3?.landValue ?? rec6?.landValue;
   return {
-    terrain,
-    hasRiver,
-    civilized,
-    lvData: createDefaultHexLandValueData(),
-    isInherited: false,
+    ...resolveGeography(direct, rec3, rec6),
+    lvData: direct?.landValue ?? inherited ?? createDefaultHexLandValueData(),
+    isInherited: direct?.landValue == null && inherited != null,
   };
 }
 

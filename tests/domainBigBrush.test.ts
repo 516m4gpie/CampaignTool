@@ -1688,7 +1688,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     expect(step2.hexLayers.hexes6mi[hexKey({ q: 2, r: 0 })]!.demographics!.whole.ruralFamilies).toBe(200);
 
     // 3. Plan preview flags exceedsFixedTotal accurately when target > fixedTotal - otherPinned
-    const overflowPlan = planHexRuralRedistribution({
+    const overflow = {
       request: {
         domainId: 'dom-a',
         resolution: 6,
@@ -1705,8 +1705,12 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       baseConfig: ARRAT_DEFAULT_HEX_GRID,
       calibration: ARRAT_DEFAULT_CALIBRATION,
       demographicRules: rules,
-    });
-    expect(overflowPlan.canRedistribute).toBe(true);
+    } as const;
+    const overflowPlan = planHexRuralRedistribution(overflow);
+    const rejected = applyHexRuralRedistribution(overflow);
+    expect(rejected.redistributionPlan.canRedistribute).toBe(false);
+    expect(rejected.hexLayers).toBe(withPinned);
+    expect(overflowPlan.canRedistribute).toBe(false);
     expect(overflowPlan.maxHexRawToKeepFixed).toBe(1100);
     expect(overflowPlan.exceedsFixedTotal).toBe(true);
 
@@ -1860,7 +1864,7 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
     expect(byId2.get('stl-town2')!.urbanFamilies).toBe(400);
 
     // 3. Overflow check: requesting 4,000 when Westtown is pinned at 1,000 -> max = 3,600, exceedsFixedTotal = true
-    const overflowPlan = planSettlementUrbanRedistribution({
+    const overflow = {
       request: {
         domainId: 'dom-a',
         settlementId: 'stl-city',
@@ -1873,8 +1877,12 @@ describe('Domain-Level Big Brush (Rural, Church %, Priority Urban)', () => {
       settlements: withPinned,
       baseConfig: ARRAT_DEFAULT_HEX_GRID,
       calibration: ARRAT_DEFAULT_CALIBRATION,
-    });
-    expect(overflowPlan.canRedistribute).toBe(true);
+    } as const;
+    const overflowPlan = planSettlementUrbanRedistribution(overflow);
+    const rejected = applySettlementUrbanRedistribution(overflow);
+    expect(rejected.redistributionPlan.canRedistribute).toBe(false);
+    expect(rejected.settlements).toEqual(withPinned);
+    expect(overflowPlan.canRedistribute).toBe(false);
     expect(overflowPlan.maxSettlementUrbanToKeepFixed).toBe(3600);
     expect(overflowPlan.exceedsFixedTotal).toBe(true);
     expect(overflowPlan.plannedDomainUrbanTotal).toBe(5000);
