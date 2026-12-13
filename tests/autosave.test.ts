@@ -174,11 +174,23 @@ describe('browser storage', () => {
   it('atomically upgrades legacy saves with and without a separate revision marker', () => {
     for (const token of [null, 'old-token']) {
       const storage = createTrackedStorage();
-      storage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(namedCampaign('Old')));
+      const original = serializeCampaignDocument(namedCampaign('Old'));
+      storage.setItem(CAMPAIGN_STORAGE_KEY, original);
       if (token) storage.setItem(CAMPAIGN_STORAGE_META_KEY, token);
       const startup = loadCampaignStartup(storage);
-      expect(startup.revision).toBe(token);
+      expect(startup.revision).not.toBeNull();
+      expect(startup.revision).toBe(readStoredCampaignRevision(storage));
       expect(startup.failures).toEqual([]);
+
+      const changed = original.replace('"Old"', '"New"');
+      storage.setItem(CAMPAIGN_STORAGE_KEY, changed);
+      for (const expectedRevision of [null, startup.revision]) {
+        expect(saveCampaignToStorage(storage, startup.doc, { expectedRevision })).toMatchObject({
+          ok: false, reason: 'conflict',
+        });
+        expect(storage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(changed);
+      }
+      storage.setItem(CAMPAIGN_STORAGE_KEY, original);
       const writes: string[] = [];
       const result = saveCampaignToStorage(
         {
@@ -215,6 +227,9 @@ describe('browser storage', () => {
       { expectedRevision: null },
     );
     expect(result).toMatchObject({ ok: false, reason: 'error' });
+    expect(saveCampaignToStorage(
+      { setItem: storage.setItem }, namedCampaign('New'), { expectedRevision: null },
+    )).toMatchObject({ ok: false, reason: 'error' });
     expect(storage.store.size).toBe(0);
   });
 
@@ -226,6 +241,12 @@ describe('browser storage', () => {
       ['hexes6mi', []],
       ['hexes3mi', null],
       ['hexes1mi', { '0,0': 42 }],
+      ['hexes6mi', { broken: { terrain: 'hills' } }],
+      ['hexes3mi', { '0,0': {}, '00,0': { name: 'Collision' } }],
+      ['domains', [{ id: 'a' }, { id: ' a ' }]],
+      ['mines', [{ id: '', x: 1, y: 1 }]],
+      ['settlements', [{ id: 's', x: null, y: 2 }]],
+      ['features', [{ id: 'f', x: 1 }]],
       ['customFeatureTemplates', [null]],
       ['rulers', undefined],
       ['domainTerritories', {}],

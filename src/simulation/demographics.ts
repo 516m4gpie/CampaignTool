@@ -1462,6 +1462,24 @@ export function computeUncarvedAreaPx2(
 }
 
 /**
+ * A 3-mile profile only governs the area left after 1-mile overrides and
+ * territories. Test exclusivity against that area, but keep using the full
+ * polygon as the denominator when scaling raw families.
+ */
+export function ownsFineProfile(
+  resolution: 1 | 3,
+  poly: PolyEntry,
+  ownedAreaPx2: number,
+  carve1: readonly PolyEntry[],
+): boolean {
+  if (ownedAreaPx2 <= AREA_EPS) return false;
+  const affectedArea = resolution === 3 && carve1.length > 0
+    ? computeUncarvedAreaPx2(poly, [], carve1)
+    : poly.areaPx2;
+  return affectedArea > AREA_EPS && ownedAreaPx2 >= affectedArea * (1 - 1e-3);
+}
+
+/**
  * Builds mutually disjoint convex carving polygons at a single resolution from
  * optional full-hex override cells (which cover 100% of their hex) plus optional
  * territory pieces at that resolution.

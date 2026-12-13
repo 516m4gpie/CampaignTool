@@ -312,7 +312,7 @@ describe('multiscale geometry', () => {
     expect(parent6.fineOverrides[0]!.sourceFraction).toBeCloseTo(1 / 36, 9);
   });
 
-  it('aligns resolveHexAtResolution dominant parent with resolveOverlayRecordFast and bases straddlesBoundary on differing parent data', () => {
+  it('uses the same center parent for inspection and rendering while reporting boundary differences', () => {
     const layers = createEmptyMultiscaleLayers();
     const coord3 = { q: 1, r: 0 };
 
@@ -332,6 +332,18 @@ describe('multiscale geometry', () => {
     expect(diffParentsView.straddlesBoundary).toBe(true);
     expect(fastRec).not.toBeNull();
     expect(diffParentsView.record.terrain).toBe(fastRec!.record.terrain);
+
+    // One populated neighbor cannot supply geography across a 50/50 boundary.
+    delete layers.hexes6mi[fastRec!.record.id];
+    const sparse = resolveHexAtResolution(coord3, 3, layers, BASE_GRID, CALIBRATION);
+    expect(sparse).toMatchObject({ provenance: 'empty', straddlesBoundary: true, record: { terrain: null } });
+    expect(sparse.parentOverlaps.filter((ov) => ov.record)).toHaveLength(1);
+    expect(resolveOverlayRecordFast(coord3, 3, layers, BASE_GRID, CALIBRATION)).toBeNull();
+
+    layers.hexes3mi['1,0'] = makeHex(1, 0, { terrain: null, hasRiver: true });
+    const direct = resolveHexAtResolution(coord3, 3, layers, BASE_GRID, CALIBRATION);
+    expect(direct.record).toMatchObject({ terrain: null, hasRiver: true });
+    expect(direct.record).toEqual(resolveOverlayRecordFast(coord3, 3, layers, BASE_GRID, CALIBRATION)?.record);
   });
 
   it('indexes only intersecting, populated fine overrides', () => {

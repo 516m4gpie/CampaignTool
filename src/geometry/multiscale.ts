@@ -222,33 +222,6 @@ export function findFineOverridesInHex(
   return results.sort((a, b) => b.sourceFraction - a.sourceFraction);
 }
 
-function pickDominantParentRecord(
-  overlaps: readonly ParentOverlapRecord[],
-  centerParentKey: string | null,
-): HexRecord | null {
-  const first = overlaps[0];
-  if (!first) return null;
-  const topFraction = first.sourceFraction;
-  // Collect top-tied overlaps (exact ties within 1e-6, e.g. 50/50 boundary-straddling hexes).
-  // Prefer the parent containing the fine hex center (matching resolveOverlayRecordFast),
-  // falling back to the first populated tied parent if the center parent is unedited.
-  let firstPopulatedTie: HexRecord | null = null;
-  for (let i = 0; i < overlaps.length; i++) {
-    const ov = overlaps[i];
-    if (!ov) continue;
-    if (i > 0 && topFraction - ov.sourceFraction > 1e-6) break;
-    if (ov.record !== null) {
-      if (centerParentKey && ov.key === centerParentKey) {
-        return ov.record;
-      }
-      if (!firstPopulatedTie) {
-        firstPopulatedTie = ov.record;
-      }
-    }
-  }
-  return firstPopulatedTie;
-}
-
 function parentRecordSignature(rec: HexRecord | null): string {
   if (!rec) return 'null';
   return [
@@ -256,6 +229,7 @@ function parentRecordSignature(rec: HexRecord | null): string {
     rec.civilized ? '1' : '0',
     rec.hasRiver ? '1' : '0',
     rec.hasMaritimeAccess ? '1' : '0',
+    String(rec.domainsEnabledOverride),
     rec.name,
   ].join('|');
 }
@@ -273,7 +247,7 @@ function hasDifferingParentData(overlaps: readonly ParentOverlapRecord[]): boole
   return false;
 }
 
-/** Center projection used in the canvas, carrying-capacity and land-value paths. */
+/** Center projection shared by the inspector, overlays, carrying capacity and land value. */
 export function hexSourcesAtCenter(
   coord: AxialCoord,
   resolution: HexResolutionMiles,
@@ -321,7 +295,7 @@ export function resolveGeography(
 
 /**
  * Resolves the unified single-world view of any hex at 6-mile, 3-mile, or 1-mile
- * resolution using hierarchical sparse overrides + exact polygon area inheritance.
+ * resolution. Geography follows the center, while overlaps describe the entire polygon.
  */
 export function resolveHexAtResolution(
   coord: AxialCoord,
@@ -331,15 +305,10 @@ export function resolveHexAtResolution(
   calibration: ScaleCalibration,
 ): ResolvedHexView {
   const key = hexKey(coord);
-  const activeLayer = getLayerForResolution(layers, resolution);
-  const directRecord = activeLayer[key] ?? null;
+  const { direct: directRecord, rec3, rec6 } = hexSourcesAtCenter(
+    coord, resolution, layers, baseConfig, calibration,
+  );
 
-  const activeCenter =
-    resolution < 6
-      ? hexToImagePoint(coord, gridConfigForResolution(baseConfig, resolution), calibration)
-      : null;
-
-  // Compute parent overlaps from 6-mi (and 3-mi parent records when at 1-mi)
   const parentOverlaps: ParentOverlapRecord[] = [];
   if (resolution < 6) {
     const overlaps6 = findIntersectingHexes(coord, resolution, 6, baseConfig, calibration);
@@ -351,18 +320,12 @@ export function resolveHexAtResolution(
     }
   }
 
-  // Check 3-mile parent overrides when inspecting a 1-mile hex (using the same dominant-parent rule)
-  let inheritedFrom3mi: HexRecord | null = null;
   let overlaps3Records: ParentOverlapRecord[] = [];
   if (resolution === 1 && hasAnyKeys(layers.hexes3mi)) {
-    const centerParent3Key = activeCenter
-      ? hexKey(imagePointToHex(activeCenter, gridConfigForResolution(baseConfig, 3), calibration))
-      : null;
     overlaps3Records = findIntersectingHexes(coord, 1, 3, baseConfig, calibration).map((ov) => ({
       ...ov,
       record: layers.hexes3mi[ov.key] ?? null,
     }));
-    inheritedFrom3mi = pickDominantParentRecord(overlaps3Records, centerParent3Key);
   }
 
   const straddlesBoundary =
@@ -376,12 +339,7 @@ export function resolveHexAtResolution(
     calibration,
   );
 
-  // Derive inherited view from dominant 3-mi override (if 1-mi) or dominant 6-mi parent
-  const centerParent6Key = activeCenter
-    ? hexKey(imagePointToHex(activeCenter, gridConfigForResolution(baseConfig, 6), calibration))
-    : null;
-  const dominant6mi = pickDominantParentRecord(parentOverlaps, centerParent6Key);
-  const source = directRecord ?? inheritedFrom3mi ?? dominant6mi;
+  const source = directRecord ?? rec3 ?? rec6;
 
   if (source) {
     return {
@@ -391,7 +349,7 @@ export function resolveHexAtResolution(
       provenance: directRecord ? 'direct' : 'inherited',
       record: {
         ...source,
-        ...resolveGeography(directRecord, inheritedFrom3mi, dominant6mi),
+        ...resolveGeography(directRecord, rec3, rec6),
         id: key,
         q: coord.q === 0 ? 0 : coord.q,
         r: coord.r === 0 ? 0 : coord.r,

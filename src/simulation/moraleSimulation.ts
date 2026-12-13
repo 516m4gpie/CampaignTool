@@ -66,6 +66,7 @@ import {
   applyRoundingMode,
   buildDisjointCarvingAtResolution,
   computeUncarvedAreaPx2,
+  ownsFineProfile,
   makePolyEntry,
   mergeHalfDemographicsIntoWhole,
   normalizeSerfdomCounts,
@@ -1356,7 +1357,7 @@ function planDomainRuralDelta(
             }
             const ownedFrac = Math.max(0, Math.min(1, ownedAreaPx2 / cand.poly.areaPx2));
             // Only mutate fine override cells exclusively inside this domain (never mutate shared neighbor cells)
-            if (ownedFrac < 1 - 1e-3) continue;
+            if (!ownsFineProfile(fineRes, cand.poly, ownedAreaPx2, carve1ForCoarse)) continue;
 
             seen.add(cand.slotKey);
             const effectiveFamilies = cand.rawFamilies * ownedFrac;

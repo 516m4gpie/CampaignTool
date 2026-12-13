@@ -750,7 +750,7 @@ describe('campaign sessions', () => {
     expect(latest.revoke).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores pending grid detection after switching campaigns', async () => {
+  it.each(['campaign switch', 'manual grid edit'])('ignores pending grid detection after a %s', async (action) => {
     const partner = deferred<LoadedMapImage>();
     const late = image('partner.png');
     const decode = vi.spyOn(imageLoader, 'loadImageFromFile').mockReturnValue(partner.promise);
@@ -760,10 +760,17 @@ describe('campaign sessions', () => {
     await waitForControl('setup-pair-map-input');
     chooseFile('setup-pair-map-input', new File([], late.name));
     await waitFor(() => expect(decode).toHaveBeenCalled());
-    await load(serializeCampaignDocument(campaign('New')));
+    const orientation = input('setup-orientation-select').value === 'flat-top' ? 'pointy-top' : 'flat-top';
+    if (action === 'campaign switch') {
+      await load(serializeCampaignDocument(campaign('New')));
+    } else {
+      fireEvent.change(input('setup-orientation-select'), { target: { value: orientation } });
+    }
     await act(async () => partner.resolve(late));
     expect(detect).not.toHaveBeenCalled();
     expect(late.revoke).toHaveBeenCalledTimes(1);
-    expect(flush().campaignName).toBe('New');
+    const saved = flush();
+    if (action === 'campaign switch') expect(saved.campaignName).toBe('New');
+    else expect(saved.grid.orientation).toBe(orientation);
   });
 });

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Review of Waves 1–4
+
+- Protect older browser saves against stale writes and stop damaged v11 imports before malformed keys, duplicate entities or invalid coordinates can cause silent data loss.
+- Keep manual calibration, origin and orientation changes when a pending grid scan finishes.
+- Use the center parent consistently for terrain at hex boundaries. Keep nested population overrides editable where one domain controls the remaining area.
+- Match the package's Node.js version range to the locked test runner, excluding Node.js 25.
+
 ## Unreleased — Wave 4, campaign calendar and map edges
 
 - Show whether a monthly turn will save a checkpoint. Stop calendar controls at the supported years (−9999 to 99999) without adding duplicate checkpoints or undo entries.

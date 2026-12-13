@@ -59,6 +59,7 @@ import {
   computeFreedomMorale,
   computeHexCarryingCapacity,
   computeUncarvedAreaPx2,
+  ownsFineProfile,
   consumeMinesInUncarvedPoly,
   makePolyEntry,
   mergeHalfDemographicsIntoWhole,
@@ -1505,9 +1506,7 @@ export function planDomainBigBrush(params: {
           if (ownedFrac <= 1e-6) continue;
 
           seenSlots.add(cand.slotId);
-          // Exclusively inside this domain (not straddling a neighbor) -> fully editable!
-          const isExclusivelyOwned = ownedFrac >= 1 - 1e-3;
-          const isReadOnlyShared = !isExclusivelyOwned;
+          const isReadOnlyShared = !ownsFineProfile(fineRes, cand.poly, ownedAreaPx2, carve1ForCoarse);
 
           const currentProfile = cand.profile;
           const capInfo = getFineCapInfo();

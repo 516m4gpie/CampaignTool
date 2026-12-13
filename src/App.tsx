@@ -754,14 +754,18 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [statusToast]);
 
-  const invalidateDetections = useCallback(() => {
+  const invalidateGridDetection = useCallback(() => {
     requests.current.grid++;
-    requests.current.settlements++;
     setIsDetectingGrid(false);
-    setIsRecognizingSettlements(false);
     setLastDetection(null);
     setDetectionError(null);
   }, []);
+
+  const invalidateDetections = useCallback(() => {
+    invalidateGridDetection();
+    requests.current.settlements++;
+    setIsRecognizingSettlements(false);
+  }, [invalidateGridDetection]);
 
   const beginCampaignSession = useCallback((reference: CampaignMapReference | null) => {
     requests.current.map++;
@@ -1590,8 +1594,16 @@ export function App() {
   }, []);
 
   const handleUpdateGridConfig = useCallback((patch: Partial<HexGridConfig>) => {
+    if ('orientation' in patch || 'originX' in patch || 'originY' in patch) {
+      invalidateGridDetection();
+    }
     setHexGridConfig((prev) => ({ ...prev, ...patch, hexMiles: 6 }));
-  }, []);
+  }, [invalidateGridDetection]);
+
+  const handleUpdateCalibration = useCallback((next: ScaleCalibration) => {
+    invalidateGridDetection();
+    setCalibration(next);
+  }, [invalidateGridDetection]);
 
   const handleToggleGrid = useCallback(() => {
     setHexGridConfig((prev) => ({ ...prev, visible: !prev.visible }));
@@ -3025,12 +3037,11 @@ export function App() {
   const handleMapClick = useCallback(
     (imagePoint: Point) => {
       if (interactionMode === 'pick-origin') {
-        setHexGridConfig((prev) => ({
-          ...prev,
+        handleUpdateGridConfig({
           visible: true,
           originX: Number(imagePoint.x.toFixed(1)),
           originY: Number(imagePoint.y.toFixed(1)),
-        }));
+        });
         setInteractionMode('select');
         return;
       }
@@ -3096,6 +3107,7 @@ export function App() {
     },
     [
       interactionMode,
+      handleUpdateGridConfig,
       handlePlaceEntity,
       createSettlementRecordAtPoint,
       createMineRecordAtPoint,
@@ -3704,7 +3716,7 @@ export function App() {
             onDetectFromPairedLocalUrl={handleDetectFromPairedLocalUrl}
             onDetectFromPairedFile={handleDetectFromPairedFile}
             onChangeConfig={handleUpdateGridConfig}
-            onChangeCalibration={setCalibration}
+            onChangeCalibration={handleUpdateCalibration}
             onChangeInteractionMode={setInteractionMode}
             onResetCalibrationPoints={() =>
               setCalibrationPoints({ pointA: null, pointB: null })

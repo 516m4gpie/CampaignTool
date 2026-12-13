@@ -4,6 +4,7 @@ import {
   type CampaignClockState,
 } from '../campaign/campaignClock';
 import {
+  hexKey,
   isHexRecordEmpty,
   isTerrainType,
   normalizeTags,
@@ -52,6 +53,7 @@ import {
   sanitizeRulerRecord,
 } from '../politics/rulers';
 import { normalizeRaceComposition } from '../simulation/demographics';
+import { hashFnv1a32 } from '../simulation/prng';
 import {
   DEFAULT_DEMOGRAPHIC_RULES,
   createDefaultDemographicRules,
@@ -1402,7 +1404,7 @@ function validateCampaignStructure(obj: Record<string, unknown>, version: number
     throw new Error(`Invalid v${version} campaign: expected ${field} to be ${expected}.`);
   }
 
-  function records(field: string, value: unknown) {
+  function records(field: string, value: unknown): asserts value is Record<string, unknown>[] {
     if (!Array.isArray(value) || !value.every(isRecord)) invalid(field, 'an array of records');
   }
 
@@ -1426,6 +1428,10 @@ function validateCampaignStructure(obj: Record<string, unknown>, version: number
     if (!isRecord(layer)) invalid(field, 'a hex map');
     for (const key in layer) {
       if (!isRecord(layer[key])) invalid(`${field}[${key}]`, 'a hex record');
+      if (version >= 11) {
+        const coord = parseHexKey(key);
+        if (!coord || hexKey(coord) !== key) invalid(`${field}[${key}]`, 'a canonical q,r key');
+      }
     }
   }
 
@@ -1434,7 +1440,23 @@ function validateCampaignStructure(obj: Record<string, unknown>, version: number
   if (version >= 4) arrays.push('domains', 'domainTerritories');
   if (version >= 7) arrays.push('mines');
   if (version >= 8) arrays.push('rulers');
-  for (const field of arrays) records(field, obj[field]);
+  for (const field of arrays) {
+    const entries = obj[field];
+    records(field, entries);
+    // Keep legacy ID migrations and territorial conflict resolution intact.
+    // In current saves, skipping duplicate or unlocatable entities loses data.
+    if (version < 11 || field === 'domainTerritories') continue;
+    const ids = new Set<string>();
+    const needsPoint = field === 'settlements' || field === 'features' || field === 'mines';
+    for (const [i, entry] of entries.entries()) {
+      const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+      if (!id || ids.has(id)) invalid(`${field}[${i}].id`, 'a unique nonempty ID');
+      ids.add(id);
+      if (needsPoint && (!Number.isFinite(entry.x) || !Number.isFinite(entry.y))) {
+        invalid(`${field}[${i}]`, 'a record with finite x and y coordinates');
+      }
+    }
+  }
 
   if (version >= 9) {
     const clock = obj.campaignClock;
@@ -1590,7 +1612,7 @@ export interface CampaignStartupLoad {
    * write would replace the unreadable entry.
    */
   failures: CampaignStorageReadFailure[];
-  /** Revision token present in storage at load time (`null` if none). */
+  /** Opaque revision of the current save, or `null` if that key was absent. */
   revision: string | null;
 }
 
@@ -1616,7 +1638,12 @@ export function embeddedCampaignRevision(raw: string | null): string | null {
 
 function revisionForSave(storage: Pick<Storage, 'getItem'>, raw: string | null): string | null {
   if (raw === null) return null;
-  return embeddedCampaignRevision(raw) ?? storage.getItem(CAMPAIGN_STORAGE_META_KEY);
+  const revision = embeddedCampaignRevision(raw);
+  if (revision !== null) return revision;
+  // Older writers could leave a missing or stale separate marker. Fingerprint
+  // only these payloads so a new legacy write differs even before its storage event.
+  const marker = storage.getItem(CAMPAIGN_STORAGE_META_KEY);
+  return `legacy:${marker ?? ''}:${raw.length}:${hashFnv1a32(raw)}`;
 }
 
 /** Let read failures propagate to the save error handler. They are not empty storage. */
@@ -1713,8 +1740,9 @@ export function saveCampaignToStorage(
   options: SaveCampaignOptions = {},
 ): CampaignSaveResult {
   try {
-    if (options.expectedRevision !== undefined && typeof storage.getItem === 'function') {
-      const stored = readStoredCampaignRevision(storage as Pick<Storage, 'getItem'>);
+    if (options.expectedRevision !== undefined) {
+      if (!storage.getItem) throw new Error('Cannot check the stored campaign revision.');
+      const stored = readStoredCampaignRevision({ getItem: storage.getItem.bind(storage) });
       if (stored !== options.expectedRevision) {
         return { ok: false, reason: 'conflict', storedRevision: stored };
       }

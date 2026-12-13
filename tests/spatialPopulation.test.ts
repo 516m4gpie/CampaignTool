@@ -191,6 +191,26 @@ it('does not reorient population profiles to match a repainted ownership boundar
   expect(brush(world, 'a', 50).hexLayers).toEqual(world.hexLayers);
 });
 
+it('keeps a nested 3-mile profile editable outside a 1-mile override', () => {
+  const layers = createEmptyMultiscaleLayers();
+  layers.hexes3mi['0,0'] = makeHex(0, 0, {
+    demographics: createDefaultHexDemographics(90, { explicitOverride: true }),
+  });
+  layers.hexes1mi['0,0'] = makeHex(0, 0, {
+    demographics: createDefaultHexDemographics(0, { explicitOverride: true }),
+  });
+  const world = setup(assignTerritoryPieces([], 'a', [{ coord: center, resolution: 6, part: full }]), layers);
+  // Only 8/9 of the stored 3-mile population counts. Losing 8 families removes 9 raw.
+  expectPopulation(world, [80, 0, 0, 0]);
+  const turn = applyMonthlyRuralDeltas(world, [{ domainId: 'a', deltaFamilies: -8 }]);
+  expect(turn.byDomain.get('a')).toEqual({ appliedDelta: -8, unallocatedDelta: 0 });
+  for (const { hexLayers } of [turn, brush(world, 'a', 72)]) {
+    expect(hexLayers.hexes3mi['0,0']?.demographics?.whole.ruralFamilies).toBe(81);
+    expect(hexLayers.hexes1mi).toEqual(layers.hexes1mi);
+    expectPopulation(reload({ ...world, hexLayers }), [72, 0, 0, 0]);
+  }
+});
+
 it('measures growth, loss and exhaustion across twenty partially owned hexes', () => {
   const world = carvedWorld(20);
   // Each stored family in this setup contributes 0.75. Use independent expected totals.
