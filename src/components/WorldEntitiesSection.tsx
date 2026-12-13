@@ -1127,6 +1127,7 @@ function FeatureEditorCard({
 // ---------------------------------------------------------------------------
 
 export interface HexSettlementsAndFeaturesSectionProps {
+  imageSize?: Size;
   coord: AxialCoord;
   activeResolution?: HexResolutionMiles;
   hexLayers?: MultiscaleHexLayers;
@@ -1164,6 +1165,7 @@ export interface HexSettlementsAndFeaturesSectionProps {
 }
 
 export function HexSettlementsAndFeaturesSection({
+  imageSize,
   coord,
   activeResolution = 6,
   hexLayers,
@@ -1353,6 +1355,7 @@ export function HexSettlementsAndFeaturesSection({
 
         {showRandomGenForm && hexLayers && hexGridConfig && calibration && onAddGeneratedFeatures && (
           <SingleHexFeatureGenerator
+            imageSize={imageSize}
             coord={coord}
             activeResolution={activeResolution}
             hexLayers={hexLayers}

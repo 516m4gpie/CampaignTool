@@ -48,6 +48,13 @@ export interface CampaignDate {
   year: number;
 }
 
+export const MIN_CAMPAIGN_YEAR = -9999;
+export const MAX_CAMPAIGN_YEAR = 99999;
+
+function clampYear(year: number): number {
+  return Math.max(MIN_CAMPAIGN_YEAR, Math.min(MAX_CAMPAIGN_YEAR, Math.trunc(year)));
+}
+
 export const DEFAULT_CAMPAIGN_DATE: Readonly<CampaignDate> = {
   day: 1,
   month: 1,
@@ -103,7 +110,7 @@ export function sanitizeCampaignDate(
   const obj = raw as Record<string, unknown>;
   const year =
     typeof obj.year === 'number' && Number.isFinite(obj.year)
-      ? Math.max(-9999, Math.min(99999, Math.trunc(obj.year)))
+      ? clampYear(obj.year)
       : fallback.year;
   const month =
     typeof obj.month === 'number' && Number.isFinite(obj.month)
@@ -137,7 +144,7 @@ export function sanitizeHistoricalCampaignDate(
   const obj = raw as Record<string, unknown>;
   const year =
     typeof obj.year === 'number' && Number.isFinite(obj.year)
-      ? Math.max(-9999, Math.min(99999, Math.trunc(obj.year)))
+      ? clampYear(obj.year)
       : fallback.year;
   const month =
     typeof obj.month === 'number' && Number.isFinite(obj.month)
@@ -180,7 +187,7 @@ export function parseCampaignDateInput(
   if (!Number.isFinite(day) || !Number.isFinite(month) || !Number.isFinite(year)) {
     return null;
   }
-  if (month < 1 || month > 12) return null;
+  if (year !== clampYear(year) || month < 1 || month > 12) return null;
   const maxDay = getDaysInMonth(year, month, calendarMode);
   if (day < 1 || day > maxDay) return null;
   return { day, month, year };
@@ -220,6 +227,7 @@ export function advanceCampaignDateByDays(
         day = 1;
         month += 1;
         if (month > 12) {
+          if (year === MAX_CAMPAIGN_YEAR) return { year, month: 12, day: dim };
           month = 1;
           year += 1;
         }
@@ -235,6 +243,7 @@ export function advanceCampaignDateByDays(
         remaining -= day;
         month -= 1;
         if (month < 1) {
+          if (year === MIN_CAMPAIGN_YEAR) return { year, month: 1, day: 1 };
           month = 12;
           year -= 1;
         }
@@ -259,7 +268,11 @@ export function advanceCampaignDateByMonths(
   const clean = sanitizeCampaignDate(date, calendarMode);
   if (steps === 0) return clean;
 
-  const totalMonths = clean.year * 12 + (clean.month - 1) + steps;
+  // Stop at the first/last supported month, retaining the day when possible.
+  const totalMonths = Math.max(
+    MIN_CAMPAIGN_YEAR * 12,
+    Math.min(MAX_CAMPAIGN_YEAR * 12 + 11, clean.year * 12 + clean.month - 1 + steps),
+  );
   const nextYear = Math.floor(totalMonths / 12);
   const nextMonth = totalMonths - nextYear * 12 + 1;
   const maxDay = getDaysInMonth(nextYear, nextMonth, calendarMode);
@@ -712,6 +725,14 @@ export function diffWorldSnapshots(
 export const MAX_CAMPAIGN_EVENTS = 1000;
 export const MAX_CAMPAIGN_SNAPSHOTS = 240;
 
+// Legacy records with no recorded calendar match only other legacy records.
+function sameRecordedDate(
+  a: Pick<CampaignEventRecord, 'date' | 'calendarMode'>,
+  b: Pick<CampaignEventRecord, 'date' | 'calendarMode'>,
+): boolean {
+  return a.calendarMode === b.calendarMode && areCampaignDatesEqual(a.date, b.date);
+}
+
 /**
  * Appends a Campaign Mode event to the chronicle.
  * If the latest event is an `'auto'` event on the same `dd-mm-yyyy` date with the same
@@ -728,7 +749,7 @@ export function appendCampaignEvent(
     last.source === 'auto' &&
     next.coalesceKey &&
     last.coalesceKey === next.coalesceKey &&
-    areCampaignDatesEqual(last.date, next.date)
+    sameRecordedDate(last, next)
   ) {
     const replaced = events.slice();
     replaced[replaced.length - 1] = { ...next, id: last.id };
@@ -741,14 +762,14 @@ export function appendCampaignEvent(
   return appended;
 }
 
-/** Appends or replaces a snapshot for the same `(date, label)` pair, keeping snapshots bounded. */
+/** Appends or replaces a snapshot for the same `(calendar, date, label)`, keeping snapshots bounded. */
 export function appendCampaignSnapshot(
   snapshots: readonly CampaignWorldSnapshot[],
   next: CampaignWorldSnapshot,
 ): CampaignWorldSnapshot[] {
   const nextList = snapshots.slice();
   const existingIdx = nextList.findIndex(
-    (s) => areCampaignDatesEqual(s.date, next.date) && s.label === next.label,
+    (s) => sameRecordedDate(s, next) && s.label === next.label,
   );
   const existing = existingIdx >= 0 ? nextList[existingIdx] : undefined;
   if (existing) {

@@ -1,10 +1,10 @@
 import type { MultiscaleHexLayers } from '../src/campaign/hexData';
-import { createDefaultHexRecord, type HexRecord } from '../src/campaign/hexData';
+import { createDefaultHexRecord, createEmptyMultiscaleLayers, type HexRecord } from '../src/campaign/hexData';
 import type { SettlementRecord } from '../src/campaign/worldEntities';
 import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID } from '../src/geometry/hexGrid';
-import type { DomainRecord, DomainTerritoryPiece, TerritoryTarget } from '../src/politics/domains';
+import { assignTerritoryPieces, type DomainRecord, type DomainTerritoryPiece, type TerritoryTarget } from '../src/politics/domains';
 import type { DemographicRulesConfig, SerfdomCounts } from '../src/simulation/demographicTypes';
-import { createDefaultRaceComposition } from '../src/simulation/demographicTypes';
+import { createDefaultHexDemographics, createDefaultRaceComposition, createDefaultRuralProfile } from '../src/simulation/demographicTypes';
 import type { DomainBigBrushRequest } from '../src/simulation/domainBigBrush';
 import { createDefaultDomainFiscalSettings } from '../src/simulation/economyTypes';
 import { scaleRuralProfileToFamilies } from '../src/simulation/moraleSimulation';
@@ -32,6 +32,22 @@ export function cell(
   part: TerritoryTarget['part'] = { kind: 'full' },
 ): TerritoryTarget {
   return { resolution, coord: { q, r }, part };
+}
+
+/** The fine west half inherits 120 families from a 480/0 split on the coarse cell. */
+export function asymmetricHoldings() {
+  let territories = assignTerritoryPieces([], 'a', [cell(6, 0, 0, westHalf)]);
+  territories = assignTerritoryPieces(territories, 'd', [cell(6, 0, 0, eastHalf)]);
+  territories = assignTerritoryPieces(territories, 'b', [cell(3, 0, 0, westHalf)]);
+  const hexLayers = createEmptyMultiscaleLayers();
+  const demographics = createDefaultHexDemographics(480);
+  demographics.halfOverrides = {
+    axis: 'vertical',
+    negative: { ...createDefaultRuralProfile(480), churchSharePct: 25 },
+    positive: createDefaultRuralProfile(0),
+  };
+  hexLayers.hexes6mi['0,0'] = makeHex(0, 0, { demographics });
+  return { territories, hexLayers };
 }
 
 export function makeHex(q: number, r: number, overrides: Partial<HexRecord> = {}): HexRecord {

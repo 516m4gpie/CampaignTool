@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import { formatSigned } from '../utils/formatters';
 import { DraftNumberInput } from './DraftNumberInput';
 import {
+  MAX_CAMPAIGN_YEAR,
   formatCampaignDate,
   type CampaignClockState,
   type WorkspaceMode,
@@ -103,7 +104,9 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
   const [rollNonce, setRollNonce] = useState(1);
   const [customSeed, setCustomSeed] = useState('');
   const [rulesExpanded, setRulesExpanded] = useState(false);
-  const [advanceMonthOnApply, setAdvanceMonthOnApply] = useState(isCampaignMode);
+  const [advanceRequested, setAdvanceMonthOnApply] = useState(isCampaignMode);
+  const lastMonth = clock.currentDate.year === MAX_CAMPAIGN_YEAR && clock.currentDate.month === 12;
+  const advanceMonthOnApply = isCampaignMode && !lastMonth && advanceRequested;
   useEffect(() => {
     setAdvanceMonthOnApply(isCampaignMode);
   }, [isCampaignMode]);
@@ -394,10 +397,17 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
           </div>
 
           <label className="toggle-row" htmlFor="turn-advance-month-toggle">
-            <span>Advance clock +1 month &amp; save checkpoint when applying turn</span>
+            <span>
+              {lastMonth
+                ? 'Clock at the last supported month'
+                : clock.autoSnapshotOnMonthAdvance
+                  ? 'Advance clock +1 month and save a checkpoint'
+                  : 'Advance clock +1 month (automatic checkpoints off)'}
+            </span>
             <input
               id="turn-advance-month-toggle"
               type="checkbox"
+              disabled={!isCampaignMode || lastMonth}
               checked={advanceMonthOnApply}
               onChange={(e) => setAdvanceMonthOnApply(e.target.checked)}
             />

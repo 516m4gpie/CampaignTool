@@ -15,6 +15,7 @@ import {
   loadCampaignStartup,
   serializeCampaignDocument,
 } from '../../src/persistence/campaignFile';
+import { asymmetricHoldings, makeDomain, makeSettlement } from '../fixtures';
 import { assignTerritoryPieces } from '../../src/politics/domains';
 import { computeRegionalDemographicsSummary } from '../../src/simulation/demographics';
 import { createDefaultHexDemographics, createDefaultRuralProfile } from '../../src/simulation/demographicTypes';
@@ -555,6 +556,102 @@ describe('campaign sessions', () => {
     fireEvent.change(field, { target: { value: '' } });
     fireEvent.blur(field);
     expect(flush().hexes3mi['0,0']?.landValue?.landValueOverride).toBeNull();
+  });
+
+  it('preserves split holdings and tribute through edit, undo, redo, export, reload and a turn', async () => {
+    const { hexLayers, territories } = asymmetricHoldings();
+    const doc = createInitialCampaignDocument({
+      ...hexLayers,
+      domains: [
+        makeDomain('a', 'Liege'),
+        makeDomain('b', 'Vassal', { liegeDomainId: 'a' }),
+        makeDomain('d', 'East'),
+      ],
+      domainTerritories: territories,
+      settlements: [makeSettlement('town', 42, 122, 50, { settlementType: 'hamlet' })],
+    });
+    doc.campaignClock.workspaceMode = 'campaign';
+    doc.campaignClock.autoSnapshotOnMonthAdvance = true;
+    start(doc);
+
+    const check = (urban: number, rural: number, tribute: number) => {
+      const current = flush();
+      expect(current.settlements[0]?.urbanFamilies).toBe(urban);
+      expect(current.hexes6mi['0,0']?.demographics?.halfOverrides?.negative.ruralFamilies).toBe(480);
+      expect(current.domains.find((d) => d.id === 'b')?.liegeDomainId).toBe('a');
+      const region = computeRegionalDemographicsSummary(
+        current.domains, current.domainTerritories, current.settlements, current,
+        current.grid, current.calibration, current.demographicRules,
+      );
+      expect(region.totalFamilies).toBeCloseTo(360 + rural + urban, 6);
+      const select = (name: string) => fireEvent.click(screen.getByText(name, { selector: '.domain-list-name' }));
+      select('East');
+      expect(input('domain-demo-rural').textContent).toBe('0');
+      select('Vassal');
+      expect(input('domain-demo-rural').textContent).toBe(String(rural));
+      expect(input('domain-demo-urban').textContent).toBe(String(urban));
+      expect(input('ledger-tribute-out').textContent).toBe(`${tribute} gp`);
+      select('Liege');
+      expect(input('domain-demo-rural').textContent).toBe('360');
+      expect(input('ledger-tribute-in').textContent).toBe(`${tribute} gp`);
+      expect(input('domains-panel').textContent).toContain(`Actual tribute received: ${tribute} gp/mo`);
+      return current;
+    };
+
+    await openDrawer('open-domains-panel-btn');
+    check(50, 120, 320);
+    await openDrawer('open-settlements-panel-btn');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(input('stl-fam-town'), { target: { value: '100' } });
+    await openDrawer('open-domains-panel-btn');
+    check(100, 120, 460);
+    fireEvent.click(screen.getByTitle('Undo (Ctrl+Z)'));
+    check(50, 120, 320);
+    fireEvent.click(screen.getByTitle('Redo (Ctrl+Y)'));
+    check(100, 120, 460);
+
+    // Capture the actual download and feed those same bytes into the file input.
+    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:campaign');
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    fireEvent.click(input('topbar-save-json-btn'));
+    const exported = url.mock.calls[0]![0] as Blob;
+    await load(await exported.text());
+    expect((await waitForControl('domains-panel')).textContent).toContain('Liege');
+    expect(screen.getByTitle('Undo (Ctrl+Z)').hasAttribute('disabled')).toBe(true);
+    check(100, 120, 460);
+
+    await openDrawer('topbar-monthly-turn-btn');
+    expect(screen.getByLabelText(/Advance clock.*save a checkpoint/)).toBeTruthy();
+    for (const id of ['a', 'b', 'd']) {
+      const delta = input(`turn-final-delta-${id}`);
+      fireEvent.focus(delta);
+      fireEvent.change(delta, { target: { value: id === 'b' ? '60' : '0' } });
+      fireEvent.blur(delta);
+    }
+    fireEvent.click(input('apply-monthly-turn-btn'));
+    await openDrawer('open-domains-panel-btn');
+    const resolved = check(100, 180, 530);
+    const checkpoint = resolved.campaignClock.snapshots.at(-1)!;
+    expect(checkpoint.date).toEqual({ day: 1, month: 2, year: 1028 });
+    expect(checkpoint.totalFamilies).toBeCloseTo(640);
+    expect(checkpoint.domains.find((d) => d.domainId === 'b')?.ruralFamilies).toBeCloseTo(180);
+    expect(resolved.hexes3mi['0,0']?.demographics?.halfOverrides?.positive.ruralFamilies).toBe(0);
+  });
+
+  it('advances without a checkpoint when automatic snapshots are off and stops at the last month', async () => {
+    const doc = campaign();
+    doc.campaignClock.autoSnapshotOnMonthAdvance = false;
+    doc.campaignClock.currentDate = { day: 1, month: 11, year: 99999 };
+    start(doc);
+    await openDrawer('topbar-monthly-turn-btn');
+    expect(screen.getByLabelText(/automatic checkpoints off/)).toBeTruthy();
+    expect(input('turn-advance-month-toggle').checked).toBe(true);
+    fireEvent.click(input('apply-monthly-turn-btn'));
+    expect(flush().campaignClock).toMatchObject({
+      currentDate: { day: 1, month: 12, year: 99999 }, snapshots: [],
+    });
+    expect(input('turn-advance-month-toggle').disabled).toBe(true);
+    expect(input('turn-advance-month-toggle').checked).toBe(false);
   });
 
   it('keeps drafts on failure and discards them on a successful reload', async () => {

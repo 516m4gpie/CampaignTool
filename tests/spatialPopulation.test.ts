@@ -18,7 +18,6 @@ import { assignTerritoryPieces, sanitizeDomainRecord, type DomainTerritoryPiece 
 import {
   createDefaultDemographicRules,
   createDefaultHexDemographics,
-  createDefaultRuralProfile,
 } from '../src/simulation/demographicTypes';
 import {
   computeDomainDemographics,
@@ -34,7 +33,7 @@ import {
 } from '../src/simulation/domainBigBrush';
 import { evaluateHexLandValue } from '../src/simulation/economy';
 import { applyMonthlyRuralDeltas } from '../src/simulation/moraleSimulation';
-import { brushRequest, makeHex } from './fixtures';
+import { asymmetricHoldings, brushRequest, makeHex } from './fixtures';
 
 const baseConfig = ARRAT_DEFAULT_HEX_GRID;
 const calibration = ARRAT_DEFAULT_CALIBRATION;
@@ -93,21 +92,11 @@ function brush(world: World, domainId: string, targetRuralFamilies: number) {
 }
 
 function splitWorld(twoFineOwners = false) {
-  let territories = assignTerritoryPieces([], 'a', [{ coord: center, resolution: 6, part: west }]);
-  territories = assignTerritoryPieces(territories, 'd', [{ coord: center, resolution: 6, part: east }]);
-  territories = assignTerritoryPieces(territories, 'b', [{ coord: center, resolution: 3, part: west }]);
-  if (twoFineOwners) {
-    territories = assignTerritoryPieces(territories, 'c', [{ coord: center, resolution: 3, part: east }]);
-  }
-  const layers = createEmptyMultiscaleLayers();
-  const demo = createDefaultHexDemographics(480);
-  demo.halfOverrides = {
-    axis: 'vertical',
-    negative: { ...createDefaultRuralProfile(480), churchSharePct: 25 },
-    positive: createDefaultRuralProfile(0),
-  };
-  layers.hexes6mi['0,0'] = { ...createDefaultHexRecord(center), demographics: demo };
-  return setup(territories, layers);
+  const { territories, hexLayers } = asymmetricHoldings();
+  const holdings = twoFineOwners
+    ? assignTerritoryPieces(territories, 'c', [{ coord: center, resolution: 3, part: east }])
+    : territories;
+  return setup(holdings, hexLayers);
 }
 
 function carvedWorld(count: number) {

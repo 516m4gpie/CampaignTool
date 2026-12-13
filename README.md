@@ -22,7 +22,7 @@ Local, single-user GM application for the C1028 (Arrat) ACKS II campaign, suppor
 
 ### Prerequisites
 
-- **Node.js 20 LTS or newer** (includes `npm`).
+- **Node.js 22 LTS (22.13 or later in 22.x) or Node.js 24 LTS**, with `npm`. Tested with Node.js 24.24.0. The locked Vitest release skips Node.js 25.
   - **Windows (no WSL required):** Install the official Windows `.msi` installer from [nodejs.org](https://nodejs.org/).
   - **macOS / Linux:** Install via [nodejs.org](https://nodejs.org/), your system package manager, or a version manager (`nvm`, `fnm`, etc.).
 - **Git** (optional if downloading a ZIP archive of the repository).
@@ -31,7 +31,7 @@ Local, single-user GM application for the C1028 (Arrat) ACKS II campaign, suppor
 Verify your Node.js and npm versions:
 
 ```bash
-node -v   # v20.x or newer
+node -v   # v22.13+ within 22.x, or v24.x
 npm -v
 ```
 

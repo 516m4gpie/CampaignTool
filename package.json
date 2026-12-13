@@ -2,6 +2,9 @@
   "name": "c1028-campaign-tool",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": "^22.13.0 || >=24.0.0"
+  },
   "description": "Local single-user ACKS II multiscale political map, domain management, demographics, and economic simulator",
   "type": "module",
   "scripts": {

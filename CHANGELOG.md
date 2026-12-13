@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Wave 4, campaign calendar and map edges
+
+- Show whether a monthly turn will save a checkpoint. Stop calendar controls at the supported years (−9999 to 99999) without adding duplicate checkpoints or undo entries.
+- Preserve snapshots and chronicle events recorded on the same numeric date in different calendars. Older entries without a calendar remain separate.
+- Keep generated features within both the image and their assigned hex, including partially visible cells.
+- Document Node.js 22.13+ in the 22.x line and Node.js 24 LTS. Exercise a split holding, settlement and vassal tribute through editing, undo, redo, JSON export, reload and a monthly turn.
+
 ## Unreleased — Wave 3, tribute and map tools
 
 - Use the same tribute calculation for the ledger, vassal payments and realm totals. Show resident families separately from the tribute base.

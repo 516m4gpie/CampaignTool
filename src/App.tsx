@@ -20,6 +20,7 @@ import {
 import {
   advanceCampaignDateByDays,
   advanceCampaignDateByMonths,
+  areCampaignDatesEqual,
   appendCampaignEvent,
   appendCampaignSnapshot,
   captureWorldSnapshot,
@@ -1033,6 +1034,7 @@ export function App() {
     setWorldHistory((prev) => {
       const prevClock = prev.present.campaignClock;
       const nextDate = advanceCampaignDateByDays(prevClock.currentDate, days, prevClock.calendarMode);
+      if (areCampaignDatesEqual(nextDate, prevClock.currentDate)) return prev;
       const nextClock: CampaignClockState =
         prevClock.workspaceMode === 'generative'
           ? { ...prevClock, currentDate: nextDate, startDate: nextDate }
@@ -1056,6 +1058,7 @@ export function App() {
           months,
           prevClock.calendarMode,
         );
+        if (areCampaignDatesEqual(nextDate, prevClock.currentDate)) return prev;
         if (prevClock.workspaceMode === 'generative') {
           return pushHistoryState(prev, {
             ...prev.present,
@@ -1326,7 +1329,7 @@ export function App() {
         // 2. Recompute post-turn checkpoint directly from the committed post-turn world
         // so family counts AND fiscal revenues/net income match a manual snapshot identically.
         let nextSnapshots = prevClock.snapshots;
-        if (payload.advanceMonthOnApply && prevClock.autoSnapshotOnMonthAdvance) {
+        if (!areCampaignDatesEqual(nextDate, prevClock.currentDate) && prevClock.autoSnapshotOnMonthAdvance) {
           const postDomainDemo = computeDomainDemographics(
             nextDomains,
             world.domainTerritories,
@@ -1421,7 +1424,7 @@ export function App() {
           prepared.totalAppliedRuralDelta >= 0 ? '+' : ''
         }${prepared.totalAppliedRuralDelta.toLocaleString()} rural fam${
           prepared.totalUnallocated > 0 ? ` · ${prepared.totalUnallocated.toLocaleString()} absolute residual` : ''
-        }${payload.advanceMonthOnApply ? '; advanced +1 month' : ''}).`,
+        }${!areCampaignDatesEqual(prepared.nextWorld.campaignClock.currentDate, curWorld.campaignClock.currentDate) ? '; advanced +1 month' : ''}).`,
       );
     },
     [hexGridConfig, calibration],

@@ -1131,6 +1131,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
             {/* Settlements & Geographical Features on Single Selected Hex */}
             {isSingle && singleView && (
               <HexSettlementsAndFeaturesSection
+                imageSize={imageSize}
                 key={`${activeResolution}:${singleView.key}`}
                 coord={singleView.coord}
                 activeResolution={activeResolution}

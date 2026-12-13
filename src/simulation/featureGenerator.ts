@@ -15,13 +15,15 @@ import {
 } from '../campaign/worldEntities';
 import {
   computeHexMetrics,
+  getHexVertices,
   hexToImagePoint,
   imagePointToHex,
   type AxialCoord,
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
-import type { Size } from '../map/viewport';
+import { clipConvexPolygon } from '../geometry/polygonIntersection';
+import type { Point, Size } from '../map/viewport';
 import { gridConfigForResolution, resolveHexAtResolution } from '../geometry/multiscale';
 import {
   findDirectDomainAtPoint,
@@ -655,7 +657,20 @@ function resolveHexStockingClass(
   return hexRecord.civilized ? 'civilized' : 'unsettled';
 }
 
+// Save files store marker positions to a tenth of a pixel. Test the final
+// rounded point so a reload cannot move a marker into the neighboring hex.
+function markerPoint(point: Point, size?: Size): Point {
+  const x = Math.round(point.x * 10) / 10;
+  const y = Math.round(point.y * 10) / 10;
+  if (!size) return { x, y };
+  return {
+    x: Math.max(0, Math.min(x, size.width)),
+    y: Math.max(0, Math.min(y, size.height)),
+  };
+}
+
 function materializeDraftsOnHex(params: {
+  imageSize?: Size;
   drafts: readonly GeneratedFeatureDraft[];
   coord: AxialCoord;
   resolution: HexResolutionMiles;
@@ -679,6 +694,27 @@ function materializeDraftsOnHex(params: {
 
   const cfg = gridConfigForResolution(baseConfig, resolution);
   const center = hexToImagePoint(coord, cfg, calibration);
+  const { imageSize } = params;
+  let anchor = center;
+  const inTarget = (p: Point) => {
+    const cell = imagePointToHex(p, cfg, calibration);
+    return cell.q === coord.q && cell.r === coord.r;
+  };
+  if (imageSize && (center.x < 0 || center.x > imageSize.width ||
+      center.y < 0 || center.y > imageSize.height)) {
+    // Selected and edited cells may have only a corner on the map. The
+    // vertex average of a convex intersection is an interior fallback.
+    const { width, height } = imageSize;
+    const clipped = clipConvexPolygon(getHexVertices(coord, cfg, calibration), [
+      { x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height },
+    ]);
+    if (!clipped.length) return [];
+    anchor = markerPoint({
+      x: clipped.reduce((sum, p) => sum + p.x, 0) / clipped.length,
+      y: clipped.reduce((sum, p) => sum + p.y, 0) / clipped.length,
+    }, imageSize);
+    if (!inTarget(anchor)) return [];
+  }
   const { radiusPx } = computeHexMetrics(cfg.hexMiles, calibration.pixelsPerMile);
   const safeMaxRadius = Math.max(0, Math.min(34, radiusPx * 0.42));
   const baseAngle = rng() * Math.PI * 2;
@@ -692,8 +728,13 @@ function materializeDraftsOnHex(params: {
         : baseAngle + (slotNum / Math.max(totalCount, 1)) * Math.PI * 2;
     const ringFactor = totalCount <= 1 ? 0.22 : 0.45 + (slotNum % 2) * 0.35;
     const rPx = Math.min(safeMaxRadius, safeMaxRadius * ringFactor);
-    const x = Math.round((center.x + Math.cos(angle) * rPx) * 10) / 10;
-    const y = Math.round((center.y + Math.sin(angle) * rPx) * 10) / 10;
+    const point = markerPoint({
+      x: anchor.x + Math.cos(angle) * rPx,
+      y: anchor.y + Math.sin(angle) * rPx,
+    }, imageSize);
+    // For on-map centers the bounded ring is already inside the inscribed
+    // circle and clamping to the map can only bring the point closer.
+    const { x, y } = anchor === center || inTarget(point) ? point : anchor;
     return {
       id: `ftr-gen-${seedPrefix}-${resolution}-${coord.q}_${coord.r}-${idx + 1}`,
       name: draft.name,
@@ -735,6 +776,7 @@ export interface SingleHexFeatureGenPlan {
 
 export function planSingleHexFeatureGeneration(params: {
   request: SingleHexFeatureGenRequest;
+  imageSize?: Size;
   hexLayers: MultiscaleHexLayers;
   existingFeatures: readonly GeoFeatureRecord[];
   domains: readonly DomainRecord[];
@@ -818,6 +860,7 @@ export function planSingleHexFeatureGeneration(params: {
   const existingIds = new Set(existingFeatures.map((f) => f.id));
   const seedTag = shortSeedHash(`${hexSeed}:${existingCount}`);
   const features = materializeDraftsOnHex({
+    imageSize: params.imageSize,
     drafts,
     coord,
     resolution,
@@ -1108,9 +1151,9 @@ export function planBulkOutlandsFeatureGeneration(params: {
     }
 
     if (drafts.length === 0) continue;
-    stockedHexCount += 1;
 
     const created = materializeDraftsOnHex({
+      imageSize,
       drafts,
       coord,
       resolution: 6,
@@ -1121,6 +1164,8 @@ export function planBulkOutlandsFeatureGeneration(params: {
       rng,
     });
 
+    if (!created.length) continue;
+    stockedHexCount += 1;
     for (const ftr of created) {
       let candidateId = ftr.id;
       let suffix = featuresToCreate.length + 1;

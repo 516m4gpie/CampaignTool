@@ -29,6 +29,7 @@ function nextRandomSeed(prefix: string): string {
 // ---------------------------------------------------------------------------
 
 export interface SingleHexFeatureGeneratorProps {
+  imageSize?: Size;
   coord: AxialCoord;
   activeResolution: HexResolutionMiles;
   hexLayers: MultiscaleHexLayers;
@@ -42,6 +43,7 @@ export interface SingleHexFeatureGeneratorProps {
 }
 
 export function SingleHexFeatureGenerator({
+  imageSize,
   coord,
   activeResolution,
   hexLayers,
@@ -64,6 +66,7 @@ export function SingleHexFeatureGenerator({
   const plan = useMemo(
     () =>
       planSingleHexFeatureGeneration({
+        imageSize,
         request: {
           coord,
           resolution: activeResolution,
@@ -81,6 +84,7 @@ export function SingleHexFeatureGenerator({
         calibration,
       }),
     [
+      imageSize,
       coord,
       activeResolution,
       seed,

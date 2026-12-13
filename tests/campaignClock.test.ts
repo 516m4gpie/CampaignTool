@@ -101,6 +101,24 @@ describe('calendar', () => {
     ).toBe(360);
   });
 
+  it('stops at the persisted year limits in both calendars', () => {
+    expect(parseCampaignDateInput('01-01--10000')).toBeNull();
+    expect(parseCampaignDateInput('01-01-100000')).toBeNull();
+    for (const calendar of ['standard', 'fantasy_30'] as const) {
+      const first = { day: 1, month: 1, year: -9999 };
+      const last = { day: calendar === 'standard' ? 31 : 30, month: 12, year: 99999 };
+      for (const [date, direction] of [[first, -1], [last, 1]] as const) {
+        expect(parseCampaignDateInput(formatCampaignDate(date), calendar)).toEqual(date);
+        expect(advanceCampaignDateByDays(date, direction, calendar)).toEqual(date);
+        expect(advanceCampaignDateByMonths(date, direction * 12, calendar)).toEqual(date);
+        const doc = createInitialCampaignDocument();
+        doc.campaignClock.calendarMode = calendar;
+        doc.campaignClock.currentDate = advanceCampaignDateByDays(date, direction * 365, calendar);
+        expect(parseAndMigrateCampaignDocument(serializeCampaignDocument(doc)).campaignClock.currentDate).toEqual(date);
+      }
+    }
+  });
+
   it('retains historical dates and transitional domains when switching calendars', () => {
     const doc = createInitialCampaignDocument({ campaignName: 'Calendar Test' });
     const clock = createDefaultCampaignClockState();
@@ -275,6 +293,12 @@ describe('history', () => {
     const snaps = appendCampaignSnapshot(appendCampaignSnapshot([], s2), s1);
     expect(snaps.map((s) => s.id)).toEqual(['snp-1', 'snp-2']);
 
+    let history = [s1]; // Legacy snapshot without a recorded calendar.
+    for (const calendarMode of ['standard', 'fantasy_30', 'standard'] as const) {
+      history = appendCampaignSnapshot(history, { ...s1, calendarMode, id: calendarMode });
+    }
+    expect(history.map((s) => s.id)).toEqual(['snp-1', 'standard', 'fantasy_30']);
+
     const sanitized = sanitizeCampaignClockState({
       workspaceMode: 'invalid',
       currentDate: { day: 99, month: 2, year: 1027 },
@@ -306,6 +330,11 @@ describe('history', () => {
     expect(hexSelectionKey(6, [a, b])).not.toBe(hexSelectionKey(3, [a, b]));
 
     const liege = 'domain:dom-1:liegeDomainId';
+    let calendars = appendCampaignEvent([], edit('legacy', '', liege));
+    for (const calendarMode of ['standard', 'fantasy_30', 'fantasy_30'] as const) {
+      calendars = appendCampaignEvent(calendars, { ...edit(calendarMode, '', liege), calendarMode });
+    }
+    expect(calendars.map((e) => e.id)).toEqual(['legacy', 'standard', 'fantasy_30']);
     const ruler = 'domain:dom-1:rulerId';
     let events = appendCampaignEvent([], edit('e1', 'Allegiance → Empire', liege));
     events = appendCampaignEvent(events, edit('e2', 'Ruler → Baron Vane', ruler));

@@ -355,6 +355,37 @@ describe('map generation', () => {
     }
   });
 
+  it('keeps generated markers inside the map and their hex at every edge', () => {
+    const imageSize = { width: 200, height: 160 };
+    const shared = {
+      imageSize,
+      calibration: CALIBRATION,
+      hexLayers: createEmptyMultiscaleLayers(),
+      existingFeatures: [], domains: [], territories: [],
+    };
+    const common = { seed: 'edge', includeLairs: true, claimedPolicy: 'unsettled_full' as const };
+    const coord = { q: 0, r: 0 };
+    for (const orientation of ['flat-top', 'pointy-top'] as const) {
+      for (const [originX, originY] of [[0, 0], [200, 0], [0, 160], [200, 160], [-50, 80]] as const) {
+        const baseConfig = { ...BASE_GRID, orientation, originX, originY };
+        const single = planSingleHexFeatureGeneration({
+          ...shared, baseConfig,
+          request: { ...common, mode: 'single_feature', coord, resolution: 6 },
+        });
+        const bulk = planBulkOutlandsFeatureGeneration({
+          ...shared, baseConfig,
+          request: { ...common, scope: 'selected_outlands', selectedCoords: [coord], skipWaterHexes: true },
+        });
+        expect(single.features.length).toBeGreaterThan(0);
+        expect(bulk.stockedHexCount).toBe(1);
+        for (const f of [...single.features, ...bulk.featuresToCreate]) {
+          expect(f.x >= 0 && f.x <= imageSize.width && f.y >= 0 && f.y <= imageSize.height).toBe(true);
+          expect(getEntityHexCoord(f, baseConfig, 6, CALIBRATION)).toEqual(coord);
+        }
+      }
+    }
+  });
+
   it('enumerates edge cells without duplicates', () => {
     const mapHexes = enumerateMapHexesInBounds(
       { width: 600, height: 600 },
