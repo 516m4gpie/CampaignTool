@@ -23,10 +23,37 @@ import {
   detectRedLabelClustersFromRgba,
   matchClustersToSettlementCandidates,
 } from '../src/geometry/settlementDetector';
+import {
+  createInitialCampaignDocument,
+  parseAndMigrateCampaignDocument,
+  serializeCampaignDocument,
+} from '../src/persistence/campaignFile';
 import { hitTestWorldEntity } from '../src/map/canvasRenderer';
 import { createDefaultMineRecord } from '../src/simulation/mining';
 
 describe('settlements', () => {
+  it('matches generic detections one-to-one after insertions, GM edits and reloads', () => {
+    const scan = (...xs: number[]) => xs.map((x, i) => ({
+      slug: `detected-${i + 1}`, name: `Detected Settlement #${i + 1}`,
+      position: { x, y: 120 }, recognized: false, visualHint: 'village' as const,
+    }));
+    const first = mergeRecognizedSettlements([], scan(500, 900)).merged;
+    expect(first[0]!.id).not.toMatch(/^stl-map-detected/);
+    const edited = { ...first[0]!, name: 'Capital', tags: [], x: 230, notes: 'GM notes' };
+    const legacy = { ...first[1]!, id: 'stl-map-detected-2', detectionAnchor: undefined };
+    const doc = createInitialCampaignDocument({ settlements: [edited, legacy] });
+    const saved = parseAndMigrateCampaignDocument(serializeCampaignDocument(doc)).settlements;
+    const second = mergeRecognizedSettlements(saved, scan(100, 502, 900));
+    expect(second.addedCount).toBe(1);
+    expect(second.merged[0]).toMatchObject(edited);
+    expect(second.merged.map((s) => s.x)).toEqual([230, 900, 100]);
+    expect(mergeRecognizedSettlements(second.merged, scan(899, 99)).merged).toEqual(second.merged);
+    const close = mergeRecognizedSettlements([], scan(100, 190)).merged;
+    expect(mergeRecognizedSettlements(close, scan(155, 250)).addedCount).toBe(0);
+    expect(mergeRecognizedSettlements(close, scan(100, 150, 190)).addedCount).toBe(1);
+  });
+
+
   it('classifies the lower and upper boundaries of each settlement tier', () => {
     const tiers = [
       ['hamlet', -10, NaN, 0, 74],

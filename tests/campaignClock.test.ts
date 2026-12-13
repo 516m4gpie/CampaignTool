@@ -13,8 +13,7 @@ import {
   sanitizeCampaignClockState,
 } from '../src/campaign/campaignClock';
 import {
-  DEFAULT_HISTORY_LIMIT,
-  commitGestureHistoryState,
+  pushHistoryState,
   createHistoryState,
   redoHistoryState,
   undoHistoryState,
@@ -24,7 +23,18 @@ import {
   parseAndMigrateCampaignDocument,
   serializeCampaignDocument,
 } from '../src/persistence/campaignFile';
-import { sanitizeDomainRecord } from '../src/politics/domains';
+import {
+  commitTerritoryEdit,
+  hexSelectionKey,
+  moveWorldEntity,
+  placeWorldEntity,
+  type EntityPlacement,
+} from '../src/campaign/worldEdits';
+import type { CampaignWorldState } from '../src/campaign/worldEntities';
+import { hexToImagePoint } from '../src/geometry/hexGrid';
+import { createDefaultMineRecord } from '../src/simulation/mining';
+import { arratGrid, cell, makeSettlement } from './fixtures';
+import { assignTerritoryPieces, sanitizeDomainRecord, unassignTerritoryPieces } from '../src/politics/domains';
 import { type DomainDemographicSummary } from '../src/simulation/demographicTypes';
 import { createDefaultDomainFiscalSettings, type DomainFiscalLedger } from '../src/simulation/economyTypes';
 
@@ -290,6 +300,11 @@ describe('history', () => {
         coalesceKey,
       };
     }
+    const [a, b, c] = [cell(6).coord, cell(6, 1).coord, cell(6, 2).coord] as const;
+    expect(hexSelectionKey(6, [a, b])).toBe(hexSelectionKey(6, [b, a]));
+    expect(hexSelectionKey(6, [a, b])).not.toBe(hexSelectionKey(6, [b, c]));
+    expect(hexSelectionKey(6, [a, b])).not.toBe(hexSelectionKey(3, [a, b]));
+
     const liege = 'domain:dom-1:liegeDomainId';
     const ruler = 'domain:dom-1:rulerId';
     let events = appendCampaignEvent([], edit('e1', 'Allegiance → Empire', liege));
@@ -304,46 +319,69 @@ describe('history', () => {
     expect(events).toHaveLength(4);
   });
 
-  it('groups a 175-piece brush drag into 1 undo step without exceeding the 50-step limit, and is StrictMode-safe', () => {
-    interface State {
-      pieces: number[];
+  function world(): CampaignWorldState {
+    const doc = createInitialCampaignDocument();
+    doc.campaignClock.workspaceMode = 'campaign';
+    doc.campaignClock.autoLogEditsInCampaignMode = true;
+    return { ...doc, hexLayers: doc };
+  }
+
+  it('records creation and drop together with each marker, including its link and undo', () => {
+    const origin = cell(6).coord;
+    const { x, y } = hexToImagePoint(origin, ...arratGrid);
+    const to = hexToImagePoint(cell(6, 2).coord, ...arratGrid);
+    const placements: EntityPlacement[] = [
+      { kind: 'settlement', record: makeSettlement('town', x, y, 100) },
+      { kind: 'mine', record: createDefaultMineRecord({ id: 'mine', x, y, depositType: 'iron' }) },
+      { kind: 'feature', record: {
+        id: 'ruin', x, y, category: 'valuable', name: 'Ruin', subtypeId: 'valuable:ruin',
+        subtypeLabel: 'Ruin', tags: [], customColor: null, notes: '',
+      } },
+    ];
+    for (const placement of placements) {
+      const initial = world();
+      const entity = { kind: placement.kind, id: placement.record.id };
+      const placed = placeWorldEntity(initial, placement, 6, origin);
+      expect(moveWorldEntity(placed, entity, { x, y }, 6, ...arratGrid)).toBe(placed);
+      const moved = moveWorldEntity(placed, entity, to, 6, ...arratGrid);
+      const events = sanitizeCampaignClockState(moved.campaignClock).events;
+      expect(events.map((e) => e.hexKey)).toEqual(['0,0', '2,0']);
+      for (const event of events) expect(event).toHaveProperty(`${entity.kind}Id`, entity.id);
+      expect(moved[`${entity.kind}s`][0]).toMatchObject(to);
+      const history = pushHistoryState(pushHistoryState(createHistoryState(initial), placed), moved);
+      const undone = undoHistoryState(history);
+      expect(undone.present).toBe(placed);
+      expect(undoHistoryState(undone).present).toBe(initial);
+      initial.campaignClock.autoLogEditsInCampaignMode = false;
+      expect(placeWorldEntity(initial, placement, 6, origin).campaignClock.events).toHaveLength(0);
     }
-    const initial: State = { pieces: [] };
+  });
+
+  it('summarizes all batches once per stroke and undoes the territory and event together', () => {
+    const initial = world();
     let history = createHistoryState(initial);
-
-    // Start brush stroke: capture pre-drag baseline
-    const baseline = history.present;
-    for (let i = 1; i <= 175; i += 1) {
-      const next: State = { pieces: [...history.present.pieces, i] };
-      // Simulate React StrictMode invoking the updater twice with the same prev state
-      const strictPass1 = commitGestureHistoryState(history, next, baseline, DEFAULT_HISTORY_LIMIT);
-      const strictPass2 = commitGestureHistoryState(history, next, baseline, DEFAULT_HISTORY_LIMIT);
-      expect(strictPass2).toEqual(strictPass1);
-      history = strictPass1;
+    const stroke = { baseline: initial, eventId: 'brush-1' };
+    const cells = Array.from({ length: 175 }, (_, q) => cell(6, q));
+    for (const batch of [cells.slice(0, 100), cells.slice(90)]) {
+      const domainTerritories = assignTerritoryPieces(history.present.domainTerritories, 'a', batch);
+      const next = { ...history.present, domainTerritories };
+      const commit = () => commitTerritoryEdit(history, next, 'assign', 'a', stroke);
+      const firstPass = commit();
+      expect(commit()).toEqual(firstPass);
+      history = firstPass;
     }
-
-    expect(history.present.pieces).toHaveLength(175);
     expect(history.past).toHaveLength(1);
-
-    // One Undo removes all 175 pieces
+    expect(history.present.domainTerritories).toHaveLength(175);
+    expect(history.present.campaignClock.events).toMatchObject([{ id: 'brush-1', details: 'Changed 175 hexes' }]);
     const undone = undoHistoryState(history);
-    expect(undone.present.pieces).toEqual([]);
-    expect(undone.past).toHaveLength(0);
-
-    // One Redo restores all 175 pieces
-    const redone = redoHistoryState(undone);
-    expect(redone.present.pieces).toHaveLength(175);
-
-    // A second distinct brush gesture pushes a second independent undo step
-    const baseline2 = redone.present;
-    let afterSecond = commitGestureHistoryState(redone, { pieces: [...redone.present.pieces, 176] }, baseline2);
-    afterSecond = commitGestureHistoryState(
-      afterSecond,
-      { pieces: [...afterSecond.present.pieces, 177] },
-      baseline2,
-    );
-    expect(afterSecond.past).toHaveLength(2);
-    expect(undoHistoryState(afterSecond).present.pieces).toHaveLength(175);
-    expect(undoHistoryState(undoHistoryState(afterSecond)).present.pieces).toHaveLength(0);
+    expect(undone.present).toBe(initial);
+    expect(redoHistoryState(undone).present).toBe(history.present);
+    const erase = { baseline: history.present, eventId: 'brush-2' };
+    for (const batch of [cells.slice(0, 5), cells.slice(4, 8)]) {
+      const domainTerritories = unassignTerritoryPieces(history.present.domainTerritories, batch);
+      history = commitTerritoryEdit(history, { ...history.present, domainTerritories }, 'unassign', undefined, erase);
+    }
+    expect(history.present.campaignClock.events.map((e) => e.details)).toEqual(['Changed 175 hexes', 'Changed 8 hexes']);
+    expect(undoHistoryState(history).present).toBe(erase.baseline);
   });
 });

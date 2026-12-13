@@ -9,7 +9,9 @@ import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/he
 import type { Size } from '../map/viewport';
 import type { DomainRecord, DomainTerritoryPiece } from '../politics/domains';
 import {
+  MAX_MAP_PREVIEW_HEXES,
   TERRAIN_LAIR_DICE_TABLE,
+  estimateMapHexCount,
   planBulkOutlandsFeatureGeneration,
   planSingleHexFeatureGeneration,
   type BulkOutlandsScope,
@@ -313,9 +315,15 @@ export function BulkOutlandsFeatureGenerator({
   const effectiveScope: BulkOutlandsScope =
     scope === 'selected_outlands' && selectedCoords.length === 0 ? 'edited_outlands' : scope;
 
+  const estimate = effectiveScope === 'all_map_outlands'
+    ? estimateMapHexCount(imageSize, 6, baseConfig, calibration)
+    : 0;
+  const tooLarge = estimate > MAX_MAP_PREVIEW_HEXES;
+  const pending = seed !== deferredSeed;
   const plan = useMemo(
-    () =>
-      planBulkOutlandsFeatureGeneration({
+    () => {
+      if (tooLarge) return null;
+      return planBulkOutlandsFeatureGeneration({
         request: {
           seed: deferredSeed,
           scope: effectiveScope,
@@ -332,8 +340,10 @@ export function BulkOutlandsFeatureGenerator({
         territories,
         baseConfig,
         calibration,
-      }),
+      });
+    },
     [
+      tooLarge,
       deferredSeed,
       effectiveScope,
       includeLairs,
@@ -352,7 +362,7 @@ export function BulkOutlandsFeatureGenerator({
   );
 
   const handleApply = () => {
-    if (plan.featuresToCreate.length === 0) return;
+    if (!plan || pending || plan.featuresToCreate.length === 0) return;
     onAddGeneratedFeatures(
       plan.featuresToCreate,
       `Bulk generated ${plan.featuresToCreate.length} outland feature${
@@ -454,41 +464,52 @@ export function BulkOutlandsFeatureGenerator({
       </label>
 
       {/* Live Dry-Run Summary */}
-      <div id="bulk-feature-gen-preview" className="revenue-summary-box">
-        <div className="revenue-summary-row">
-          <span>Eligible outland hexes</span>
-          <strong id="bulk-gen-eligible-count" className="mono-value">
-            {plan.eligibleOutlandHexCount.toLocaleString()} /{' '}
-            {plan.candidateHexCount.toLocaleString()}
-          </strong>
+      {!plan ? (
+        <div role="alert" className="field-hint">
+          {Number.isFinite(estimate)
+            ? `Whole-map preview may cover up to ${estimate.toLocaleString()} hexes. The limit is ${MAX_MAP_PREVIEW_HEXES.toLocaleString()}.`
+            : 'Check the grid origin and scale before previewing the whole map.'}{' '}
+          Select a smaller region or choose edited hexes.
         </div>
-        <div className="revenue-summary-row">
-          <span>Features to create</span>
-          <strong id="bulk-gen-feature-count" className="mono-value">
-            {plan.featuresToCreate.length.toLocaleString()}
-          </strong>
+      ) : pending ? (
+        <div role="status">Updating preview…</div>
+      ) : (
+        <div id="bulk-feature-gen-preview" className="revenue-summary-box">
+          <div className="revenue-summary-row">
+            <span>Eligible outland hexes</span>
+            <strong id="bulk-gen-eligible-count" className="mono-value">
+              {plan.eligibleOutlandHexCount.toLocaleString()} /{' '}
+              {plan.candidateHexCount.toLocaleString()}
+            </strong>
+          </div>
+          <div className="revenue-summary-row">
+            <span>Features to create</span>
+            <strong id="bulk-gen-feature-count" className="mono-value">
+              {plan.featuresToCreate.length.toLocaleString()}
+            </strong>
+          </div>
+          <div className="revenue-formula">
+            Lairs: {plan.countsByCategory.lair} · Valuable: {plan.countsByCategory.valuable} ·
+            Dangerous: {plan.countsByCategory.dangerous} · Unique: {plan.countsByCategory.unique}
+          </div>
+          <div className="revenue-formula">
+            Skipped: {plan.skippedExistingCount} existing-feature · {plan.skippedCivilizedCount}{' '}
+            civilized · {plan.skippedWaterCount} water
+            {plan.skippedClaimedCount > 0 ? ` · ${plan.skippedClaimedCount} claimed` : ''}
+          </div>
         </div>
-        <div className="revenue-formula">
-          Lairs: {plan.countsByCategory.lair} · Valuable: {plan.countsByCategory.valuable} ·
-          Dangerous: {plan.countsByCategory.dangerous} · Unique: {plan.countsByCategory.unique}
-        </div>
-        <div className="revenue-formula">
-          Skipped: {plan.skippedExistingCount} existing-feature · {plan.skippedCivilizedCount}{' '}
-          civilized · {plan.skippedWaterCount} water
-          {plan.skippedClaimedCount > 0 ? ` · ${plan.skippedClaimedCount} claimed` : ''}
-        </div>
-      </div>
+      )}
 
       <div className="button-row">
         <button
           id="apply-bulk-feature-gen-btn"
           type="button"
           className="btn btn-primary btn-xs"
-          disabled={plan.featuresToCreate.length === 0}
+          disabled={!plan || pending || plan.featuresToCreate.length === 0}
           onClick={handleApply}
         >
-          Generate {plan.featuresToCreate.length.toLocaleString()} Feature
-          {plan.featuresToCreate.length === 1 ? '' : 's'}
+          {!plan || pending ? 'Generate Features' :
+            `Generate ${plan.featuresToCreate.length.toLocaleString()} Feature${plan.featuresToCreate.length === 1 ? '' : 's'}`}
         </button>
         {onClose && (
           <button type="button" className="btn btn-xs" onClick={onClose}>

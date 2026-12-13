@@ -8,7 +8,9 @@ import {
 } from '../campaign/hexData';
 import {
   computeSettlementUrbanRevenue,
+  createHexFeatureIndex,
   getFeaturesInHex,
+  type HexFeatureIndex,
   type GeoFeatureRecord,
   type SettlementRecord,
 } from '../campaign/worldEntities';
@@ -47,6 +49,7 @@ import {
 import {
   computeFeudalRealmNetwork,
   type DomainFeudalDirectMetrics,
+  type FeudalRealmNetwork,
 } from '../politics/rulers';
 import type { DemographicRulesConfig, SerfdomCounts } from './demographicTypes';
 import {
@@ -224,6 +227,7 @@ export function evaluateHexLandValue(params: {
   resolution: HexResolutionMiles;
   hexLayers: MultiscaleHexLayers;
   features: readonly GeoFeatureRecord[];
+  featureIndex?: HexFeatureIndex;
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
 }): HexLandValueBreakdown {
@@ -238,10 +242,9 @@ export function evaluateHexLandValue(params: {
     calibration,
   );
 
-  const hexFeatures =
-    features.length > 0
-      ? getFeaturesInHex(features, cleanCoord, baseConfig, resolution, calibration)
-      : [];
+  const hexFeatures = params.featureIndex
+    ? params.featureIndex(resolution, cleanCoord)
+    : getFeaturesInHex(features, cleanCoord, baseConfig, resolution, calibration);
 
   let wastelandCount = 0;
   const oreFeatures: GeoFeatureRecord[] = [];
@@ -539,11 +542,12 @@ interface DomainLedgerAccumulator {
  * free cities, Stage 9 mines/quarries/Bergrecht charters, ecclesiastical estates
  * side-readout, stronghold maintenance, and XP income.
  */
-export function computeDomainEconomies(params: {
+export function computeDomainFiscalState(params: {
   domains: readonly DomainRecord[];
   territories: readonly DomainTerritoryPiece[];
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
+  featureIndex?: HexFeatureIndex;
   hexLayers: MultiscaleHexLayers;
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
@@ -552,7 +556,10 @@ export function computeDomainEconomies(params: {
   miningRules?: MiningRulesConfig;
   rulers?: readonly RulerCharacterRecord[];
   politicsRules?: PoliticsRulesConfig;
-}): Map<string, DomainFiscalLedger> {
+}): {
+  domainEconomies: Map<string, DomainFiscalLedger>;
+  feudalRealmNetwork: FeudalRealmNetwork;
+} {
   const {
     domains,
     territories,
@@ -569,7 +576,13 @@ export function computeDomainEconomies(params: {
   } = params;
 
   const result = new Map<string, DomainFiscalLedger>();
-  if (domains.length === 0) return result;
+  if (domains.length === 0) {
+    return {
+      domainEconomies: result,
+      feudalRealmNetwork: { byDomainId: new Map(), sovereignDomainIds: [], bottomUpOrder: [] },
+    };
+  }
+  const featureIndex = params.featureIndex ?? createHexFeatureIndex(features, baseConfig, calibration);
 
   const validDomainIds = new Set(domains.map((d) => d.id));
   const domainById = new Map(domains.map((d) => [d.id, d]));
@@ -731,6 +744,7 @@ export function computeDomainEconomies(params: {
       resolution: res,
       hexLayers,
       features,
+      featureIndex,
       baseConfig,
       calibration,
     });
@@ -1319,7 +1333,8 @@ export function computeDomainEconomies(params: {
       }
     }
     directMetricsByDomainId.set(domain.id, {
-      directFamilies: normalizeZero(rFam + fiscalUFam + mFam),
+      directFamilies: normalizeZero(rFam + uFam + mFam),
+      directFiscalFamilies: normalizeZero(rFam + fiscalUFam + mFam),
       directSixMileHexes: normalizeZero(acc.effectiveSixMileHexes),
       directGrossRevenueGp: directGross,
       directNetIncomeBeforeTributeGp: directNetBeforeTribute,
@@ -1587,7 +1602,13 @@ export function computeDomainEconomies(params: {
     });
   }
 
-  return result;
+  return { domainEconomies: result, feudalRealmNetwork: feudalNetwork };
+}
+
+export function computeDomainEconomies(
+  params: Parameters<typeof computeDomainFiscalState>[0],
+): Map<string, DomainFiscalLedger> {
+  return computeDomainFiscalState(params).domainEconomies;
 }
 
 // ---------------------------------------------------------------------------
@@ -1609,6 +1630,7 @@ export function evaluateHexOverlayEconomyFast(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
   demographicRules: DemographicRulesConfig,
+  featureIndex?: HexFeatureIndex,
 ): HexOverlayEconomyResult | null {
   const q = normalizeZero(coord.q);
   const r = normalizeZero(coord.r);
@@ -1622,6 +1644,7 @@ export function evaluateHexOverlayEconomyFast(
     resolution,
     hexLayers,
     features,
+    featureIndex,
     baseConfig,
     calibration,
   });
@@ -1834,6 +1857,7 @@ export function evaluateHexOverlayEconomyFast(
           resolution: c.resolution,
           hexLayers,
           features,
+          featureIndex,
           baseConfig,
           calibration,
         });

@@ -11,6 +11,7 @@ import {
 } from '../../src/campaign/hexData';
 import { AutosaveBanner } from '../../src/components/AutosaveBanner';
 import { CampaignClockPanel } from '../../src/components/CampaignClockPanel';
+import { BulkOutlandsFeatureGenerator } from '../../src/components/FeatureGeneratorControls';
 import { RaceMixEditor } from '../../src/components/DemographicControls';
 import type { DraftNumberInputProps } from '../../src/components/DraftNumberInput';
 import { DraftNumberInput, clampDraftNumber, parseDraftNumber } from '../../src/components/DraftNumberInput';
@@ -371,6 +372,33 @@ describe('land value', () => {
 });
 
 describe('drawer controls', () => {
+  it('blocks oversized map previews and lets the GM generate a selection with the latest seed', () => {
+    const apply = vi.fn();
+    const { container } = render(
+      <BulkOutlandsFeatureGenerator
+        {...geometry}
+        imageSize={{ width: 5800, height: 6200 }}
+        calibration={{ ...geometry.calibration, pixelsPerMile: 0.5 }}
+        selectedCoords={[{ q: 1, r: 0 }, { q: 2, r: 0 }]}
+        defaultScope="all_map_outlands"
+        hexLayers={createEmptyMultiscaleLayers()}
+        existingFeatures={[]}
+        domains={[]}
+        territories={[]}
+        onAddGeneratedFeatures={apply}
+      />,
+    );
+    const button = container.querySelector<HTMLButtonElement>('#apply-bulk-feature-gen-btn')!;
+    expect(screen.getByRole('alert').textContent).toContain('smaller region');
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Target hex scope'), { target: { value: 'selected_outlands' } });
+    fireEvent.change(container.querySelector('#bulk-feature-gen-seed')!, { target: { value: 'new-seed' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect(apply).toHaveBeenCalledWith(expect.any(Array), expect.stringContaining('[seed: new-seed]'));
+  });
+
   it('offers an export and confirms recovery before overwriting', () => {
     const onOverwrite = vi.fn();
     const onLoadJson = vi.fn();

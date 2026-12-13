@@ -1423,13 +1423,18 @@ export const DomainsPanel = memo(function DomainsPanel({
                             {activeRealmNode.directVassalDomainIds.length} direct vassals)
                           </strong>
                           <div className="field-hint">
-                            Direct: {Math.round(activeRealmNode.directFamilies).toLocaleString()} fam (
+                            Direct residents: {Math.round(activeRealmNode.directFamilies).toLocaleString()} fam (
                             {activeRealmNode.directSixMileHexes.toFixed(2)} hex) · Subordinate:{' '}
                             {Math.round(activeRealmNode.subordinateFamilies).toLocaleString()} fam ·{' '}
                             <strong>
                               Realm: {Math.round(activeRealmNode.realmTotalFamilies).toLocaleString()}{' '}
                               fam
                             </strong>
+                          </div>
+                          <div className="field-hint">
+                            Tribute base (direct / realm){' '}
+                            {Math.round(activeRealmNode.directFiscalFamilies).toLocaleString()} /{' '}
+                            {Math.round(activeRealmNode.realmFiscalFamilies).toLocaleString()} families
                           </div>
                           <div className="field-hint">
                             Subordinate gross rev:{' '}

@@ -7,6 +7,7 @@ import {
 import {
   getEntityHexCoord,
   type GeoFeatureRecord,
+  type HexFeatureIndex,
   type SettlementRecord,
 } from '../campaign/worldEntities';
 import {
@@ -321,6 +322,7 @@ interface MineEditorCardProps {
   territories: readonly DomainTerritoryPiece[];
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
+  featureIndex?: HexFeatureIndex;
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
   rules: MiningRulesConfig;
@@ -338,6 +340,7 @@ export function MineEditorCard({
   territories,
   settlements,
   features,
+  featureIndex,
   baseConfig,
   calibration,
   rules,
@@ -366,6 +369,7 @@ export function MineEditorCard({
             resolution: 6,
             hexLayers,
             features,
+            featureIndex,
             baseConfig,
             calibration,
           }),
@@ -377,6 +381,7 @@ export function MineEditorCard({
       territories,
       settlements,
       features,
+      featureIndex,
       allMines,
       baseConfig,
       calibration,
@@ -883,6 +888,7 @@ interface HexMinesSectionProps {
   territories: readonly DomainTerritoryPiece[];
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
+  featureIndex?: HexFeatureIndex;
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
   rules: MiningRulesConfig;
@@ -902,6 +908,7 @@ export function HexMinesSection({
   territories,
   settlements,
   features,
+  featureIndex,
   baseConfig,
   calibration,
   rules,
@@ -968,6 +975,7 @@ export function HexMinesSection({
               territories={territories}
               settlements={settlements}
               features={features}
+              featureIndex={featureIndex}
               baseConfig={baseConfig}
               calibration={calibration}
               rules={rules}

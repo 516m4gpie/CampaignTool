@@ -306,6 +306,8 @@ export interface SettlementRecord {
   strongholdValueGp?: number;
   /** Origin of the record ('manual' or 'recognized' from map image). */
   source: 'manual' | 'recognized';
+  /** Original generic detector position, independent of subsequent marker moves. */
+  detectionAnchor?: { x: number; y: number };
   /** Optional explicit direct domain ID override (null/undefined = derived from map coordinates). */
   domainIdOverride?: string | null;
   /** Stage 11 (C1028 Homebrew): Independent city morale score (-4..+4) for large cities above threshold. */
@@ -919,7 +921,8 @@ export function createSettlementFromCandidate(
 ): SettlementRecord {
   const defaults = visualHintToDefaultSettlement(candidate.visualHint);
   return {
-    id: `stl-map-${candidate.slug}`,
+    id: candidate.recognized ? `stl-map-${candidate.slug}` : createStableId('stl'),
+    ...(!candidate.recognized ? { detectionAnchor: { ...candidate.position } } : {}),
     name: candidate.name,
     x: candidate.position.x,
     y: candidate.position.y,
@@ -934,37 +937,90 @@ export function createSettlementFromCandidate(
 }
 
 /**
- * Merges newly recognized settlement candidates into an existing settlement list
- * without duplicating settlements that already match by ID or sit within
- * `dedupeRadiusPx` of an existing settlement with the same name.
+ * Generic slugs are local to a scan. Match by original location, giving each
+ * anchor to at most one candidate. A crowded cluster may need to reassign a
+ * prior match to its next-nearest anchor to leave room for another label.
  */
+function matchGenericDetections(
+  existing: readonly SettlementRecord[],
+  candidates: readonly DetectedSettlementCandidate[],
+  radius: number,
+): Set<DetectedSettlementCandidate> {
+  const anchors = existing.filter(
+    (s) => s.source === 'recognized' &&
+      (s.detectionAnchor || /^stl-map-detected-\d+$/.test(s.id) || s.tags.includes('map-detected')),
+  );
+  const choices = [];
+  for (const candidate of candidates) {
+    if (candidate.recognized) continue;
+    const { x, y } = candidate.position;
+    const neighbors = [];
+    for (const s of anchors) {
+      const anchor = s.detectionAnchor ?? s;
+      const distance = Math.hypot(anchor.x - x, anchor.y - y);
+      if (distance <= radius) neighbors.push({ id: s.id, distance });
+    }
+    if (!neighbors.length) continue;
+    neighbors.sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id));
+    choices.push({ candidate, neighbors });
+  }
+  choices.sort((a, b) =>
+    a.neighbors[0]!.distance - b.neighbors[0]!.distance ||
+    a.candidate.position.x - b.candidate.position.x ||
+    a.candidate.position.y - b.candidate.position.y,
+  );
+
+  type Choice = (typeof choices)[number];
+  const matches = new Map<string, Choice>();
+  function assign(choice: Choice, visited: Set<string>): boolean {
+    const free = choice.neighbors.find(({ id }) => !matches.has(id));
+    if (free) {
+      matches.set(free.id, choice);
+      return true;
+    }
+    for (const { id } of choice.neighbors) {
+      if (visited.has(id)) continue;
+      visited.add(id);
+      if (assign(matches.get(id)!, visited)) {
+        matches.set(id, choice);
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const choice of choices) assign(choice, new Set());
+  return new Set([...matches.values()].map(({ candidate }) => candidate));
+}
+
+/** Recognition is additive. An absent label never deletes a GM's settlement. */
 export function mergeRecognizedSettlements(
   existing: readonly SettlementRecord[],
   candidates: readonly DetectedSettlementCandidate[],
   dedupeRadiusPx = 90,
 ): { merged: SettlementRecord[]; addedCount: number; skippedCount: number } {
+  const matched = matchGenericDetections(existing, candidates, dedupeRadiusPx);
   const merged = [...existing];
-  let addedCount = 0;
-  let skippedCount = 0;
-
+  const names = new Set(existing.map((s) => s.name.trim().toLowerCase()));
+  let nextNumber = 1;
   for (const candidate of candidates) {
-    const expectedId = `stl-map-${candidate.slug}`;
-    const lowerName = candidate.name.trim().toLowerCase();
-    const alreadyPresent = merged.some(
-      (s) =>
-        s.id === expectedId ||
-        (s.name.trim().toLowerCase() === lowerName &&
-          Math.hypot(s.x - candidate.position.x, s.y - candidate.position.y) <= dedupeRadiusPx),
-    );
-    if (alreadyPresent) {
-      skippedCount += 1;
-      continue;
+    if (matched.has(candidate)) continue;
+    if (candidate.recognized && merged.some((s) =>
+      s.id === `stl-map-${candidate.slug}` ||
+      (s.name.trim().toLowerCase() === candidate.name.trim().toLowerCase() &&
+        Math.hypot(s.x - candidate.position.x, s.y - candidate.position.y) <= dedupeRadiusPx),
+    )) continue;
+
+    const created = createSettlementFromCandidate(candidate);
+    if (!candidate.recognized && names.has(created.name.toLowerCase())) {
+      while (names.has(`detected settlement #${nextNumber}`)) nextNumber++;
+      created.name = `Detected Settlement #${nextNumber++}`;
     }
-    merged.push(createSettlementFromCandidate(candidate));
-    addedCount += 1;
+    names.add(created.name.toLowerCase());
+    merged.push(created);
   }
 
-  return { merged, addedCount, skippedCount };
+  const addedCount = merged.length - existing.length;
+  return { merged, addedCount, skippedCount: candidates.length - addedCount };
 }
 
 // ---------------------------------------------------------------------------
@@ -993,6 +1049,32 @@ export function getSettlementsInHex(
     (s) => hexKey(getEntityHexCoord(s, baseGridConfig, resolution, calibration)) === targetKey,
   );
 }
+
+/** Build each scale once, on first use. Recreate when features or grid geometry change. */
+export function createHexFeatureIndex(
+  features: readonly GeoFeatureRecord[],
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+) {
+  const layers = new Map<HexResolutionMiles, Map<string, GeoFeatureRecord[]>>();
+  return (resolution: HexResolutionMiles, coord: AxialCoord): readonly GeoFeatureRecord[] => {
+    let layer = layers.get(resolution);
+    if (!layer) {
+      layer = new Map<string, GeoFeatureRecord[]>();
+      const grid = gridConfigForResolution(baseConfig, resolution);
+      for (const feature of features) {
+        const key = hexKey(imagePointToHex(feature, grid, calibration));
+        const bucket = layer.get(key);
+        if (bucket) bucket.push(feature);
+        else layer.set(key, [feature]);
+      }
+      layers.set(resolution, layer);
+    }
+    return layer.get(hexKey(coord)) ?? [];
+  };
+}
+
+export type HexFeatureIndex = ReturnType<typeof createHexFeatureIndex>;
 
 export function getFeaturesInHex(
   features: readonly GeoFeatureRecord[],

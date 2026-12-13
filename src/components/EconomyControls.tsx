@@ -4,7 +4,7 @@ import type {
   HexResolutionMiles,
   MultiscaleHexLayers,
 } from '../campaign/hexData';
-import type { GeoFeatureRecord } from '../campaign/worldEntities';
+import type { GeoFeatureRecord, HexFeatureIndex } from '../campaign/worldEntities';
 import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
 import type { DomainRecord } from '../politics/domains';
 import {
@@ -44,6 +44,7 @@ export interface HexLandValueSectionProps {
   selectedCoords: readonly AxialCoord[];
   hexLayers: MultiscaleHexLayers;
   features: readonly GeoFeatureRecord[];
+  featureIndex?: HexFeatureIndex;
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
@@ -54,6 +55,7 @@ export function HexLandValueSection({
   selectedCoords,
   hexLayers,
   features,
+  featureIndex,
   hexGridConfig,
   calibration,
   onUpdateSelectedHexes,
@@ -71,10 +73,11 @@ export function HexLandValueSection({
       resolution: activeResolution,
       hexLayers,
       features,
+      featureIndex,
       baseConfig: hexGridConfig,
       calibration,
     });
-  }, [singleCoord, activeResolution, hexLayers, features, hexGridConfig, calibration]);
+  }, [singleCoord, activeResolution, hexLayers, features, featureIndex, hexGridConfig, calibration]);
 
   const directSingleHex = singleCoord
     ? (activeResolution === 6

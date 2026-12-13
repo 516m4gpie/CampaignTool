@@ -592,7 +592,7 @@ export const RulersPanel = memo(function RulersPanel({
                   </dd>
                 </div>
                 <div className="summary-dl-row">
-                  <dt>Direct / Realm Families</dt>
+                  <dt>Resident Families (Direct / Realm)</dt>
                   <dd className="mono-value">
                     {Math.round(activeSummary.directFamiliesTotal).toLocaleString()} /{' '}
                     {Math.round(activeSummary.realmFamiliesTotal).toLocaleString()} fam

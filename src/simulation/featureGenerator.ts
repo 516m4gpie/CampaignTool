@@ -852,6 +852,31 @@ export function planSingleHexFeatureGeneration(params: {
 // 2. Bulk Outlands (Non-Civilized) Non-Destructive Seeded Feature Generation
 // ---------------------------------------------------------------------------
 
+/** Budget for synchronous whole-map previews. Selected and edited scopes are sparse. */
+export const MAX_MAP_PREVIEW_HEXES = 25_000;
+
+/** Constant-time upper bound. Each staggered row/column can contain at most
+ * floor(span / spacing) + 1 centers, including centers on the two edges. */
+export function estimateMapHexCount(
+  imageSize: Size,
+  resolution: HexResolutionMiles,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+): number {
+  const { width, height } = imageSize;
+  if (width <= 0 || height <= 0) return 0;
+  const cfg = gridConfigForResolution(baseConfig, resolution);
+  const { radiusPx, flatToFlatPx } = computeHexMetrics(cfg.hexMiles, calibration.pixelsPerMile);
+  // An imported origin can be finite yet too large for q++ or r++ to advance.
+  const extent = Math.max(Math.abs(cfg.originX) + width, Math.abs(cfg.originY) + height);
+  if (!(extent / radiusPx < Number.MAX_SAFE_INTEGER / 2)) return Infinity;
+  const flat = cfg.orientation === 'flat-top';
+  const columns = Math.floor(width / (flat ? 1.5 * radiusPx : flatToFlatPx)) + 1;
+  const rows = Math.floor(height / (flat ? flatToFlatPx : 1.5 * radiusPx)) + 1;
+  const bound = columns * rows;
+  return Number.isSafeInteger(bound) && bound > 0 ? bound : Infinity;
+}
+
 /**
  * Enumerates all hex coordinates at `resolution` whose centers lie inside the map
  * image bounds `[0, imageSize.width] × [0, imageSize.height]`, deterministically sorted.
@@ -862,7 +887,11 @@ export function enumerateMapHexesInBounds(
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
 ): AxialCoord[] {
-  if (imageSize.width <= 0 || imageSize.height <= 0) return [];
+  const bound = estimateMapHexCount(imageSize, resolution, baseConfig, calibration);
+  if (!bound) return [];
+  if (bound > MAX_MAP_PREVIEW_HEXES) {
+    throw new RangeError('Map exceeds the preview limit. Select a smaller region or use edited hexes.');
+  }
   const cfg = gridConfigForResolution(baseConfig, resolution);
   const { radiusPx, flatToFlatPx } = computeHexMetrics(cfg.hexMiles, calibration.pixelsPerMile);
   if (radiusPx <= 0 || flatToFlatPx <= 0) return [];
@@ -960,15 +989,6 @@ export function planBulkOutlandsFeatureGeneration(params: {
 
   const cleanSeed = request.seed.trim() || 'c1028-outlands';
 
-  // Index existing features by their containing 6-mile hex so bulk generation is strictly non-destructive
-  const hexesWithExistingFeatures = new Set<string>();
-  const existingIds = new Set<string>();
-  for (const f of existingFeatures) {
-    existingIds.add(f.id);
-    const c6 = getEntityHexCoord(f, baseConfig, 6, calibration);
-    hexesWithExistingFeatures.add(hexKey(c6));
-  }
-
   // Gather candidate 6-mile hexes according to requested scope
   let candidateCoords: AxialCoord[] = [];
   if (request.scope === 'edited_outlands') {
@@ -992,6 +1012,15 @@ export function planBulkOutlandsFeatureGeneration(params: {
     candidateCoords.sort((a, b) => (a.q !== b.q ? a.q - b.q : a.r - b.r));
   } else {
     candidateCoords = enumerateMapHexesInBounds(imageSize, 6, baseConfig, calibration);
+  }
+
+  // Index existing features by their containing 6-mile hex so bulk generation is strictly non-destructive
+  const hexesWithExistingFeatures = new Set<string>();
+  const existingIds = new Set<string>();
+  for (const f of existingFeatures) {
+    existingIds.add(f.id);
+    const c6 = getEntityHexCoord(f, baseConfig, 6, calibration);
+    hexesWithExistingFeatures.add(hexKey(c6));
   }
 
   let eligibleOutlandHexCount = 0;

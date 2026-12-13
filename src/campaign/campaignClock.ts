@@ -357,6 +357,7 @@ export interface CampaignEventRecord {
   rulerId?: string | null;
   settlementId?: string | null;
   mineId?: string | null;
+  featureId?: string | null;
   hexKey?: string | null;
   /** Optional coalescing key to merge rapid consecutive edits to the same target on the same day. */
   coalesceKey?: string;
@@ -886,6 +887,7 @@ export function sanitizeCampaignEvents(raw: unknown): CampaignEventRecord[] {
     const rulerId = optStr(obj.rulerId);
     const settlementId = optStr(obj.settlementId);
     const mineId = optStr(obj.mineId);
+    const featureId = optStr(obj.featureId);
     const hexKeyStr = optStr(obj.hexKey);
     const coalesceKey = optStr(obj.coalesceKey);
     const recordCalendarMode = isCampaignCalendarMode(obj.calendarMode)
@@ -904,6 +906,7 @@ export function sanitizeCampaignEvents(raw: unknown): CampaignEventRecord[] {
       ...(rulerId ? { rulerId } : {}),
       ...(settlementId ? { settlementId } : {}),
       ...(mineId ? { mineId } : {}),
+      ...(featureId ? { featureId } : {}),
       ...(hexKeyStr ? { hexKey: hexKeyStr } : {}),
       ...(coalesceKey ? { coalesceKey } : {}),
     });

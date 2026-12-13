@@ -687,6 +687,13 @@ function sanitizeSettlements(
     if (seenIds.has(rawId)) continue;
     seenIds.add(rawId);
 
+    // Older generic detections only stored a numbered ID and the marker position.
+    const anchor = obj.detectionAnchor;
+    const detectionAnchor = isRecord(anchor) &&
+      typeof anchor.x === 'number' && Number.isFinite(anchor.x) &&
+      typeof anchor.y === 'number' && Number.isFinite(anchor.y)
+      ? { x: anchor.x, y: anchor.y }
+      : /^stl-map-detected-\d+$/.test(rawId) ? { x: obj.x, y: obj.y } : null;
     const settlementType = isSettlementTypeId(obj.settlementType)
       ? obj.settlementType
       : 'village';
@@ -754,6 +761,7 @@ function sanitizeSettlements(
       isFortified: typeof obj.isFortified === 'boolean' ? obj.isFortified : false,
       ...(strongholdValueGp > 0 ? { strongholdValueGp } : {}),
       source: obj.source === 'recognized' ? 'recognized' : 'manual',
+      ...(obj.source === 'recognized' && detectionAnchor ? { detectionAnchor } : {}),
       domainIdOverride:
         typeof obj.domainIdOverride === 'string' &&
         obj.domainIdOverride.trim().length > 0 &&

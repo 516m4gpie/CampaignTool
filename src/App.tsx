@@ -1,6 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  commitGestureHistoryState,
   countEditedHexesAcrossLayers,
   createEmptyMultiscaleLayers,
   createHistoryState,
@@ -34,6 +33,7 @@ import {
   type WorkspaceMode,
 } from './campaign/campaignClock';
 import {
+  createHexFeatureIndex,
   createStableId,
   getEntityHexCoord,
   mergeRecognizedSettlements,
@@ -43,6 +43,15 @@ import {
   type GeoFeatureRecord,
   type SettlementRecord,
 } from './campaign/worldEntities';
+import {
+  commitTerritoryEdit,
+  hexSelectionKey,
+  moveWorldEntity,
+  placeWorldEntity,
+  withCampaignAutoEvent,
+  type EntityPlacement,
+  type TerritoryStroke,
+} from './campaign/worldEdits';
 import { AppTopbar, type ActiveDrawer } from './components/AppTopbar';
 import { MapFooterHud } from './components/MapFooterHud';
 import type { ApprovedMonthlyTurnPayload } from './components/MonthlyTurnPanel';
@@ -124,13 +133,11 @@ import {
   type RulerCharacterRecord,
 } from './politics/politicsTypes';
 import {
-  computeFeudalRealmNetwork,
   computeRulerSummaries,
   createDefaultRulerRecord,
   isPoliticalOverlayMode,
   projectPoliticalMapGeometries,
   wouldCreateVassalCycle,
-  type DomainFeudalDirectMetrics,
 } from './politics/rulers';
 import {
   computeDomainDemographics,
@@ -149,6 +156,7 @@ import {
 } from './simulation/domainBigBrush';
 import {
   computeDomainEconomies,
+  computeDomainFiscalState,
   createDefaultDomainFiscalSettings,
   evaluateHexOverlayEconomyFast,
 } from './simulation/economy';
@@ -310,7 +318,7 @@ export function App() {
   const world = worldHistory.present;
   const worldPresentRef = useRef<CampaignWorldState>(world);
   worldPresentRef.current = world;
-  const domainBrushBaselineRef = useRef<CampaignWorldState | null>(null);
+  const domainBrushRef = useRef<TerritoryStroke | null>(null);
   const hexLayers = world.hexLayers;
   const settlements = world.settlements;
   const features = world.features;
@@ -384,13 +392,19 @@ export function App() {
     ],
   );
 
-  const domainEconomies = useMemo(
+  const featureIndex = useMemo(
+    () => createHexFeatureIndex(features, hexGridConfig, calibration),
+    [features, hexGridConfig, calibration],
+  );
+
+  const { domainEconomies, feudalRealmNetwork } = useMemo(
     () =>
-      computeDomainEconomies({
+      computeDomainFiscalState({
         domains,
         territories: domainTerritories,
         settlements,
         features,
+        featureIndex,
         hexLayers,
         baseConfig: hexGridConfig,
         calibration,
@@ -405,6 +419,7 @@ export function App() {
       domainTerritories,
       settlements,
       features,
+      featureIndex,
       hexLayers,
       hexGridConfig,
       calibration,
@@ -415,39 +430,6 @@ export function App() {
       politicsRules,
     ],
   );
-
-  const feudalRealmNetwork = useMemo(() => {
-    const directMetricsByDomainId = new Map<string, DomainFeudalDirectMetrics>();
-    for (const dom of domains) {
-      const ledger = domainEconomies.get(dom.id);
-      let maxUrban = 0;
-      if (ledger) {
-        for (const s of ledger.includedSettlements) {
-          if (s.urbanFamilies > maxUrban) maxUrban = s.urbanFamilies;
-        }
-      }
-      directMetricsByDomainId.set(dom.id, {
-        directFamilies: ledger?.totalFamilies ?? 0,
-        directSixMileHexes:
-          ledger?.effectiveSixMileHexes ??
-          domainSummaries.get(dom.id)?.effectiveSixMileHexes ??
-          0,
-        directGrossRevenueGp: ledger ? ledger.totalRevenueGp - ledger.tributeReceivedGp : 0,
-        directNetIncomeBeforeTributeGp: ledger
-          ? ledger.netMonthlyIncomeGp - ledger.tributeReceivedGp + ledger.tributePaidGp
-          : 0,
-        directRuralFamilies: ledger?.ruralFamilies ?? 0,
-        directUrbanFamilies: ledger?.urbanFamilies ?? 0,
-        maxUrbanSettlementFamilies: maxUrban,
-      });
-    }
-    return computeFeudalRealmNetwork({
-      domains,
-      rulers,
-      directMetricsByDomainId,
-      politicsRules,
-    });
-  }, [domains, rulers, domainEconomies, domainSummaries, politicsRules]);
 
   const rulerSummaries = useMemo(() => {
     const domainNetIncomeById = new Map<
@@ -597,6 +579,7 @@ export function App() {
         hexGridConfig,
         calibration,
         demographicRules,
+        featureIndex,
       );
       cache.set(k, res);
       return res;
@@ -610,6 +593,7 @@ export function App() {
     hexGridConfig,
     calibration,
     demographicRules,
+    featureIndex,
   ]);
 
   const layerCounts = useMemo(() => countEditedHexesAcrossLayers(hexLayers), [hexLayers]);
@@ -784,7 +768,7 @@ export function App() {
     setAutoMapRequest(reference);
     invalidateDetections();
     setCalibrationPoints({ pointA: null, pointB: null });
-    domainBrushBaselineRef.current = null;
+    domainBrushRef.current = null;
     setCampaignSessionId((id) => id + 1);
   }, [invalidateDetections]);
 
@@ -992,46 +976,6 @@ export function App() {
   // -------------------------------------------------------------------------
   // Stage 12: Generative vs. Campaign Mode, dd-mm-yyyy Clock & Event Chronicle
   // -------------------------------------------------------------------------
-
-  const withCampaignAutoEvent = useCallback(
-    (
-      clock: CampaignClockState,
-      input: {
-        category: CampaignEventCategory;
-        title: string;
-        details?: string;
-        domainId?: string | null;
-        rulerId?: string | null;
-        settlementId?: string | null;
-        mineId?: string | null;
-        hexKey?: string | null;
-        coalesceKey?: string;
-      },
-    ): CampaignClockState => {
-      if (clock.workspaceMode !== 'campaign' || !clock.autoLogEditsInCampaignMode) {
-        return clock;
-      }
-      return {
-        ...clock,
-        events: appendCampaignEvent(clock.events, {
-          id: createStableId('evt'),
-          date: { ...clock.currentDate },
-          calendarMode: clock.calendarMode,
-          category: input.category,
-          source: 'auto',
-          title: input.title,
-          details: input.details ?? '',
-          ...(input.domainId ? { domainId: input.domainId } : {}),
-          ...(input.rulerId ? { rulerId: input.rulerId } : {}),
-          ...(input.settlementId ? { settlementId: input.settlementId } : {}),
-          ...(input.mineId ? { mineId: input.mineId } : {}),
-          ...(input.hexKey ? { hexKey: input.hexKey } : {}),
-          ...(input.coalesceKey ? { coalesceKey: input.coalesceKey } : {}),
-        }),
-      };
-    },
-    [],
-  );
 
   const handleSwitchWorkspaceMode = useCallback(
     (nextMode: WorkspaceMode) => {
@@ -1543,7 +1487,7 @@ export function App() {
       });
       setActiveRulerId(newId);
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleUpdateRuler = useCallback(
@@ -1575,7 +1519,7 @@ export function App() {
         });
       });
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleDeleteRuler = useCallback(
@@ -1610,7 +1554,7 @@ export function App() {
       });
       setActiveRulerId((curr) => (curr === id ? null : curr));
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleMapFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1761,17 +1705,17 @@ export function App() {
         return;
       }
 
-      const merged = mergeRecognizedSettlements(settlements, result.candidates);
+      const current = worldPresentRef.current.settlements;
+      const merged = mergeRecognizedSettlements(current, result.candidates);
       if (merged.addedCount > 0) {
-        setWorldHistory((prev) =>
-          pushHistoryState(prev, {
-            ...prev.present,
-            settlements: mergeRecognizedSettlements(
-              prev.present.settlements,
-              result.candidates,
-            ).merged,
-          }),
-        );
+        setWorldHistory((prev) => {
+          const next = prev.present.settlements === current
+            ? merged
+            : mergeRecognizedSettlements(prev.present.settlements, result.candidates);
+          return next.addedCount
+            ? pushHistoryState(prev, { ...prev.present, settlements: next.merged })
+            : prev;
+        });
       }
 
       setShowSettlements(true);
@@ -1787,7 +1731,7 @@ export function App() {
     } finally {
       if (generation === requests.current.settlements) setIsRecognizingSettlements(false);
     }
-  }, [mapImage, settlements]);
+  }, [mapImage]);
 
   const handleCursorChange = useCallback(
     (point: Point | null, hex: AxialCoord | null) => {
@@ -1911,28 +1855,10 @@ export function App() {
       );
 
       setWorldHistory((prev) => {
-        if (entity.kind === 'settlement') {
-          return pushHistoryState(prev, {
-            ...prev.present,
-            settlements: prev.present.settlements.map((s) =>
-              s.id === entity.id ? { ...s, x: nextX, y: nextY } : s,
-            ),
-          });
-        }
-        if (entity.kind === 'mine') {
-          return pushHistoryState(prev, {
-            ...prev.present,
-            mines: prev.present.mines.map((m) =>
-              m.id === entity.id ? { ...m, x: nextX, y: nextY } : m,
-            ),
-          });
-        }
-        return pushHistoryState(prev, {
-          ...prev.present,
-          features: prev.present.features.map((f) =>
-            f.id === entity.id ? { ...f, x: nextX, y: nextY } : f,
-          ),
-        });
+        const next = moveWorldEntity(
+          prev.present, entity, { x: nextX, y: nextY }, activeResolution, hexGridConfig, calibration,
+        );
+        return next === prev.present ? prev : pushHistoryState(prev, next);
       });
 
       const nextCoordKey = hexKey(nextCoord);
@@ -2021,14 +1947,25 @@ export function App() {
               ? `Updated ${activeResolution}-mi hex (${singleHex})`
               : `Updated ${selectedCoords.length} × ${activeResolution}-mi hexes`,
             hexKey: singleHex,
-            coalesceKey: singleHex
-              ? `hex:${activeResolution}:${singleHex}`
-              : `hexes:${activeResolution}:${selectedCoords.length}`,
+            coalesceKey: hexSelectionKey(activeResolution, selectedCoords),
           }),
         });
       });
     },
-    [selectedCoords, activeResolution, hexGridConfig, calibration, withCampaignAutoEvent],
+    [selectedCoords, activeResolution, hexGridConfig, calibration],
+  );
+
+  const handlePlaceEntity = useCallback(
+    (placement: EntityPlacement, coord: AxialCoord) => {
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, placeWorldEntity(prev.present, placement, activeResolution, coord)),
+      );
+      if (placement.kind === 'settlement') setShowSettlements(true);
+      else if (placement.kind === 'mine') setShowMines(true);
+      else setShowFeatures(true);
+      setSelectedEntity({ kind: placement.kind, id: placement.record.id });
+    },
+    [activeResolution],
   );
 
   const createSettlementRecordAtPoint = useCallback(
@@ -2076,22 +2013,7 @@ export function App() {
             : `Settlement ${idx + 1}`;
       const created = createSettlementRecordAtPoint(pos, baseName);
 
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
-          ...prev.present,
-          settlements: [...prev.present.settlements, created],
-          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
-            category: 'settlement',
-            title: `Settlement founded: ${created.name}`,
-            details: `${created.urbanFamilies.toLocaleString()} urban fam at ${activeResolution}-mi hex (${targetKey})`,
-            settlementId: created.id,
-            hexKey: targetKey,
-          }),
-        }),
-      );
-
-      setShowSettlements(true);
-      setSelectedEntity({ kind: 'settlement', id: created.id });
+      handlePlaceEntity({ kind: 'settlement', record: created }, coord);
     },
     [
       settlements,
@@ -2100,7 +2022,7 @@ export function App() {
       activeResolution,
       calibration,
       createSettlementRecordAtPoint,
-      withCampaignAutoEvent,
+      handlePlaceEntity,
     ],
   );
 
@@ -2156,7 +2078,6 @@ export function App() {
       hexGridConfig,
       activeResolution,
       calibration,
-      withCampaignAutoEvent,
     ],
   );
 
@@ -2193,7 +2114,7 @@ export function App() {
         });
       });
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleDeleteSettlement = useCallback(
@@ -2221,7 +2142,7 @@ export function App() {
         curr?.kind === 'settlement' && curr.id === id ? null : curr,
       );
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const createMineRecordAtPoint = useCallback(
@@ -2245,23 +2166,10 @@ export function App() {
       const activeCfg = gridConfigForResolution(hexGridConfig, activeResolution);
       const center = hexToImagePoint(coord, activeCfg, calibration);
       const created = createMineRecordAtPoint(center, depositType);
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
-          ...prev.present,
-          mines: [...prev.present.mines, created],
-          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
-            category: 'mining',
-            title: `Mine / quarry opened: ${created.name}`,
-            mineId: created.id,
-            hexKey: hexKey(coord),
-          }),
-        }),
-      );
-      setShowMines(true);
-      setSelectedEntity({ kind: 'mine', id: created.id });
+      handlePlaceEntity({ kind: 'mine', record: created }, coord);
       setStatusToast(`Added ${created.name} at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`);
     },
-    [hexGridConfig, activeResolution, calibration, createMineRecordAtPoint, withCampaignAutoEvent],
+    [hexGridConfig, activeResolution, calibration, createMineRecordAtPoint, handlePlaceEntity],
   );
 
   const handleUpdateMine = useCallback(
@@ -2290,7 +2198,7 @@ export function App() {
         });
       });
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleDeleteMine = useCallback(
@@ -2310,7 +2218,7 @@ export function App() {
       });
       setSelectedEntity((curr) => (curr?.kind === 'mine' && curr.id === id ? null : curr));
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleAddFeatureOnHex = useCallback(
@@ -2323,13 +2231,7 @@ export function App() {
     ) => {
       const activeCfg = gridConfigForResolution(hexGridConfig, activeResolution);
       const center = hexToImagePoint(coord, activeCfg, calibration);
-      const targetKey = hexKey(coord);
-
-      const existingCount = features.filter(
-        (f) =>
-          hexKey(getEntityHexCoord(f, hexGridConfig, activeResolution, calibration)) ===
-          targetKey,
-      ).length;
+      const existingCount = featureIndex(activeResolution, coord).length;
       const angle = (existingCount + 0.5) * 1.5;
       const maxOffsetR = computeHexMetrics(activeResolution, calibration.pixelsPerMile).radiusPx * 0.45;
       const offsetR = Math.min(34, maxOffsetR, 22 + existingCount * 5);
@@ -2346,17 +2248,9 @@ export function App() {
         notes: '',
       };
 
-      setWorldHistory((prev) =>
-        pushHistoryState(prev, {
-          ...prev.present,
-          features: [...prev.present.features, created],
-        }),
-      );
-
-      setShowFeatures(true);
-      setSelectedEntity({ kind: 'feature', id: created.id });
+      handlePlaceEntity({ kind: 'feature', record: created }, coord);
     },
-    [features, hexGridConfig, activeResolution, calibration],
+    [featureIndex, hexGridConfig, activeResolution, calibration, handlePlaceEntity],
   );
 
   const mapImageSize = useMemo(
@@ -2415,7 +2309,7 @@ export function App() {
       }
       setStatusToast(description);
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleUpdateFeature = useCallback(
@@ -2533,7 +2427,7 @@ export function App() {
       setShowDomainBorders(true);
       setStatusToast(`Created domain "${created.name}".`);
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleUpdateDomain = useCallback(
@@ -2607,7 +2501,7 @@ export function App() {
         });
       });
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleApplyDomainBigBrush = useCallback(
@@ -2714,7 +2608,7 @@ export function App() {
           : `Updated big-brush pins for ${curDomain.name}.`,
       );
     },
-    [hexGridConfig, calibration, withCampaignAutoEvent],
+    [hexGridConfig, calibration],
   );
 
   const handleRedistributeHexRuralWithinDomain = useCallback(
@@ -2787,7 +2681,7 @@ export function App() {
         `Set hex (${request.coord.q},${request.coord.r}) to ${Math.max(0, Math.round(request.targetHexRuralFamilies)).toLocaleString()} fam and redistributed remaining ${curDomain.name} rural families.`,
       );
     },
-    [hexGridConfig, calibration, withCampaignAutoEvent],
+    [hexGridConfig, calibration],
   );
 
   const handleRedistributeSettlementUrbanWithinDomain = useCallback(
@@ -2848,7 +2742,7 @@ export function App() {
         `Set ${stlName} to ${Math.max(0, Math.round(request.targetSettlementUrbanFamilies)).toLocaleString()} urban fam and redistributed remaining ${curDomain.name} urban families.`,
       );
     },
-    [hexGridConfig, calibration, withCampaignAutoEvent],
+    [hexGridConfig, calibration],
   );
 
   // Population profiles belong to the land. Only an explicit demographic
@@ -2894,7 +2788,6 @@ export function App() {
       domains,
       activeDomainId,
       interactionMode,
-      withCampaignAutoEvent,
     ],
   );
 
@@ -2941,6 +2834,7 @@ export function App() {
         return;
       }
 
+      const stroke = domainBrushRef.current;
       setWorldHistory((prev) => {
         let nextLayers = prev.present.hexLayers;
         for (const res of [6, 3, 1] as const) {
@@ -2990,22 +2884,12 @@ export function App() {
           return prev;
         }
 
-        const targetDomain = prev.present.domains.find((d) => d.id === domainId);
-        return commitGestureHistoryState(
+        return commitTerritoryEdit(
           prev,
-          {
-            ...prev.present,
-            hexLayers: nextLayers,
-            domainTerritories: nextTerritories,
-            campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
-              category: 'territory',
-              title: `Territory updated for ${targetDomain?.name ?? 'domain'}`,
-              details: `Assigned ${eligibleTargets.length} piece${eligibleTargets.length === 1 ? '' : 's'}`,
-              domainId,
-              coalesceKey: `territory-assign:${domainId}`,
-            }),
-          },
-          domainBrushBaselineRef.current,
+          { ...prev.present, hexLayers: nextLayers, domainTerritories: nextTerritories },
+          'assign',
+          domainId,
+          stroke,
         );
       });
 
@@ -3021,13 +2905,13 @@ export function App() {
       hexGridConfig,
       calibration,
       autoEnableUncivilizedDomains,
-      withCampaignAutoEvent,
     ],
   );
 
   const handleUnassignDomainTargets = useCallback(
     (targets: TerritoryTarget[], filterDomainId?: string) => {
       if (targets.length === 0) return;
+      const stroke = domainBrushRef.current;
       setWorldHistory((prev) => {
         const nextTerritories = unassignTerritoryPieces(
           prev.present.domainTerritories,
@@ -3042,41 +2926,24 @@ export function App() {
               p.domainId === prev.present.domainTerritories[idx]?.domainId,
           );
         if (unchanged) return prev;
-        const removedCount = Math.max(
-          1,
-          Math.abs(prev.present.domainTerritories.length - nextTerritories.length),
-        );
-        const targetDomain = filterDomainId
-          ? prev.present.domains.find((d) => d.id === filterDomainId)
-          : null;
-        return commitGestureHistoryState(
+        return commitTerritoryEdit(
           prev,
-          {
-            ...prev.present,
-            domainTerritories: nextTerritories,
-            campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
-              category: 'territory',
-              title: targetDomain
-                ? `Territory unassigned from ${targetDomain.name}`
-                : 'Territory unassigned',
-              details: `Removed ${removedCount} piece${removedCount === 1 ? '' : 's'}`,
-              ...(filterDomainId ? { domainId: filterDomainId } : {}),
-              coalesceKey: `territory-unassign:${filterDomainId ?? 'all'}`,
-            }),
-          },
-          domainBrushBaselineRef.current,
+          { ...prev.present, domainTerritories: nextTerritories },
+          'unassign',
+          filterDomainId,
+          stroke,
         );
       });
     },
-    [withCampaignAutoEvent],
+    [],
   );
 
   const handleDomainBrushStrokeStart = useCallback(() => {
-    domainBrushBaselineRef.current = worldPresentRef.current;
+    domainBrushRef.current = { baseline: worldPresentRef.current, eventId: createStableId('evt') };
   }, []);
 
   const handleDomainBrushStrokeEnd = useCallback(() => {
-    domainBrushBaselineRef.current = null;
+    domainBrushRef.current = null;
   }, []);
 
   const handlePaintDomainTargets = useCallback(
@@ -3143,12 +3010,12 @@ export function App() {
   }, []);
 
   const handleUndo = useCallback(() => {
-    domainBrushBaselineRef.current = null;
+    domainBrushRef.current = null;
     setWorldHistory((prev) => undoHistoryState(prev));
   }, []);
 
   const handleRedo = useCallback(() => {
-    domainBrushBaselineRef.current = null;
+    domainBrushRef.current = null;
     setWorldHistory((prev) => redoHistoryState(prev));
   }, []);
 
@@ -3178,14 +3045,7 @@ export function App() {
       if (interactionMode === 'place-settlement') {
         const created = createSettlementRecordAtPoint(imagePoint, 'New Settlement');
         const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
-        setWorldHistory((prev) =>
-          pushHistoryState(prev, {
-            ...prev.present,
-            settlements: [...prev.present.settlements, created],
-          }),
-        );
-        setShowSettlements(true);
-        setSelectedEntity({ kind: 'settlement', id: created.id });
+        handlePlaceEntity({ kind: 'settlement', record: created }, coord);
         setSelectedHexKeys(new Set([hexKey(coord)]));
         setActiveDrawer('inspector');
         setInteractionMode('select');
@@ -3209,14 +3069,7 @@ export function App() {
           notes: '',
         };
         const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
-        setWorldHistory((prev) =>
-          pushHistoryState(prev, {
-            ...prev.present,
-            features: [...prev.present.features, created],
-          }),
-        );
-        setShowFeatures(true);
-        setSelectedEntity({ kind: 'feature', id: created.id });
+        handlePlaceEntity({ kind: 'feature', record: created }, coord);
         setSelectedHexKeys(new Set([hexKey(coord)]));
         setActiveDrawer('inspector');
         setInteractionMode('select');
@@ -3229,14 +3082,7 @@ export function App() {
       if (interactionMode === 'place-mine') {
         const created = createMineRecordAtPoint(imagePoint, 'iron');
         const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
-        setWorldHistory((prev) =>
-          pushHistoryState(prev, {
-            ...prev.present,
-            mines: [...prev.present.mines, created],
-          }),
-        );
-        setShowMines(true);
-        setSelectedEntity({ kind: 'mine', id: created.id });
+        handlePlaceEntity({ kind: 'mine', record: created }, coord);
         setSelectedHexKeys(new Set([hexKey(coord)]));
         setActiveDrawer('inspector');
         setInteractionMode('select');
@@ -3247,6 +3093,7 @@ export function App() {
     },
     [
       interactionMode,
+      handlePlaceEntity,
       createSettlementRecordAtPoint,
       createMineRecordAtPoint,
       hexGridConfig,
@@ -3747,7 +3594,7 @@ export function App() {
         )}
 
         <AutosaveBanner
-          key={campaignSessionId}
+          key={`autosave-${campaignSessionId}`}
           state={autosave.state}
           onExportJson={handleSaveCampaignFile}
           onLoadJson={() => campaignFileInputRef.current?.click()}
@@ -3772,7 +3619,7 @@ export function App() {
           </div>
         )}
 
-        <Suspense key={campaignSessionId} fallback={DRAWER_LOADING_FALLBACK}>
+        <Suspense key={`drawer-${campaignSessionId}`} fallback={DRAWER_LOADING_FALLBACK}>
         {activeDrawer === 'setup' && (
           <MapSetupPanel
             campaignName={campaignName}
@@ -4000,6 +3847,7 @@ export function App() {
             hexLayers={hexLayers}
             settlements={settlements}
             features={features}
+            featureIndex={featureIndex}
             mines={mines}
             customFeatureTemplates={customFeatureTemplates}
             domains={domains}

@@ -17,7 +17,7 @@ import {
   type TerrainType,
 } from '../campaign/hexData';
 import {
-  getFeaturesInHex,
+  type HexFeatureIndex,
   getSettlementsInHex,
   type CustomFeatureTemplate,
   type FeatureCategory,
@@ -74,6 +74,7 @@ interface HexInspectorPanelProps {
   hexLayers: MultiscaleHexLayers;
   settlements: readonly SettlementRecord[];
   features: readonly GeoFeatureRecord[];
+  featureIndex: HexFeatureIndex;
   mines?: readonly MineRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   domains: readonly DomainRecord[];
@@ -166,6 +167,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
   hexLayers,
   settlements,
   features,
+  featureIndex,
   mines = [],
   customFeatureTemplates,
   domains,
@@ -296,16 +298,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
     );
   }, [settlements, singleView, hexGridConfig, activeResolution, calibration]);
 
-  const singleHexFeatures = useMemo(() => {
-    if (!singleView) return [];
-    return getFeaturesInHex(
-      features,
-      singleView.coord,
-      hexGridConfig,
-      activeResolution,
-      calibration,
-    );
-  }, [features, singleView, hexGridConfig, activeResolution, calibration]);
+  const singleHexFeatures = singleView ? featureIndex(activeResolution, singleView.coord) : [];
 
   const singleHexOwnership = useMemo(() => {
     if (!singleView) return null;
@@ -850,6 +843,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
               selectedCoords={selectedCoords}
               hexLayers={hexLayers}
               features={features}
+              featureIndex={featureIndex}
               hexGridConfig={hexGridConfig}
               calibration={calibration}
               onUpdateSelectedHexes={onUpdateSelectedHexes}
@@ -1219,6 +1213,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
                 territories={domainTerritories}
                 settlements={settlements}
                 features={features}
+                featureIndex={featureIndex}
                 baseConfig={hexGridConfig}
                 calibration={calibration}
                 rules={miningRules}

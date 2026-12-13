@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyMultiscaleLayers, hexKey, type TerrainType } from '../src/campaign/hexData';
-import { type GeoFeatureRecord } from '../src/campaign/worldEntities';
+import { createHexFeatureIndex, getFeaturesInHex, type GeoFeatureRecord } from '../src/campaign/worldEntities';
 import {
   ARRAT_DEFAULT_CALIBRATION,
   ARRAT_DEFAULT_HEX_GRID,
@@ -76,6 +76,30 @@ function findStraddling3MiHex() {
 }
 
 describe('land value', () => {
+  it('indexes each scale once and agrees with a full scan for occupied and empty hexes', () => {
+    const point = { q: 1, r: -1 };
+    const ore = makeFeature('gold', point, 'valuable:ore', { tags: ['gold'] });
+    const features = [ore, makeFeature('w', point, 'dangerous:wasteland')];
+    let reads = 0;
+    const tracked = features.map((f) => ({ ...f, get x() { reads++; return f.x; } }));
+    const index = createHexFeatureIndex(tracked, BASE_GRID, CALIBRATION);
+    const hexLayers = createEmptyMultiscaleLayers();
+    for (const resolution of [6, 3, 1] as const) {
+      const occupied = { q: 6 / resolution, r: -6 / resolution };
+      for (const coord of [occupied, { q: 10, r: 10 }]) {
+        const input = { ...geometry, features, coord, resolution, hexLayers };
+        expect(evaluateHexLandValue({ ...input, featureIndex: index })).toEqual(evaluateHexLandValue(input));
+        const count = reads;
+        expect(index(resolution, coord).map((f) => f.id)).toEqual(
+          getFeaturesInHex(features, coord, BASE_GRID, resolution, CALIBRATION).map((f) => f.id),
+        );
+        expect(reads).toBe(count);
+      }
+    }
+    expect(reads).toBe(3 * features.length);
+  });
+
+
   it('maps terrain and river bonuses to the campaign dice table', () => {
     const dice3d3: TerrainType[] = ['farmland', 'plains', 'forest', 'dense_forest', 'scrubland'];
     for (const terrain of dice3d3) {

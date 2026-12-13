@@ -19,6 +19,7 @@ import {
   STRONGHOLD_MAINTENANCE_RATE_MONTHLY,
   computeChurchSerfEquivalent,
   computeDomainEconomies,
+  computeDomainFiscalState,
   computeSerfFreeholderEquivalence,
   createDefaultDomainFiscalSettings,
   createDefaultHexLandValueData,
@@ -432,7 +433,7 @@ describe('fiscal ledger', () => {
     expect(ledgerItem?.netContributionGp).toBe(standalone.netMonthlyGp);
   });
 
-  it('excludes unfortified <75 hamlets from vassal tribute base, keeps mine override subtotals <= total, and computes pre-discount weightedAverageLV', () => {
+  it('keeps realm transfers in sync with fiscal ledgers and excludes small hamlets from tribute', () => {
     const liege = fiscalDomain({ id: 'dom-liege', name: 'Kingdom' });
     const vassal = fiscalDomain({
       id: 'dom-vassal',
@@ -478,6 +479,18 @@ describe('fiscal ledger', () => {
       assignedFamilies: 20,
       manualRevenueOverrideGp: 10, // tiny override compared to un-overridden regalian/erbkux
     };
+
+    const { domainEconomies, feudalRealmNetwork } = computeDomainFiscalState(
+      simulationWorld(layers, [liege, vassal], territories, DEMO_RULES, [hamlet50]),
+    );
+    expect(domainEconomies.get(vassal.id)).toMatchObject({ totalFamilies: 425, autoTributePaidGp: 630 });
+    expect(domainEconomies.get(liege.id)?.autoTributeReceivedGp).toBe(630);
+    expect(feudalRealmNetwork.byDomainId.get(vassal.id)).toMatchObject({
+      directFamilies: 425, directFiscalFamilies: 375, tributePaidToLiegeGp: 630,
+    });
+    expect(feudalRealmNetwork.byDomainId.get(liege.id)).toMatchObject({
+      realmTotalFamilies: 425, realmFiscalFamilies: 375, autoTributeReceivedGp: 630,
+    });
 
     const withHamlet = computeDomainEconomies({
       ...simulationWorld(layers, [liege, vassal], territories, DEMO_RULES, [hamlet50]),

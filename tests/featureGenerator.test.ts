@@ -10,7 +10,9 @@ import {
 import { assignTerritoryPieces, sanitizeDomainRecord } from '../src/politics/domains';
 import { inferOreGradeFromFeatures } from '../src/simulation/economy';
 import {
+  MAX_MAP_PREVIEW_HEXES,
   enumerateMapHexesInBounds,
+  estimateMapHexCount,
   planBulkOutlandsFeatureGeneration,
   planSingleHexFeatureGeneration,
   resolveMonsterRarity,
@@ -336,6 +338,21 @@ describe('map generation', () => {
     });
     expect(unclaimedOnly.skippedClaimedCount).toBe(1);
     expect(unclaimedOnly.eligibleOutlandHexCount).toBe(1);
+  });
+
+  it('preflights whole-map generation at either orientation before enumerating', () => {
+    const image = { width: 5800, height: 6200 };
+    for (const orientation of ['pointy-top', 'flat-top'] as const) {
+      const grid = { ...BASE_GRID, orientation };
+      const regular = { ...CALIBRATION, pixelsPerMile: 24 };
+      const tiny = { ...CALIBRATION, pixelsPerMile: 0.5 };
+      const bound = estimateMapHexCount(image, 6, grid, regular);
+      expect(bound).toBeLessThan(MAX_MAP_PREVIEW_HEXES);
+      expect(enumerateMapHexesInBounds(image, 6, grid, regular).length).toBeLessThanOrEqual(bound);
+      expect(estimateMapHexCount(image, 6, grid, tiny)).toBeGreaterThan(4_000_000);
+      expect(estimateMapHexCount(image, 6, { ...grid, originX: 1e30 }, regular)).toBe(Infinity);
+      expect(() => enumerateMapHexesInBounds(image, 6, grid, tiny)).toThrow(/preview limit/);
+    }
   });
 
   it('enumerates edge cells without duplicates', () => {

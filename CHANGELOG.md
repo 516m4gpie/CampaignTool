@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — Wave 3, tribute and map tools
+
+- Use the same tribute calculation for the ledger, vassal payments and realm totals. Show resident families separately from the tribute base.
+- Preserve generic settlement IDs and GM edits when map labels shift, appear or disappear. Older saves use each marker's saved position for the first match.
+- Reuse geographical features indexed by hex and resolution across land value calculations.
+- Skip whole-map previews above an estimated 25,000 hexes and offer selected or edited hexes. Wait for the current seed before enabling generation.
+- Log marker placements and moves consistently in Campaign Mode. Keep equal-sized selections distinct and summarize a territory stroke in one undoable event.
+
 ## Unreleased — Test suite
 
 - Group regression tests by feature and share campaign fixtures. Run the core and UI suites independently with `npm test -- --project core` or `npm test -- --project ui`.

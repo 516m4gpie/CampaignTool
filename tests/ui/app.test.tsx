@@ -316,6 +316,29 @@ describe('campaign sessions', () => {
     };
   }
 
+  it('logs map and inspector placements identically and undoes the corresponding entry', async () => {
+    const doc = campaign();
+    doc.campaignClock.autoLogEditsInCampaignMode = true;
+    start(doc);
+    await openDrawer('open-settlements-panel-btn');
+    fireEvent.click(await waitForControl('settlements-tab-place-btn'));
+    const canvas = input('map-canvas');
+    canvas.setPointerCapture = vi.fn();
+    canvas.releasePointerCapture = vi.fn();
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300 };
+    fireEvent.pointerDown(canvas, point);
+    fireEvent.pointerUp(canvas, point);
+    fireEvent.click(await waitForControl('add-another-settlement-btn'));
+    const { settlements, campaignClock } = flush();
+    expect(settlements).toHaveLength(2);
+    expect(campaignClock.events.map((e) => e.settlementId)).toEqual(settlements.map((s) => s.id));
+    expect(campaignClock.events[1]?.hexKey).toBe(campaignClock.events[0]?.hexKey);
+    fireEvent.click(input('undo-hex-btn'));
+    const undone = flush();
+    expect(undone.settlements).toEqual(settlements.slice(0, 1));
+    expect(undone.campaignClock.events).toEqual(campaignClock.events.slice(0, 1));
+  });
+
   it('creates a domain through the lazy drawers and toggles the grid', async () => {
     render(<App />);
 
