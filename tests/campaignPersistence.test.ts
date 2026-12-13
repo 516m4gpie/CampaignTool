@@ -740,6 +740,15 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         schemaVersion: 5,
         app: 'C1028',
         campaignName: 'Edge Sanitize',
+        mapReference: {},
+        calibration: {},
+        grid: {},
+        hexes3mi: {},
+        hexes1mi: {},
+        features: [],
+        customFeatureTemplates: [],
+        domainTerritories: [],
+        demographicRules: {},
         hexes6mi: {
           '1,1': {
             id: '1,1',

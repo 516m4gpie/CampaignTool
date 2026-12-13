@@ -522,6 +522,13 @@ describe('Stage 5 spatial containment, dragging to another hex, and map settleme
         schemaVersion: 3,
         app: 'C1028',
         campaignName: 'Sanitize Test',
+        mapReference: {},
+        calibration: {},
+        grid: {},
+        hexes6mi: {},
+        hexes3mi: {},
+        hexes1mi: {},
+        customFeatureTemplates: [],
         settlements: [
           { id: 'dup', name: 'Valid Town', x: 100, y: 200, settlementType: 'village', urbanFamilies: 150 },
           { id: 'dup', name: 'Duplicate Dropped', x: 300, y: 400 },

@@ -93,6 +93,7 @@ import {
   CAMPAIGN_STORAGE_KEYS_IN_PRIORITY,
   evaluateMapReferenceMatch,
   findMatchingLocalReferenceMap,
+  getBrowserStorage,
   hasSavedMapReference,
   loadCampaignStartup,
   parseAndMigrateCampaignDocument,
@@ -207,8 +208,11 @@ export function App() {
   const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  const [startupLoad] = useState(() => loadCampaignStartup(window.localStorage));
+  const [storage] = useState(getBrowserStorage);
+  const [startupLoad] = useState(() => loadCampaignStartup(storage));
   const initialCampaign: CampaignDocument = startupLoad.doc;
+  const [campaignSessionId, setCampaignSessionId] = useState(0);
+  const requests = useRef({ campaign: 0, map: 0, grid: 0, settlements: 0 });
   const [campaignName, setCampaignName] = useState<string>(initialCampaign.campaignName);
   const [simulationRules, setSimulationRules] = useState<SimulationRulesConfig>(
     initialCampaign.simulationRules,
@@ -279,9 +283,10 @@ export function App() {
   );
   const [mapMismatchDismissed, setMapMismatchDismissed] = useState<boolean>(false);
   const [localMaps, setLocalMaps] = useState<LocalReferenceMapEntry[]>([]);
-  // Autosave waits for startup local-map discovery so the transient sample map
-  // reference is never written over the stored one on mount.
-  const [initialMapSettled, setInitialMapSettled] = useState<boolean>(false);
+  const [autoMapRequest, setAutoMapRequest] = useState<CampaignMapReference | null>(
+    initialCampaign.mapReference,
+  );
+  const displayedMapRef = useRef(mapImage);
   const [selectedLocalUrl, setSelectedLocalUrl] = useState<string>('');
   const [scale, setScale] = useState<number>(1);
   // Ref-isolated cursor HUD state so 60–120 Hz mousemove triggers zero App/drawer re-renders (H-14)
@@ -730,12 +735,11 @@ export function App() {
   ]);
 
   const autosave = useCampaignAutosave({
-    storage: window.localStorage,
+    storage,
     initialFailures: startupLoad.failures,
     initialRevision: startupLoad.revision,
     initialStoredDocument:
       startupLoad.sourceKey === CAMPAIGN_STORAGE_KEY ? startupLoad.doc : null,
-    enabled: initialMapSettled,
     buildDocument: buildCurrentCampaignDocument,
   });
 
@@ -744,7 +748,7 @@ export function App() {
       if (!startupLoad.failures.some((f) => f.key === key)) continue;
       let raw: string | null;
       try {
-        raw = window.localStorage.getItem(key);
+        raw = storage?.getItem(key) ?? null;
       } catch {
         raw = null;
       }
@@ -759,7 +763,7 @@ export function App() {
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-  }, [startupLoad.failures]);
+  }, [startupLoad.failures, storage]);
 
   useEffect(() => {
     if (!statusToast) return;
@@ -767,117 +771,109 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [statusToast]);
 
-  const replaceMapImage = useCallback((next: LoadedMapImage) => {
-    setMapImage((previous) => {
-      previous.revoke?.();
-      return next;
-    });
+  const invalidateDetections = useCallback(() => {
+    requests.current.grid++;
+    requests.current.settlements++;
+    setIsDetectingGrid(false);
+    setIsRecognizingSettlements(false);
+    setLastDetection(null);
+    setDetectionError(null);
+  }, []);
+
+  const beginCampaignSession = useCallback((reference: CampaignMapReference | null) => {
+    requests.current.map++;
+    setIsLoading(false);
+    setAutoMapRequest(reference);
+    invalidateDetections();
+    setCalibrationPoints({ pointA: null, pointB: null });
+    domainBrushBaselineRef.current = null;
+    setCampaignSessionId((id) => id + 1);
+  }, [invalidateDetections]);
+
+  // A file, a manual selection and an automatic match all compete for the
+  // same raster. Only the newest request owns the loading indicator and URL.
+  const loadMap = useCallback(async (
+    source: File | LocalReferenceMapEntry,
+    adoptReference: boolean,
+  ) => {
+    const generation = ++requests.current.map;
+    invalidateDetections();
+    setIsLoading(true);
     setErrorMessage(null);
-    lastCursorHudRef.current = { rx: null, ry: null, hexStr: null };
-    if (cursorCoordsElRef.current) {
-      cursorCoordsElRef.current.textContent = 'Image px: —';
+    try {
+      const loaded = 'url' in source
+        ? await loadImageFromUrl(source.url, source.name, 'local-reference')
+        : await loadImageFromFile(source);
+      if (generation !== requests.current.map) {
+        loaded.revoke?.();
+        return;
+      }
+      invalidateDetections();
+      displayedMapRef.current.revoke?.();
+      displayedMapRef.current = loaded;
+      setMapImage(loaded);
+      setSelectedLocalUrl('url' in source ? source.url : '');
+      if (adoptReference) {
+        setSavedMapReference({ fileName: loaded.name, width: loaded.width, height: loaded.height });
+      }
+      setMapMismatchDismissed(false);
+      lastCursorHudRef.current = { rx: null, ry: null, hexStr: null };
+      if (cursorCoordsElRef.current) cursorCoordsElRef.current.textContent = 'Image px: —';
+      if (cursorHexElRef.current) {
+        cursorHexElRef.current.textContent = `Hex (${activeResolutionRef.current} mi): —`;
+      }
+    } catch (err) {
+      if (generation === requests.current.map) {
+        setErrorMessage(err instanceof Error ? err.message : 'Could not open map image.');
+      }
+    } finally {
+      if (generation === requests.current.map) setIsLoading(false);
     }
-    if (cursorHexElRef.current) {
-      cursorHexElRef.current.textContent = `Hex (${activeResolutionRef.current} mi): —`;
-    }
-  }, []);
+  }, [invalidateDetections]);
 
   useEffect(() => {
-    return () => {
-      mapImage.revoke?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
+    const pending = requests.current;
     let cancelled = false;
-    async function initLocalMaps() {
-      const discovered = await fetchLocalReferenceMaps().catch(
-        () => [] as LocalReferenceMapEntry[],
-      );
-      if (cancelled) return;
-      if (discovered.length === 0) {
-        setInitialMapSettled(true);
-        return;
-      }
-      setLocalMaps(discovered);
-
-      const savedRef = initialCampaign.mapReference;
-      const hasSaved = hasSavedMapReference(savedRef);
-      const target = hasSaved
-        ? findMatchingLocalReferenceMap(discovered, savedRef)
-        : discovered[0];
-
-      if (!target) {
-        // Campaign expects a specific map not present in references/; keep savedMapReference
-        // untouched and let the mismatch banner tell the GM which map to reopen.
-        setInitialMapSettled(true);
-        return;
-      }
-
-      setIsLoading(true);
-      try {
-        const loaded = await loadImageFromUrl(target.url, target.name, 'local-reference');
-        if (!cancelled) {
-          setSelectedLocalUrl(target.url);
-          replaceMapImage(loaded);
-          if (!hasSaved) {
-            setSavedMapReference({
-              fileName: loaded.name,
-              width: loaded.width,
-              height: loaded.height,
-            });
-          }
-        } else {
-          loaded.revoke?.();
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setErrorMessage(err instanceof Error ? err.message : 'Failed to load local map.');
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoading(false);
-          setInitialMapSettled(true);
-        }
-      }
-    }
-    void initLocalMaps();
+    void fetchLocalReferenceMaps().then((maps) => {
+      if (!cancelled) setLocalMaps(maps);
+    });
     return () => {
       cancelled = true;
+      pending.campaign++;
+      pending.map++;
+      pending.grid++;
+      pending.settlements++;
+      displayedMapRef.current.revoke?.();
     };
-  }, [initialCampaign.mapReference, replaceMapImage]);
+  }, []);
 
-  const handleOpenMapFile = useCallback(
-    async (file: File) => {
-      setIsLoading(true);
-      setErrorMessage(null);
-      try {
-        const loaded = await loadImageFromFile(file);
-        setSelectedLocalUrl('');
-        replaceMapImage(loaded);
-        setSavedMapReference({
-          fileName: loaded.name,
-          width: loaded.width,
-          height: loaded.height,
-        });
-        setMapMismatchDismissed(false);
-      } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Could not open map image.');
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [replaceMapImage],
-  );
+  // Discovery may finish after an import. Match only the current request.
+  // Only a fresh startup without a saved reference can adopt the first map.
+  useEffect(() => {
+    if (!autoMapRequest || !localMaps.length) return;
+    const hasSaved = hasSavedMapReference(autoMapRequest);
+    const target = hasSaved
+      ? findMatchingLocalReferenceMap(localMaps, autoMapRequest)
+      : campaignSessionId === 0 ? localMaps[0] : null;
+    if (target && target.url !== selectedLocalUrl) void loadMap(target, !hasSaved);
+  }, [autoMapRequest, campaignSessionId, localMaps, selectedLocalUrl, loadMap]);
+
+  const handleOpenMap = useCallback((source: File | LocalReferenceMapEntry) => {
+    // A newer explicit map choice supersedes an import still reading its file.
+    requests.current.campaign++;
+    setAutoMapRequest(null);
+    return loadMap(source, true);
+  }, [loadMap]);
 
   const handleLoadCampaignFile = useCallback(
     async (file: File) => {
+      const generation = ++requests.current.campaign;
       setErrorMessage(null);
       try {
         const text = await file.text();
+        if (generation !== requests.current.campaign) return;
         const loaded = parseAndMigrateCampaignDocument(text);
-        domainBrushBaselineRef.current = null;
+        beginCampaignSession(loaded.mapReference);
         setCampaignName(loaded.campaignName);
         setSimulationRules(loaded.simulationRules);
         setSavedMapReference(loaded.mapReference);
@@ -914,26 +910,6 @@ export function App() {
         setSelectedHexKeys(new Set());
         setSelectedEntity(null);
         setInteractionMode('select');
-        setCalibrationPoints({ pointA: null, pointB: null });
-
-        // If a matching local reference map is already discovered, load it automatically
-        const matchingLocal = findMatchingLocalReferenceMap(localMaps, loaded.mapReference);
-        if (matchingLocal && matchingLocal.url !== selectedLocalUrl) {
-          setIsLoading(true);
-          try {
-            const loadedImg = await loadImageFromUrl(
-              matchingLocal.url,
-              matchingLocal.name,
-              'local-reference',
-            );
-            setSelectedLocalUrl(matchingLocal.url);
-            replaceMapImage(loadedImg);
-          } catch {
-            // Keep current raster; mismatch banner will still identify expected map
-          } finally {
-            setIsLoading(false);
-          }
-        }
 
         const counts = countEditedHexesAcrossLayers({
           hexes6mi: loaded.hexes6mi,
@@ -944,12 +920,13 @@ export function App() {
           `Loaded "${loaded.campaignName}" (${loaded.domains.length} domains, ${loaded.rulers.length} rulers, ${loaded.settlements.length} settlements, ${loaded.mines.length} mines, ${loaded.features.length} features, ${counts.total} hexes).`,
         );
       } catch (err) {
+        if (generation !== requests.current.campaign) return;
         setErrorMessage(
           err instanceof Error ? err.message : 'Failed to load campaign JSON file.',
         );
       }
     },
-    [localMaps, selectedLocalUrl, replaceMapImage],
+    [beginCampaignSession],
   );
 
   const handleSaveCampaignFile = useCallback(() => {
@@ -979,7 +956,9 @@ export function App() {
   ]);
 
   const handleResetCampaign = useCallback(() => {
-    domainBrushBaselineRef.current = null;
+    requests.current.campaign++;
+    beginCampaignSession(null);
+    setErrorMessage(null);
     setCampaignName('Arrat Campaign');
     setSimulationRules(createDefaultSimulationRules());
     setSavedMapReference(
@@ -1010,7 +989,7 @@ export function App() {
     setSelectedEntity(null);
     setInteractionMode('select');
     setStatusToast('Cleared campaign hexes, domains, rulers, settlements, mines, and features.');
-  }, [mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
+  }, [beginCampaignSession, mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
 
   // -------------------------------------------------------------------------
   // Stage 12: Generative vs. Campaign Mode, dd-mm-yyyy Clock & Event Chronicle
@@ -1515,6 +1494,10 @@ export function App() {
   );
 
   const handleUseCurrentMapAsReference = useCallback(() => {
+    requests.current.campaign++;
+    requests.current.map++;
+    setAutoMapRequest(null);
+    setIsLoading(false);
     setSavedMapReference({
       fileName: mapImage.source === 'sample' ? null : mapImage.name,
       width: mapImage.width,
@@ -1642,7 +1625,7 @@ export function App() {
 
   const handleMapFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (file) void handleOpenMapFile(file);
+    if (file) void handleOpenMap(file);
     event.target.value = '';
   };
 
@@ -1653,30 +1636,11 @@ export function App() {
   };
 
   const handleSelectLocalMapByUrl = useCallback(
-    async (url: string) => {
-      if (!url) return;
+    (url: string) => {
       const match = localMaps.find((entry) => entry.url === url);
-      if (!match) return;
-
-      setIsLoading(true);
-      setErrorMessage(null);
-      try {
-        const loaded = await loadImageFromUrl(match.url, match.name, 'local-reference');
-        setSelectedLocalUrl(match.url);
-        replaceMapImage(loaded);
-        setSavedMapReference({
-          fileName: loaded.name,
-          width: loaded.width,
-          height: loaded.height,
-        });
-        setMapMismatchDismissed(false);
-      } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : 'Failed to load selected map.');
-      } finally {
-        setIsLoading(false);
-      }
+      if (match) return handleOpenMap(match);
     },
-    [localMaps, replaceMapImage],
+    [localMaps, handleOpenMap],
   );
 
   const handleSelectLocalMap = (event: React.ChangeEvent<HTMLSelectElement>) => {
@@ -1701,9 +1665,8 @@ export function App() {
     setCalibration({ ...ARRAT_DEFAULT_CALIBRATION });
     setInteractionMode('select');
     setCalibrationPoints({ pointA: null, pointB: null });
-    setLastDetection(null);
-    setDetectionError(null);
-  }, []);
+    invalidateDetections();
+  }, [invalidateDetections]);
 
   const applyDetectionResult = useCallback((result: GridDetectionResult) => {
     setCalibration({ pixelsPerMile: result.pixelsPerMile });
@@ -1722,10 +1685,12 @@ export function App() {
   }, []);
 
   const handleDetectFromCurrentMap = useCallback(async () => {
+    const generation = ++requests.current.grid;
     setIsDetectingGrid(true);
     setDetectionError(null);
     await new Promise((resolve) => window.setTimeout(resolve, 16));
     try {
+      if (generation !== requests.current.grid) return;
       const result = detectHexGridFromSingleImage(
         mapImage.element,
         { width: mapImage.width, height: mapImage.height },
@@ -1737,18 +1702,21 @@ export function App() {
         err instanceof Error ? err.message : 'Single-image hex grid detection failed.',
       );
     } finally {
-      setIsDetectingGrid(false);
+      if (generation === requests.current.grid) setIsDetectingGrid(false);
     }
   }, [applyDetectionResult, mapImage]);
 
   const runPairedDetection = useCallback(
     async (partnerLoader: () => Promise<LoadedMapImage>) => {
+      const generation = ++requests.current.grid;
       setIsDetectingGrid(true);
       setDetectionError(null);
       await new Promise((resolve) => window.setTimeout(resolve, 16));
       let partner: LoadedMapImage | null = null;
       try {
+        if (generation !== requests.current.grid) return;
         partner = await partnerLoader();
+        if (generation !== requests.current.grid) return;
         const result = detectHexGridFromPairedImages(
           mapImage.element,
           { width: mapImage.width, height: mapImage.height },
@@ -1758,12 +1726,13 @@ export function App() {
         );
         applyDetectionResult(result);
       } catch (err) {
+        if (generation !== requests.current.grid) return;
         setDetectionError(
           err instanceof Error ? err.message : 'Paired hex grid detection failed.',
         );
       } finally {
         partner?.revoke?.();
-        setIsDetectingGrid(false);
+        if (generation === requests.current.grid) setIsDetectingGrid(false);
       }
     },
     [applyDetectionResult, mapImage],
@@ -1784,10 +1753,12 @@ export function App() {
   );
 
   const handleRecognizeSettlements = useCallback(async () => {
+    const generation = ++requests.current.settlements;
     setIsRecognizingSettlements(true);
     setErrorMessage(null);
     await new Promise((resolve) => window.setTimeout(resolve, 16));
     try {
+      if (generation !== requests.current.settlements) return;
       const result = detectSettlementsFromMapImage(mapImage.element, {
         width: mapImage.width,
         height: mapImage.height,
@@ -1824,7 +1795,7 @@ export function App() {
         err instanceof Error ? err.message : 'Settlement label recognition failed.',
       );
     } finally {
-      setIsRecognizingSettlements(false);
+      if (generation === requests.current.settlements) setIsRecognizingSettlements(false);
     }
   }, [mapImage, settlements]);
 
@@ -3393,7 +3364,7 @@ export function App() {
     if (file.name.toLowerCase().endsWith('.json') || file.type === 'application/json') {
       void handleLoadCampaignFile(file);
     } else {
-      void handleOpenMapFile(file);
+      void handleOpenMap(file);
     }
   };
 
@@ -3846,6 +3817,7 @@ export function App() {
         )}
 
         <AutosaveBanner
+          key={campaignSessionId}
           state={autosave.state}
           onExportJson={handleSaveCampaignFile}
           onLoadJson={() => campaignFileInputRef.current?.click()}
@@ -3870,7 +3842,7 @@ export function App() {
           </div>
         )}
 
-        <Suspense fallback={DRAWER_LOADING_FALLBACK}>
+        <Suspense key={campaignSessionId} fallback={DRAWER_LOADING_FALLBACK}>
         {activeDrawer === 'setup' && (
           <MapSetupPanel
             campaignName={campaignName}
@@ -3888,7 +3860,7 @@ export function App() {
             demographicRules={demographicRules}
             miningRules={miningRules}
             onSelectLocalMapUrl={(url) => void handleSelectLocalMapByUrl(url)}
-            onUploadMapFile={(file) => void handleOpenMapFile(file)}
+            onUploadMapFile={(file) => void handleOpenMap(file)}
             onDetectFromCurrentMap={handleDetectFromCurrentMap}
             onDetectFromPairedLocalUrl={handleDetectFromPairedLocalUrl}
             onDetectFromPairedFile={handleDetectFromPairedFile}

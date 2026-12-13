@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  CAMPAIGN_STORAGE_KEY,
   CAMPAIGN_STORAGE_META_KEY,
+  embeddedCampaignRevision,
   prepareSerializedCampaign,
   saveCampaignToStorage,
   type CampaignDocument,
@@ -21,12 +23,13 @@ export const AUTOSAVE_DEBOUNCE_MS = 300;
  */
 export type AutosaveState =
   | { kind: 'ok'; lastSavedAt: string | null }
+  | { kind: 'unavailable'; lastSavedAt: null }
   | { kind: 'failed'; error: string; lastSavedAt: string | null }
   | { kind: 'paused-recovery'; failures: CampaignStorageReadFailure[]; lastSavedAt: null }
   | { kind: 'paused-conflict'; lastSavedAt: string | null };
 
 export interface CampaignAutosaveControllerArgs {
-  storage: Pick<Storage, 'getItem' | 'setItem'>;
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null;
   initialFailures: CampaignStorageReadFailure[];
   initialRevision: string | null;
   /**
@@ -39,6 +42,15 @@ export interface CampaignAutosaveControllerArgs {
   onStateChange?: (state: AutosaveState) => void;
   scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   cancelTimer?: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+function initialAutosaveState(
+  storage: CampaignAutosaveControllerArgs['storage'],
+  failures: CampaignStorageReadFailure[],
+): AutosaveState {
+  if (!storage) return { kind: 'unavailable', lastSavedAt: null };
+  if (failures.length) return { kind: 'paused-recovery', failures, lastSavedAt: null };
+  return { kind: 'ok', lastSavedAt: null };
 }
 
 export interface CampaignAutosaveController {
@@ -73,12 +85,9 @@ export function createCampaignAutosaveController({
   cancelTimer = (id) => globalThis.clearTimeout(id),
 }: CampaignAutosaveControllerArgs): CampaignAutosaveController {
   let revision: string | null = initialRevision;
-  let paused = initialFailures.length > 0;
+  let paused = !storage || initialFailures.length > 0;
   let lastSavedAt: string | null = null;
-  let state: AutosaveState =
-    initialFailures.length > 0
-      ? { kind: 'paused-recovery', failures: initialFailures, lastSavedAt: null }
-      : { kind: 'ok', lastSavedAt: null };
+  let state: AutosaveState = initialAutosaveState(storage, initialFailures);
 
   // Lazily initialized on the first save so startup mount does zero serialization.
   let storedContentKey: string | null | undefined = undefined;
@@ -106,7 +115,7 @@ export function createCampaignAutosaveController({
   };
 
   const runSave = (mode: 'auto' | 'retry' | 'force') => {
-    if (!latestBuildDocument) return;
+    if (!storage || !latestBuildDocument) return;
     ensureStoredContentKey();
 
     const doc = latestBuildDocument();
@@ -178,8 +187,12 @@ export function createCampaignAutosaveController({
     storageArea?: unknown;
   }) => {
     if (event.storageArea !== undefined && event.storageArea !== storage) return;
-    if (event.key !== CAMPAIGN_STORAGE_META_KEY && event.key !== null) return;
-    if (event.key === CAMPAIGN_STORAGE_META_KEY && event.newValue === revision) return;
+    if (event.key === CAMPAIGN_STORAGE_KEY) {
+      // Deletion and unmarked writes from older builds also invalidate this tab.
+      if (revision !== null && embeddedCampaignRevision(event.newValue) === revision) return;
+    } else if (event.key !== CAMPAIGN_STORAGE_META_KEY && event.key !== null) {
+      return;
+    }
     clearPendingTimer();
     if (paused) return;
     paused = true;
@@ -199,7 +212,7 @@ export function createCampaignAutosaveController({
 }
 
 interface UseCampaignAutosaveArgs {
-  storage: Storage;
+  storage: Storage | null;
   initialFailures: CampaignStorageReadFailure[];
   initialRevision: string | null;
   /**
@@ -207,8 +220,6 @@ interface UseCampaignAutosaveArgs {
    * a legacy key / fresh start (and therefore must be written once).
    */
   initialStoredDocument: CampaignDocument | null;
-  /** Autosave waits until the app has finished its startup work (e.g. map discovery). */
-  enabled: boolean;
   /** Must change identity whenever saved campaign content changes. */
   buildDocument: () => CampaignDocument;
   /** Optional override for the coalescing window (defaults to `AUTOSAVE_DEBOUNCE_MS`). */
@@ -237,21 +248,16 @@ export function useCampaignAutosave({
   initialFailures,
   initialRevision,
   initialStoredDocument,
-  enabled,
   buildDocument,
   debounceMs = AUTOSAVE_DEBOUNCE_MS,
 }: UseCampaignAutosaveArgs): CampaignAutosaveControls {
   const [state, setState] = useState<AutosaveState>(() =>
-    initialFailures.length > 0
-      ? { kind: 'paused-recovery', failures: initialFailures, lastSavedAt: null }
-      : { kind: 'ok', lastSavedAt: null },
+    initialAutosaveState(storage, initialFailures),
   );
 
   const buildDocumentRef = useRef(buildDocument);
-  const enabledRef = useRef(enabled);
   useLayoutEffect(() => {
     buildDocumentRef.current = buildDocument;
-    enabledRef.current = enabled;
   });
 
   const [controller] = useState<CampaignAutosaveController>(() =>
@@ -266,9 +272,8 @@ export function useCampaignAutosave({
   );
 
   useEffect(() => {
-    if (!enabled) return;
     controller.schedule(() => buildDocumentRef.current());
-  }, [controller, buildDocument, enabled]);
+  }, [controller, buildDocument]);
 
   useEffect(() => {
     return () => {
@@ -288,17 +293,15 @@ export function useCampaignAutosave({
   // Flush pending coalesced edits on hide/close/reload and warn if edits remain unsaved.
   useEffect(() => {
     const onPageHide = () => {
-      if (enabledRef.current) {
-        controller.flush();
-      }
+      controller.flush();
     };
     const onVisibilityChange = () => {
-      if (enabledRef.current && document.visibilityState === 'hidden') {
+      if (document.visibilityState === 'hidden') {
         controller.flush();
       }
     };
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (enabledRef.current && controller.hasPending()) {
+      if (controller.hasPending()) {
         controller.flush();
       }
       if (controller.getState().kind !== 'ok') {

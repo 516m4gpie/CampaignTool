@@ -6,6 +6,8 @@ import {
   LEGACY_V5_STORAGE_KEY,
   createInitialCampaignDocument,
   loadCampaignStartup,
+  parseAndMigrateCampaignDocument,
+  readStoredCampaignRevision,
   saveCampaignToStorage,
   serializeCampaignDocument,
 } from '../src/persistence/campaignFile';
@@ -136,6 +138,64 @@ describe('autosave safety (review findings #3, #4, #5)', () => {
     expect(startup.failures).toEqual([]);
     const result = saveCampaignToStorage(storage, startup.doc, { expectedRevision: startup.revision });
     expect(result.ok).toBe(true);
-    expect(storage.getItem(CAMPAIGN_STORAGE_META_KEY)).not.toBeNull();
+    expect(storage.getItem(CAMPAIGN_STORAGE_META_KEY)).toBeNull();
+    expect(readStoredCampaignRevision(storage)).not.toBeNull();
+  });
+});
+
+describe('campaign file structure and atomic browser saves', () => {
+  it.each([
+    ['domains', 'broken'], ['settlements', {}], ['hexes6mi', []], ['hexes3mi', null],
+    ['hexes1mi', { '0,0': 42 }], ['customFeatureTemplates', [null]], ['rulers', undefined],
+    ['domainTerritories', {}], ['mines', null], ['features', ''], ['grid', []],
+    ['mapReference', null], ['campaignClock', {}], ['simulationRules', undefined],
+  ] as const)('rejects invalid %s before sanitizing or replacing data', (field, invalid) => {
+    const raw = JSON.stringify({ ...namedCampaign('Damaged'), [field]: invalid });
+    expect(() => parseAndMigrateCampaignDocument(raw)).toThrow(field);
+    const storage = createFakeStorage();
+    storage.setItem(CAMPAIGN_STORAGE_KEY, raw);
+    const startup = loadCampaignStartup(storage);
+    expect(startup.sourceKey).toBeNull();
+    expect(startup.failures).toHaveLength(1);
+    expect(storage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(raw);
+  });
+
+  it('rejects truncated legacy files and malformed collections introduced in that version', () => {
+    expect(() => parseAndMigrateCampaignDocument('{"schemaVersion":1}')).toThrow();
+    const legacy = { ...namedCampaign('Legacy'), schemaVersion: 4, domains: null };
+    expect(() => parseAndMigrateCampaignDocument(JSON.stringify(legacy))).toThrow('domains');
+  });
+
+  it('migrates a split v11 save in one write and keeps the revision out of exports', () => {
+    const storage = createFakeStorage();
+    storage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(namedCampaign('Old')));
+    storage.setItem(CAMPAIGN_STORAGE_META_KEY, 'old-token');
+    const startup = loadCampaignStartup(storage);
+    expect(startup.revision).toBe('old-token');
+    const writes: string[] = [];
+    const result = saveCampaignToStorage({
+      getItem: storage.getItem,
+      setItem(key, value) {
+        writes.push(key);
+        storage.setItem(key, value);
+      },
+    }, namedCampaign('New'), { expectedRevision: startup.revision });
+    expect(writes).toEqual([CAMPAIGN_STORAGE_KEY]);
+    if (!result.ok) throw new Error('Expected the migration to succeed');
+    const reloaded = loadCampaignStartup(storage);
+    expect(reloaded.doc.campaignName).toBe('New');
+    expect(reloaded.revision).toBe(result.revision);
+    expect(readStoredCampaignRevision(storage)).toBe(result.revision);
+    expect(serializeCampaignDocument(reloaded.doc)).not.toContain('_autosaveRevision');
+  });
+
+  it('refuses to write when checking the revision fails, even with no previous token', () => {
+    const storage = createFakeStorage();
+    const result = saveCampaignToStorage({
+      ...storage,
+      getItem() { throw new Error('Access denied'); },
+    }, namedCampaign('New'), { expectedRevision: null });
+    expect(result).toMatchObject({ ok: false, reason: 'error' });
+    expect(storage.store.size).toBe(0);
   });
 });

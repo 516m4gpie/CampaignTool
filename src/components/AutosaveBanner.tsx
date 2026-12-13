@@ -41,6 +41,10 @@ export function AutosaveBanner({
   let message: string;
   let actions: ReactNode;
   switch (state.kind) {
+    case 'unavailable':
+      message = 'Browser storage is unavailable. Changes exist only in this tab. Export JSON before closing or reloading.';
+      actions = <button type="button" className="btn" onClick={onExportJson}>Export JSON</button>;
+      break;
     case 'failed':
       message = `Autosave failed: ${state.error}. Recent changes exist only in this tab. Export JSON before reloading. ${formatSavedAt(state.lastSavedAt)}`;
       actions = (

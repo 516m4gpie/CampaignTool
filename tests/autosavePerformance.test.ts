@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   CAMPAIGN_STORAGE_KEY,
-  CAMPAIGN_STORAGE_META_KEY,
   createInitialCampaignDocument,
   loadCampaignStartup,
   parseAndMigrateCampaignDocument,
@@ -348,9 +347,11 @@ describe('autosave performance & territory normalization (review finding #14)', 
       }));
       expect(controller.hasPending()).toBe(true);
 
+      const otherTab = createTrackedStorage();
+      saveCampaignToStorage(otherTab, base);
       controller.handleExternalStorageEvent({
-        key: CAMPAIGN_STORAGE_META_KEY,
-        newValue: '{"updatedAt":"2026-11-28T13:00:00.000Z","token":"other-tab"}',
+        key: CAMPAIGN_STORAGE_KEY,
+        newValue: otherTab.getItem(CAMPAIGN_STORAGE_KEY),
         storageArea: storage,
       });
 

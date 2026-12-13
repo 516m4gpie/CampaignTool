@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DraftNumberInput } from '../src/components/DraftNumberInput';
 import { RaceMixEditor } from '../src/components/DemographicControls';
 import { HexLandValueSection } from '../src/components/EconomyControls';
@@ -15,6 +15,16 @@ import {
   type MultiscaleHexLayers,
 } from '../src/campaign/hexData';
 import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID } from '../src/geometry/hexGrid';
+import * as imageLoader from '../src/map/imageLoader';
+import * as gridDetector from '../src/geometry/gridDetector';
+import {
+  CAMPAIGN_STORAGE_KEY,
+  createInitialCampaignDocument,
+  loadCampaignStartup,
+  serializeCampaignDocument,
+} from '../src/persistence/campaignFile';
+import { assignTerritoryPieces } from '../src/politics/domains';
+import { createDefaultHexDemographics } from '../src/simulation/demographicTypes';
 import type { LoadedMapImage } from '../src/map/imageLoader';
 import type { RaceComposition } from '../src/simulation/demographicTypes';
 
@@ -171,6 +181,23 @@ describe('DraftNumberInput UI behavior', () => {
     fireEvent.change(input, { target: { value: '14' } });
     expect(input.value).toBe('14');
     expect(onCommit).toHaveBeenCalledWith(14);
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips unchanged values on Enter, blur and repeated steps at a boundary', () => {
+    const onCommit = vi.fn();
+    render(<DraftNumberInput aria-label="Fixed" value={5} max={6} onCommit={onCommit} />);
+    const field = screen.getByLabelText('Fixed');
+    fireEvent.focus(field);
+    fireEvent.keyDown(field, { key: 'Enter' });
+    fireEvent.blur(field);
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.focus(field);
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    fireEvent.keyDown(field, { key: 'ArrowUp' });
+    fireEvent.blur(field);
+    expect(onCommit.mock.calls).toEqual([[6]]);
   });
 
   it('preserves incomplete negative/decimal drafts and clamps on blur', () => {
@@ -677,5 +704,231 @@ describe('HexLandValueSection manual Land Value editing (single & bulk)', () => 
     expect(latestLayers.hexes6mi['0,0']?.landValue?.baseRoll).toBe(8);
     expect(latestLayers.hexes6mi['1,0']?.landValue).toBeUndefined();
     expect(latestLayers.hexes6mi['2,0']?.landValue).toBeUndefined();
+  });
+});
+
+describe('campaign session safety', () => {
+  function campaign(campaignName = 'Base') {
+    const doc = createInitialCampaignDocument({ campaignName });
+    doc.campaignClock.workspaceMode = 'campaign';
+    doc.domains = [{
+      id: 'a', name: 'Barony', kind: 'barony', customKindLabel: '', classification: 'civilized',
+      color: '#3e78b2', seatSettlementId: null, tags: [], notes: '',
+    }];
+    const coord = { q: 0, r: 0 };
+    doc.domainTerritories = assignTerritoryPieces([], 'a', [
+      { coord, resolution: 6, part: { kind: 'full' } },
+    ]);
+    doc.hexes6mi['0,0'] = {
+      ...createDefaultHexRecord(coord), terrain: 'farmland', civilized: true,
+      demographics: createDefaultHexDemographics(100),
+    };
+    return doc;
+  }
+
+  function start(doc = campaign()) {
+    window.localStorage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(doc));
+    return render(<App />);
+  }
+
+  function input(id: string) {
+    return document.getElementById(id) as HTMLInputElement;
+  }
+
+  async function waitForControl(id: string) {
+    await waitFor(() => expect(input(id)).toBeTruthy(), { timeout: 4000 });
+    return input(id);
+  }
+
+  function chooseFile(id: string, file: Pick<File, 'text'>) {
+    fireEvent.change(input(id), { target: { files: [file] } });
+  }
+
+  async function load(raw: string) {
+    await act(async () => chooseFile('campaign-file-input', { text: async () => raw }));
+  }
+
+  function flush() {
+    fireEvent(window, new Event('pagehide'));
+    return loadCampaignStartup(window.localStorage).doc;
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  function image(name: string): LoadedMapImage {
+    return {
+      id: name, name, source: 'file', width: 800, height: 600,
+      element: document.createElement('canvas'), revoke: vi.fn(),
+    };
+  }
+
+  it('keeps the edited world, undo stack and stored bytes after a malformed import', async () => {
+    start();
+    fireEvent.click(input('open-domains-panel-btn'));
+    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+    const field = await waitForControl('hex-lv-override-input');
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '1' } });
+    fireEvent.change(field, { target: { value: '12' } });
+    fireEvent.blur(field);
+    expect(flush().hexes6mi['0,0']?.landValue?.landValueOverride).toBe(12);
+    const before = window.localStorage.getItem(CAMPAIGN_STORAGE_KEY);
+    await load('{"schemaVersion":11,"domains":"broken"}');
+    expect(input('error-banner')).toBeTruthy();
+    expect(flush().domains).toHaveLength(1);
+    expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(before);
+    fireEvent.click(input('undo-hex-btn'));
+    expect(input('hex-lv-override-input').value).toBe('');
+    expect(input('undo-hex-btn').disabled).toBe(true);
+    fireEvent.click(input('redo-hex-btn'));
+    expect(input('hex-lv-override-input').value).toBe('12');
+  });
+
+  it('leaves inherited land value untouched on focus and permits clearing a real override', async () => {
+    const doc = campaign();
+    const coord = { q: 0, r: 0 };
+    doc.grid.hexMiles = 3;
+    doc.domainTerritories = assignTerritoryPieces([], 'a', [
+      { coord, resolution: 3, part: { kind: 'full' } },
+    ]);
+    doc.hexes6mi['0,0']!.landValue = {
+      baseRoll: 4, rolledFormula: '3d3', oreMode: 'jj_lv_bonus', jjOreGrade: null,
+      improvementBonus: 1, landValueOverride: 8,
+    };
+    start(doc);
+    fireEvent.click(input('open-domains-panel-btn'));
+    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+    const field = await waitForControl('hex-lv-override-input');
+    expect(field.placeholder).toContain('Inherited override (8 gp)');
+    fireEvent.focus(field);
+    fireEvent.blur(field);
+    expect(input('hex-effective-lv-badge').textContent).toContain('LV 8 gp/fam');
+    expect(input('undo-hex-btn').disabled).toBe(true);
+    expect(flush().hexes3mi['0,0']).toBeUndefined();
+
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '9' } });
+    fireEvent.blur(field);
+    expect(flush().hexes3mi['0,0']?.landValue?.landValueOverride).toBe(9);
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.blur(field);
+    expect(flush().hexes3mi['0,0']?.landValue?.landValueOverride).toBeNull();
+  });
+
+  it('preserves turn drafts on failure and drops them on a successful same-ID reload', async () => {
+    start();
+    fireEvent.click(input('topbar-monthly-turn-btn'));
+    const delta = await waitForControl('turn-final-delta-a');
+    const original = delta.value;
+    fireEvent.change(delta, { target: { value: '75' } });
+    fireEvent.change(input('turn-seed-input'), { target: { value: 'old-seed' } });
+    await load('{');
+    expect(input('turn-final-delta-a').value).toBe('75');
+    expect(input('turn-seed-input').value).toBe('old-seed');
+    await load(serializeCampaignDocument(campaign()));
+    expect(input('turn-seed-input').value).toBe('');
+    expect(input('turn-final-delta-a').value).toBe(original);
+  });
+
+  it('disarms Clear All on import and prevents a pending import from undoing a reset', async () => {
+    start();
+    fireEvent.click(input('open-map-setup-btn'));
+    fireEvent.click(await waitForControl('setup-reset-campaign-btn'));
+    expect(input('setup-confirm-reset-campaign-btn')).toBeTruthy();
+    await load(serializeCampaignDocument(campaign('Second')));
+    expect(input('setup-confirm-reset-campaign-btn')).toBeNull();
+    const pending = deferred<string>();
+    chooseFile('campaign-file-input', { text: () => pending.promise });
+    fireEvent.click(input('setup-reset-campaign-btn'));
+    fireEvent.click(input('setup-confirm-reset-campaign-btn'));
+    await act(async () => pending.resolve(serializeCampaignDocument(campaign('Late'))));
+    expect(flush().domains).toHaveLength(0);
+    expect(input('setup-confirm-reset-campaign-btn')).toBeNull();
+  });
+
+  it('opens a usable in-memory session with an export warning if the storage getter throws', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Denied', 'SecurityError');
+    });
+    render(<App />);
+    await load(serializeCampaignDocument(campaign('In memory')));
+    expect(input('campaign-count-readout').textContent).toContain('1 domains');
+    expect(input('autosave-banner').dataset.state).toBe('unavailable');
+    expect(input('autosave-banner').textContent).toContain('Export JSON');
+    const unload = new Event('beforeunload', { cancelable: true });
+    fireEvent(window, unload);
+    expect(unload.defaultPrevented).toBe(true);
+  });
+
+  it('flushes the newest import on unload while startup discovery is still pending', async () => {
+    const discovery = deferred<imageLoader.LocalReferenceMapEntry[]>();
+    vi.spyOn(imageLoader, 'fetchLocalReferenceMaps').mockReturnValue(discovery.promise);
+    const decode = vi.spyOn(imageLoader, 'loadImageFromUrl').mockResolvedValue(image('new.png'));
+    start();
+    const first = deferred<string>();
+    chooseFile('campaign-file-input', { text: () => first.promise });
+    const latest = campaign('Latest');
+    latest.mapReference = { fileName: 'new.png', width: 800, height: 600 };
+    await load(serializeCampaignDocument(latest));
+    await act(async () => first.resolve(serializeCampaignDocument(campaign('Late'))));
+    fireEvent(window, new Event('beforeunload', { cancelable: true }));
+    expect(loadCampaignStartup(window.localStorage).doc.campaignName).toBe('Latest');
+    await act(async () => discovery.resolve([
+      { name: 'old.png', url: '/old' }, { name: 'new.png', url: '/new' },
+    ]));
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(decode).toHaveBeenCalledWith('/new', 'new.png', 'local-reference');
+    expect(input('map-name-label').textContent).toBe('new.png');
+    expect(flush().mapReference).toEqual(latest.mapReference);
+  });
+
+  it('discards late startup and file images, releasing stale and displayed URLs exactly once', async () => {
+    const initial = deferred<LoadedMapImage>();
+    const slow = deferred<LoadedMapImage>();
+    const stale = image('stale.png');
+    const late = image('late.png');
+    const latest = image('latest.png');
+    vi.spyOn(imageLoader, 'fetchLocalReferenceMaps').mockResolvedValue([{ name: stale.name, url: '/old' }]);
+    const decode = vi.spyOn(imageLoader, 'loadImageFromUrl').mockReturnValue(initial.promise);
+    vi.spyOn(imageLoader, 'loadImageFromFile')
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(latest);
+    const { unmount } = start();
+    await waitFor(() => expect(decode).toHaveBeenCalled());
+    chooseFile('map-file-input', new File([], late.name));
+    await act(async () => chooseFile('map-file-input', new File([], latest.name)));
+    await act(async () => {
+      slow.resolve(late);
+      initial.resolve(stale);
+    });
+    expect(input('map-name-label').textContent).toBe(latest.name);
+    expect(flush().mapReference.fileName).toBe(latest.name);
+    expect(stale.revoke).toHaveBeenCalledTimes(1);
+    expect(late.revoke).toHaveBeenCalledTimes(1);
+    expect(latest.revoke).not.toHaveBeenCalled();
+    unmount();
+    expect(latest.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a paired grid detection when a different campaign takes over', async () => {
+    const partner = deferred<LoadedMapImage>();
+    const late = image('partner.png');
+    const decode = vi.spyOn(imageLoader, 'loadImageFromFile').mockReturnValue(partner.promise);
+    const detect = vi.spyOn(gridDetector, 'detectHexGridFromPairedImages');
+    start();
+    fireEvent.click(input('open-map-setup-btn'));
+    await waitForControl('setup-pair-map-input');
+    chooseFile('setup-pair-map-input', new File([], late.name));
+    await waitFor(() => expect(decode).toHaveBeenCalled());
+    await load(serializeCampaignDocument(campaign('New')));
+    await act(async () => partner.resolve(late));
+    expect(detect).not.toHaveBeenCalled();
+    expect(late.revoke).toHaveBeenCalledTimes(1);
+    expect(flush().campaignName).toBe('New');
   });
 });

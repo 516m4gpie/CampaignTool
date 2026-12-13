@@ -1383,6 +1383,60 @@ export function serializeCampaignDocument(doc: CampaignDocument): string {
   return prepareSerializedCampaign(doc).json;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Validate the containers before any sanitizer can turn a broken save into an
+// apparently valid empty world. Older schemas only require what they exported.
+function validateCampaignStructure(obj: Record<string, unknown>, version: number) {
+  function invalid(field: string, expected: string): never {
+    throw new Error(`Invalid v${version} campaign: expected ${field} to be ${expected}.`);
+  }
+
+  function records(field: string, value: unknown) {
+    if (!Array.isArray(value) || !value.every(isRecord)) invalid(field, 'an array of records');
+  }
+
+  if (version >= 11) {
+    if (obj.app !== 'C1028') invalid('app', '"C1028"');
+    if (typeof obj.campaignName !== 'string') invalid('campaignName', 'a string');
+    if (typeof obj.updatedAt !== 'string') invalid('updatedAt', 'a string');
+  }
+
+  const objects = ['mapReference', 'calibration', 'grid'];
+  if (version >= 5) objects.push('demographicRules');
+  if (version >= 7) objects.push('miningRules');
+  if (version >= 8) objects.push('politicsRules');
+  if (version >= 10) objects.push('simulationRules');
+  for (const field of objects) {
+    if (!isRecord(obj[field])) invalid(field, 'an object');
+  }
+
+  for (const field of version >= 2 ? ['hexes6mi', 'hexes3mi', 'hexes1mi'] : ['hexes6mi']) {
+    const layer = obj[field];
+    if (!isRecord(layer)) invalid(field, 'a hex map');
+    for (const key in layer) {
+      if (!isRecord(layer[key])) invalid(`${field}[${key}]`, 'a hex record');
+    }
+  }
+
+  const arrays: string[] = [];
+  if (version >= 3) arrays.push('settlements', 'features', 'customFeatureTemplates');
+  if (version >= 4) arrays.push('domains', 'domainTerritories');
+  if (version >= 7) arrays.push('mines');
+  if (version >= 8) arrays.push('rulers');
+  for (const field of arrays) records(field, obj[field]);
+
+  if (version >= 9) {
+    const clock = obj.campaignClock;
+    if (!isRecord(clock)) invalid('campaignClock', 'an object');
+    for (const field of ['events', 'snapshots']) {
+      if (version >= 11 || field in clock) records(`campaignClock.${field}`, clock[field]);
+    }
+  }
+}
+
 /**
  * Parses and validates/migrates a saved JSON campaign file (v1..v11 -> v11).
  * Throws descriptive errors for malformed JSON, non-C1028 files, or unsupported future versions.
@@ -1414,10 +1468,8 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     );
   }
 
-  const rawMapRef =
-    typeof obj.mapReference === 'object' && obj.mapReference !== null
-      ? (obj.mapReference as Record<string, unknown>)
-      : {};
+  validateCampaignStructure(obj, version);
+  const rawMapRef = obj.mapReference as Record<string, unknown>;
 
   // Lossless migrations:
   // v1..v9 -> v10: preserves all earlier data; initializes simulationRules with defaults
@@ -1495,12 +1547,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
   };
 }
 
-/**
- * Small companion key holding the revision token of the last successful
- * autosave. Every successful `saveCampaignToStorage` rewrites it, so a tab can
- * detect that another tab has written since it last loaded/saved without
- * parsing the (potentially large) campaign document.
- */
+/** Legacy v11 marker. Only read when the campaign has no embedded revision. */
 export const CAMPAIGN_STORAGE_META_KEY = 'c1028.campaign.v11.meta';
 
 /** Campaign storage keys in recovery priority order (newest schema first). */
@@ -1543,13 +1590,30 @@ function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Reads the raw revision token written alongside the last successful autosave. */
-export function readStoredCampaignRevision(storage: Pick<Storage, 'getItem'>): string | null {
+/** Accessing the property itself can throw in restricted browser contexts. */
+export function getBrowserStorage(): Storage | null {
   try {
-    return storage.getItem(CAMPAIGN_STORAGE_META_KEY);
+    return window.localStorage;
   } catch {
     return null;
   }
+}
+
+// The browser-only revision is the first field of an otherwise ordinary v11
+// document. Read just the header, even for multi-megabyte saves and storage events.
+export function embeddedCampaignRevision(raw: string | null): string | null {
+  if (!raw) return null;
+  return /^\{\s*"_autosaveRevision":\s*"([a-zA-Z0-9-]+)",/.exec(raw.slice(0, 128))?.[1] ?? null;
+}
+
+function revisionForSave(storage: Pick<Storage, 'getItem'>, raw: string | null): string | null {
+  if (raw === null) return null;
+  return embeddedCampaignRevision(raw) ?? storage.getItem(CAMPAIGN_STORAGE_META_KEY);
+}
+
+/** Let read failures propagate to the save error handler. They are not empty storage. */
+export function readStoredCampaignRevision(storage: Pick<Storage, 'getItem'>): string | null {
+  return revisionForSave(storage, storage.getItem(CAMPAIGN_STORAGE_KEY));
 }
 
 /**
@@ -1558,9 +1622,10 @@ export function readStoredCampaignRevision(storage: Pick<Storage, 'getItem'>): s
  * an unreadable key is recorded in `failures` and recovery continues with the
  * next legacy key rather than silently falling back to a blank campaign.
  */
-export function loadCampaignStartup(storage: Pick<Storage, 'getItem'>): CampaignStartupLoad {
+export function loadCampaignStartup(storage: Pick<Storage, 'getItem'> | null): CampaignStartupLoad {
   const failures: CampaignStorageReadFailure[] = [];
-  const revision = readStoredCampaignRevision(storage);
+  let revision: string | null = null;
+  if (!storage) return { doc: createInitialCampaignDocument(), sourceKey: null, failures, revision };
 
   for (const key of CAMPAIGN_STORAGE_KEYS_IN_PRIORITY) {
     let raw: string | null;
@@ -1570,14 +1635,18 @@ export function loadCampaignStartup(storage: Pick<Storage, 'getItem'>): Campaign
       failures.push({ key, error: `Could not read browser storage: ${describeError(err)}` });
       continue;
     }
-    if (!raw) continue;
+    if (raw === null) continue;
 
     try {
+      if (key === CAMPAIGN_STORAGE_KEY) revision = revisionForSave(storage, raw);
       if (key === LEGACY_STAGE2_STORAGE_KEY) {
-        const parsed = JSON.parse(raw) as { config?: unknown; calibration?: unknown };
+        const parsed: unknown = JSON.parse(raw);
+        if (!isRecord(parsed) || !isRecord(parsed.config) || !isRecord(parsed.calibration)) {
+          throw new Error('Invalid legacy grid settings.');
+        }
         const doc = createInitialCampaignDocument({
-          grid: sanitizeGridConfig(parsed?.config),
-          calibration: sanitizeCalibration(parsed?.calibration),
+          grid: sanitizeGridConfig(parsed.config),
+          calibration: sanitizeCalibration(parsed.calibration),
         });
         return { doc, sourceKey: key, failures, revision };
       }
@@ -1619,12 +1688,10 @@ export interface SaveCampaignOptions {
   prepared?: SerializedCampaignPayload;
 }
 
-function generateRevisionToken(updatedAt: string): string {
-  const random =
-    typeof globalThis.crypto?.randomUUID === 'function'
-      ? globalThis.crypto.randomUUID()
-      : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
-  return JSON.stringify({ updatedAt, token: random });
+function generateRevisionToken(): string {
+  return typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID()
+    : `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
 }
 
 /**
@@ -1645,9 +1712,11 @@ export function saveCampaignToStorage(
       }
     }
     const prepared = options.prepared ?? prepareSerializedCampaign(doc);
-    const revision = generateRevisionToken(prepared.savedAt);
-    storage.setItem(CAMPAIGN_STORAGE_KEY, prepared.json);
-    storage.setItem(CAMPAIGN_STORAGE_META_KEY, revision);
+    const revision = generateRevisionToken();
+    // Insert the header without serializing the campaign twice. A quota error
+    // now leaves both the previous document and its revision intact.
+    const raw = `{\n  "_autosaveRevision": "${revision}",${prepared.json.slice(1)}`;
+    storage.setItem(CAMPAIGN_STORAGE_KEY, raw);
     return { ok: true, revision, savedAt: prepared.savedAt };
   } catch (err) {
     return { ok: false, reason: 'error', error: describeError(err) };

@@ -133,7 +133,8 @@ export function DraftNumberInput({
 
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState<string>(() => formatPropValue(value));
-  const skipNextBlurCommitRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const lastCommittedRef = useRef(value);
 
   useEffect(() => {
     if (!isFocused) {
@@ -141,13 +142,22 @@ export function DraftNumberInput({
     }
   }, [isFocused, value, formatPropValue]);
 
+  const commitValue = (next: number | null) => {
+    if (next === lastCommittedRef.current) return;
+    lastCommittedRef.current = next;
+    if (next === null) onCommitEmpty?.();
+    else onCommit(next);
+  };
+
   const commitCurrentDraft = (raw: string) => {
+    if (!dirtyRef.current) return;
+    dirtyRef.current = false;
     const res = parseDraftNumber(raw, { min, max, integer, allowEmpty }, 'commit');
     if (res.kind === 'valid') {
-      onCommit(res.value);
+      commitValue(res.value);
       setDraft(formatPropValue(res.value));
     } else if (res.kind === 'empty' && allowEmpty) {
-      onCommitEmpty?.();
+      commitValue(null);
       setDraft('');
     } else {
       setDraft(formatPropValue(value));
@@ -163,38 +173,35 @@ export function DraftNumberInput({
       inputMode={integer ? (allowNegative ? 'text' : 'numeric') : 'decimal'}
       value={isFocused ? draft : formatPropValue(value)}
       onFocus={(e) => {
-        skipNextBlurCommitRef.current = false;
+        dirtyRef.current = false;
+        lastCommittedRef.current = value;
         setIsFocused(true);
         setDraft(formatPropValue(value));
         onFocus?.(e);
       }}
       onChange={(e) => {
+        dirtyRef.current = true;
         const nextRaw = e.target.value;
         setDraft(nextRaw);
         if (commitOnValidLive) {
           const res = parseDraftNumber(nextRaw, { min, max, integer, allowEmpty }, 'live');
           if (res.kind === 'valid') {
-            onCommit(res.value);
+            commitValue(res.value);
           }
         }
       }}
       onBlur={(e) => {
         setIsFocused(false);
-        if (skipNextBlurCommitRef.current) {
-          skipNextBlurCommitRef.current = false;
-        } else {
-          commitCurrentDraft(e.target.value);
-        }
+        commitCurrentDraft(e.target.value);
         onBlur?.(e);
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
           commitCurrentDraft(draft);
-          skipNextBlurCommitRef.current = true;
           e.currentTarget.blur();
         } else if (e.key === 'Escape') {
           setDraft(formatPropValue(value));
-          skipNextBlurCommitRef.current = true;
+          dirtyRef.current = false;
           e.currentTarget.blur();
         } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
@@ -215,7 +222,8 @@ export function DraftNumberInput({
             { min, max, integer },
           );
           setDraft(formatPropValue(stepped));
-          onCommit(stepped);
+          dirtyRef.current = false;
+          commitValue(stepped);
         }
         onKeyDown?.(e);
       }}

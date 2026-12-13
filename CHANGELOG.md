@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Wave 1, persistence and session safety
+
+- Validate the structure of v1–v11 campaigns before importing. Keep current data, undo history and drafts when validation fails. Reset drawer drafts and confirmations after a successful import or campaign reset.
+- Save the browser revision and campaign in one write. Support existing saves, start autosave independently of map discovery and provide an in-memory session with an export warning if browser storage is blocked.
+- Ignore superseded campaign, map and detection results and release discarded image URLs.
+- Skip untouched and duplicate numeric commits. Commit typed single-hex land value overrides on Enter or blur so one edit takes one undo step. Keep inherited values intact when tabbing through the field.
+
 ## 0.15.13 — 2026-12-10 (Manual Bulk & Single-Hex Land Value Override Controls)
 
 - **Hex Land Value Editor (`src/components/EconomyControls.tsx`):**

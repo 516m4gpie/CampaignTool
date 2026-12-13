@@ -426,6 +426,7 @@ export function HexLandValueSection({
         </div>
         <DraftNumberInput
           id="hex-lv-override-input"
+          commitOnValidLive={false}
           min={0}
           step={0.5}
           allowEmpty
@@ -446,12 +447,10 @@ export function HexLandValueSection({
               landValueOverride: Math.max(0, val),
             }))
           }
-          onCommitEmpty={() =>
-            patchLandValue((lv) => ({
-              ...lv,
-              landValueOverride: null,
-            }))
-          }
+          onCommitEmpty={() => {
+            if (directSingleHex?.landValue?.landValueOverride == null) return;
+            patchLandValue((lv) => ({ ...lv, landValueOverride: null }));
+          }}
         />
       </div>
     </section>
