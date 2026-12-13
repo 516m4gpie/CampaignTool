@@ -12,36 +12,36 @@ import {
   parseCampaignDateInput,
   sanitizeCampaignClockState,
 } from '../src/campaign/campaignClock';
+import {
+  DEFAULT_HISTORY_LIMIT,
+  commitGestureHistoryState,
+  createHistoryState,
+  redoHistoryState,
+  undoHistoryState,
+} from '../src/campaign/hexData';
+import {
+  createInitialCampaignDocument,
+  parseAndMigrateCampaignDocument,
+  serializeCampaignDocument,
+} from '../src/persistence/campaignFile';
 import { sanitizeDomainRecord } from '../src/politics/domains';
-import { createDefaultDomainFiscalSettings } from '../src/simulation/economyTypes';
-import type { DomainFiscalLedger } from '../src/simulation/economyTypes';
-import type { DomainDemographicSummary } from '../src/simulation/demographicTypes';
+import { type DomainDemographicSummary } from '../src/simulation/demographicTypes';
+import { createDefaultDomainFiscalSettings, type DomainFiscalLedger } from '../src/simulation/economyTypes';
 
-describe('Stage 12: Generative vs Campaign Mode & dd-mm-yyyy Clock', () => {
-  it('formats, parses, and validates dd-mm-yyyy dates across leap years and 30-day fantasy calendars', () => {
+describe('calendar', () => {
+  it('parses dates and advances through leap years and 30-day months', () => {
     expect(formatCampaignDate({ day: 1, month: 1, year: 1028 })).toBe('01-01-1028');
     expect(formatCampaignDate({ day: 29, month: 2, year: 1028 })).toBe('29-02-1028');
 
     // 1028 is divisible by 4 -> leap year (Feb has 29 days); 1027 is not
-    expect(parseCampaignDateInput('29-02-1028', 'standard')).toEqual({
-      day: 29,
-      month: 2,
-      year: 1028,
-    });
+    expect(parseCampaignDateInput('29-02-1028', 'standard')).toEqual({ day: 29, month: 2, year: 1028 });
     expect(parseCampaignDateInput('29-02-1027', 'standard')).toBeNull();
     expect(parseCampaignDateInput('31-04-1028', 'standard')).toBeNull();
     expect(parseCampaignDateInput('15-13-1028', 'standard')).toBeNull();
 
     // 30-day fantasy calendar allows 30-02 but rejects 31-01
-    expect(parseCampaignDateInput('30-02-1028', 'fantasy_30')).toEqual({
-      day: 30,
-      month: 2,
-      year: 1028,
-    });
+    expect(parseCampaignDateInput('30-02-1028', 'fantasy_30')).toEqual({ day: 30, month: 2, year: 1028 });
     expect(parseCampaignDateInput('31-01-1028', 'fantasy_30')).toBeNull();
-  });
-
-  it('advances and rewinds dates accurately by days and months across boundaries', () => {
     // Leap year February crossing (1028)
     expect(advanceCampaignDateByDays({ day: 28, month: 2, year: 1028 }, 1, 'standard')).toEqual({
       day: 29,
@@ -84,21 +84,90 @@ describe('Stage 12: Generative vs Campaign Mode & dd-mm-yyyy Clock', () => {
 
     // Exact day counts
     expect(
-      daysBetweenCampaignDates(
-        { day: 1, month: 1, year: 1028 },
-        { day: 1, month: 1, year: 1029 },
-        'standard',
-      ),
+      daysBetweenCampaignDates({ day: 1, month: 1, year: 1028 }, { day: 1, month: 1, year: 1029 }, 'standard'),
     ).toBe(366); // 1028 is a leap year
     expect(
-      daysBetweenCampaignDates(
-        { day: 1, month: 1, year: 1028 },
-        { day: 1, month: 1, year: 1029 },
-        'fantasy_30',
-      ),
+      daysBetweenCampaignDates({ day: 1, month: 1, year: 1028 }, { day: 1, month: 1, year: 1029 }, 'fantasy_30'),
     ).toBe(360);
   });
 
+  it('retains historical dates and transitional domains when switching calendars', () => {
+    const doc = createInitialCampaignDocument({ campaignName: 'Calendar Test' });
+    const clock = createDefaultCampaignClockState();
+    clock.workspaceMode = 'campaign';
+    clock.calendarMode = 'fantasy_30'; // switched away from standard
+    clock.currentDate = { day: 30, month: 1, year: 1028 };
+    clock.events = [
+      {
+        id: 'evt-std',
+        date: { day: 31, month: 1, year: 1028 },
+        calendarMode: 'standard',
+        category: 'custom',
+        source: 'manual',
+        title: 'Recorded under standard calendar',
+        details: '',
+      },
+      {
+        id: 'evt-legacy',
+        date: { day: 31, month: 1, year: 1028 },
+        category: 'custom',
+        source: 'manual',
+        title: 'Legacy event without calendarMode',
+        details: '',
+      },
+    ];
+    const transDom = sanitizeDomainRecord(
+      { id: 'dom-tr', name: 'Border March', domainType: 'transitional' },
+      '#d49a3a',
+    );
+    clock.snapshots = [
+      captureWorldSnapshot({
+        id: 'snp-1',
+        date: { day: 31, month: 1, year: 1028 },
+        calendarMode: 'standard',
+        label: 'Jan 31 Checkpoint',
+        domains: [transDom],
+        rulers: [],
+        settlements: [],
+        mines: [],
+        domainDemographics: new Map(),
+        domainEconomies: new Map(),
+        regionalTotals: { ruralFamilies: 0, urbanFamilies: 0, minerFamilies: 0, totalFamilies: 0 },
+        hexStats: { total: 0 },
+      }),
+    ];
+    doc.campaignClock = clock;
+
+    const serialized = serializeCampaignDocument(doc);
+    const reloaded = parseAndMigrateCampaignDocument(serialized);
+
+    expect(reloaded.campaignClock.events[0]!.date).toEqual({ day: 31, month: 1, year: 1028 });
+    expect(reloaded.campaignClock.events[0]!.calendarMode).toBe('standard');
+    expect(reloaded.campaignClock.events[1]!.date).toEqual({ day: 31, month: 1, year: 1028 });
+    expect(reloaded.campaignClock.snapshots[0]!.date).toEqual({ day: 31, month: 1, year: 1028 });
+    expect(reloaded.campaignClock.snapshots[0]!.domains[0]!.domainType).toBe('transitional');
+
+    // Also verify Feb 30 from fantasy_30 survives switching back to standard
+    const backToStd = sanitizeCampaignClockState({
+      ...reloaded.campaignClock,
+      calendarMode: 'standard',
+      events: [
+        {
+          id: 'evt-f30',
+          date: { day: 30, month: 2, year: 1028 },
+          calendarMode: 'fantasy_30',
+          category: 'custom',
+          source: 'manual',
+          title: 'Feb 30 festival',
+          details: '',
+        },
+      ],
+    });
+    expect(backToStd.events[0]!.date).toEqual({ day: 30, month: 2, year: 1028 });
+  });
+});
+
+describe('history', () => {
   it('captures world snapshots and computes domain & regional evolution deltas', () => {
     const domA = sanitizeDomainRecord(
       { id: 'dom-a', name: 'Crownlands', domainType: 'regular', rulerId: 'rlr-1' },
@@ -133,12 +202,7 @@ describe('Stage 12: Generative vs Campaign Mode & dd-mm-yyyy Clock', () => {
       mines: [],
       domainDemographics: new Map<string, DomainDemographicSummary>(),
       domainEconomies: new Map([[domA.id, makeLedger(domA.id, 2, 500, 3200)]]),
-      regionalTotals: {
-        ruralFamilies: 500,
-        urbanFamilies: 0,
-        minerFamilies: 0,
-        totalFamilies: 500,
-      },
+      regionalTotals: { ruralFamilies: 500, urbanFamilies: 0, minerFamilies: 0, totalFamilies: 500 },
       hexStats: { total: 2 },
     });
 
@@ -156,83 +220,33 @@ describe('Stage 12: Generative vs Campaign Mode & dd-mm-yyyy Clock', () => {
         [domA.id, makeLedger(domA.id, 2, 620, 4000)],
         [domB.id, makeLedger(domB.id, 1, 200, 1100)],
       ]),
-      regionalTotals: {
-        ruralFamilies: 820,
-        urbanFamilies: 0,
-        minerFamilies: 0,
-        totalFamilies: 820,
-      },
+      regionalTotals: { ruralFamilies: 820, urbanFamilies: 0, minerFamilies: 0, totalFamilies: 820 },
       hexStats: { total: 3 },
     });
 
     const diff = diffWorldSnapshots(baseline, later, 'standard');
     expect(diff.elapsedDays).toBe(60); // Jan (31) + Feb (29, leap year 1028)
-    expect(diff.deltaTotalFamilies).toBe(320);
-    expect(diff.deltaNetMonthlyIncomeGp).toBe(1900);
-    expect(diff.deltaDomainCount).toBe(1);
-    expect(diff.hasAnyChange).toBe(true);
+    expect(diff).toMatchObject({
+      deltaTotalFamilies: 320,
+      deltaNetMonthlyIncomeGp: 1900,
+      deltaDomainCount: 1,
+      hasAnyChange: true,
+    });
 
     const aDelta = diff.changedDomains.find((d) => d.domainId === domA.id)!;
-    expect(aDelta.status).toBe('existing');
-    expect(aDelta.deltaFamilies).toBe(120);
-    expect(aDelta.deltaNetIncomeGp).toBe(800);
-    expect(aDelta.rulerChanged).toBe(true);
+    expect(aDelta).toMatchObject({
+      status: 'existing',
+      deltaFamilies: 120,
+      deltaNetIncomeGp: 800,
+      rulerChanged: true,
+    });
 
     const bDelta = diff.changedDomains.find((d) => d.domainId === domB.id)!;
     expect(bDelta.status).toBe('created');
     expect(bDelta.deltaFamilies).toBe(200);
-  });
 
-  it('coalesces rapid same-day auto events without collapsing manual events or different days', () => {
     const d1 = { day: 5, month: 3, year: 1028 };
-    const d2 = { day: 6, month: 3, year: 1028 };
-
-    let events = appendCampaignEvent([], {
-      id: 'evt-1',
-      date: d1,
-      category: 'settlement',
-      source: 'auto',
-      title: 'Updated settlement Arrat',
-      details: 'Urban 150 → 160 fam',
-      coalesceKey: 'settlement:stl-1',
-    });
-    // Same day, same coalesceKey -> coalesces into evt-1
-    events = appendCampaignEvent(events, {
-      id: 'evt-2',
-      date: d1,
-      category: 'settlement',
-      source: 'auto',
-      title: 'Updated settlement Arrat',
-      details: 'Urban 160 → 175 fam',
-      coalesceKey: 'settlement:stl-1',
-    });
-    expect(events).toHaveLength(1);
-    expect(events[0]!.id).toBe('evt-1');
-    expect(events[0]!.details).toBe('Urban 160 → 175 fam');
-
-    // Manual event on same day never coalesces
-    events = appendCampaignEvent(events, {
-      id: 'evt-3',
-      date: d1,
-      category: 'military',
-      source: 'manual',
-      title: 'Orc raid repelled at East Ford',
-      details: '12 militia lost',
-    });
-    expect(events).toHaveLength(2);
-
-    // Next day same coalesceKey -> new entry
-    events = appendCampaignEvent(events, {
-      id: 'evt-4',
-      date: d2,
-      category: 'settlement',
-      source: 'auto',
-      title: 'Updated settlement Arrat',
-      details: 'Urban 175 → 190 fam',
-      coalesceKey: 'settlement:stl-1',
-    });
-    expect(events).toHaveLength(3);
-
+    const d2 = { ...d1, day: 6 };
     // Snapshots sort chronologically & sanitize malformed state safely
     const s2 = captureWorldSnapshot({
       id: 'snp-2',
@@ -258,5 +272,78 @@ describe('Stage 12: Generative vs Campaign Mode & dd-mm-yyyy Clock', () => {
     });
     expect(sanitized.workspaceMode).toBe(createDefaultCampaignClockState().workspaceMode);
     expect(sanitized.currentDate).toEqual({ day: 28, month: 2, year: 1027 });
+  });
+
+  it('coalesces repeated edits only for the same key, day and automatic source', () => {
+    const d1 = { day: 5, month: 3, year: 1028 };
+    const d2 = { ...d1, day: 6 };
+
+    function edit(id: string, details: string, coalesceKey: string, date = d1) {
+      return {
+        id,
+        date,
+        category: 'politics' as const,
+        source: 'auto' as const,
+        title: 'Updated domain Barony',
+        domainId: 'dom-1',
+        details,
+        coalesceKey,
+      };
+    }
+    const liege = 'domain:dom-1:liegeDomainId';
+    const ruler = 'domain:dom-1:rulerId';
+    let events = appendCampaignEvent([], edit('e1', 'Allegiance → Empire', liege));
+    events = appendCampaignEvent(events, edit('e2', 'Ruler → Baron Vane', ruler));
+    expect(events.map((e) => e.details)).toEqual(['Allegiance → Empire', 'Ruler → Baron Vane']);
+    events = appendCampaignEvent(events, edit('e3', 'Ruler → Lady Elara', ruler));
+    expect(events).toHaveLength(2);
+    expect(events[1]).toMatchObject({ id: 'e2', details: 'Ruler → Lady Elara' });
+    events = appendCampaignEvent(events, edit('e4', 'Ruler → Lord Ash', ruler, d2));
+    expect(events).toHaveLength(3);
+    events = appendCampaignEvent(events, { ...edit('e5', 'Manual entry', ruler, d2), source: 'manual' });
+    expect(events).toHaveLength(4);
+  });
+
+  it('groups a 175-piece brush drag into 1 undo step without exceeding the 50-step limit, and is StrictMode-safe', () => {
+    interface State {
+      pieces: number[];
+    }
+    const initial: State = { pieces: [] };
+    let history = createHistoryState(initial);
+
+    // Start brush stroke: capture pre-drag baseline
+    const baseline = history.present;
+    for (let i = 1; i <= 175; i += 1) {
+      const next: State = { pieces: [...history.present.pieces, i] };
+      // Simulate React StrictMode invoking the updater twice with the same prev state
+      const strictPass1 = commitGestureHistoryState(history, next, baseline, DEFAULT_HISTORY_LIMIT);
+      const strictPass2 = commitGestureHistoryState(history, next, baseline, DEFAULT_HISTORY_LIMIT);
+      expect(strictPass2).toEqual(strictPass1);
+      history = strictPass1;
+    }
+
+    expect(history.present.pieces).toHaveLength(175);
+    expect(history.past).toHaveLength(1);
+
+    // One Undo removes all 175 pieces
+    const undone = undoHistoryState(history);
+    expect(undone.present.pieces).toEqual([]);
+    expect(undone.past).toHaveLength(0);
+
+    // One Redo restores all 175 pieces
+    const redone = redoHistoryState(undone);
+    expect(redone.present.pieces).toHaveLength(175);
+
+    // A second distinct brush gesture pushes a second independent undo step
+    const baseline2 = redone.present;
+    let afterSecond = commitGestureHistoryState(redone, { pieces: [...redone.present.pieces, 176] }, baseline2);
+    afterSecond = commitGestureHistoryState(
+      afterSecond,
+      { pieces: [...afterSecond.present.pieces, 177] },
+      baseline2,
+    );
+    expect(afterSecond.past).toHaveLength(2);
+    expect(undoHistoryState(afterSecond).present.pieces).toHaveLength(175);
+    expect(undoHistoryState(undoHistoryState(afterSecond)).present.pieces).toHaveLength(0);
   });
 });

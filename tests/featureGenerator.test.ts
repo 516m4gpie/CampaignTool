@@ -1,18 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createDefaultHexRecord,
-  createEmptyMultiscaleLayers,
-  hexKey,
-} from '../src/campaign/hexData';
-import {
-  getEntityHexCoord,
-  type GeoFeatureRecord,
-} from '../src/campaign/worldEntities';
-import {
-  ARRAT_DEFAULT_CALIBRATION,
-  ARRAT_DEFAULT_HEX_GRID,
-  hexToImagePoint,
-} from '../src/geometry/hexGrid';
+import { createDefaultHexRecord, createEmptyMultiscaleLayers, hexKey } from '../src/campaign/hexData';
+import { getEntityHexCoord, type GeoFeatureRecord } from '../src/campaign/worldEntities';
+import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../src/geometry/hexGrid';
 import {
   createInitialCampaignDocument,
   parseAndMigrateCampaignDocument,
@@ -30,6 +19,10 @@ import {
   rollUniqueTerrainEncounter,
   rollValuableOrDangerousEncounter,
 } from '../src/simulation/featureGenerator';
+import { cell, geometry } from './fixtures';
+
+const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
+const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
 
 /** Deterministic stub RNG returning exact 1-based die rolls from `values` for fixed sides. */
 function makeSequenceRng(sequence: Array<{ roll: number; sides: number }>): () => number {
@@ -42,14 +35,14 @@ function makeSequenceRng(sequence: Array<{ roll: number; sides: number }>): () =
   };
 }
 
-describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
-  it('enforces exact JJ pp. 64 & 66 Valuable/Dangerous Double rules and escalation to Unique', () => {
+describe('generation tables', () => {
+  it('expands double rolls up to the category limit', () => {
     // 1. Valuable 12 (Double) -> rerolls (3=Fountain, 7=Ruin) -> emits BOTH Valuable features
     const rngBoth = makeSequenceRng([
       { roll: 12, sides: 12 }, // Double
-      { roll: 3, sides: 12 },  // Fountain
-      { roll: 7, sides: 12 },  // Ruin
-      { roll: 4, sides: 20 },  // Ruin 1d20 = Castle
+      { roll: 3, sides: 12 }, // Fountain
+      { roll: 7, sides: 12 }, // Ruin
+      { roll: 4, sides: 20 }, // Ruin 1d20 = Castle
     ]);
     const both = rollValuableOrDangerousEncounter('valuable', rngBoth, 'unsettled');
     expect(both.map((f) => f.subtypeId)).toEqual(['valuable:fountain', 'valuable:ruin']);
@@ -59,11 +52,11 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
     const rngEscalate = makeSequenceRng([
       { roll: 12, sides: 12 }, // Double
       { roll: 12, sides: 12 }, // reroll 1 = 12 -> triggers Unique escalation!
-      { roll: 3, sides: 12 },  // reroll 2 = 3 (must be discarded per JJ p. 64!)
-      { roll: 6, sides: 12 },  // Unique 1d12 = 6 (Magical Resource)
+      { roll: 3, sides: 12 }, // reroll 2 = 3 (must be discarded per JJ p. 64!)
+      { roll: 6, sides: 12 }, // Unique 1d12 = 6 (Magical Resource)
       { roll: 3, sides: 6 },
       { roll: 4, sides: 6 },
-      { roll: 5, sides: 6 },   // 3d6 = 12 => 12,000 gp
+      { roll: 5, sides: 6 }, // 3d6 = 12 => 12,000 gp
     ]);
     const escalated = rollValuableOrDangerousEncounter('valuable', rngEscalate, 'unsettled');
     expect(escalated.length).toBe(1);
@@ -80,29 +73,25 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
     ]);
     const dangEsc = rollValuableOrDangerousEncounter('dangerous', rngDangEsc, 'unsettled');
     expect(dangEsc.map((f) => f.subtypeId)).toEqual(['unique:portal']);
-  });
-
-  it('enforces exact JJ p. 68 Unique Double cap at 2 features (ignoring further 12s)', () => {
     const rng = makeSequenceRng([
       { roll: 12, sides: 12 }, // Unique Double
       { roll: 12, sides: 12 }, // ignored
-      { roll: 8, sides: 12 },  // Place of Power
+      { roll: 8, sides: 12 }, // Place of Power
       { roll: 12, sides: 12 }, // ignored
-      { roll: 9, sides: 12 },  // Portal
-      { roll: 1, sides: 10 },  // Sinkhole of Evil
+      { roll: 9, sides: 12 }, // Portal
+      { roll: 1, sides: 10 }, // Sinkhole of Evil
       { roll: 12, sides: 12 }, // Major/Supreme trigger
       { roll: 12, sides: 12 }, // Supreme!
     ]);
     const uniqueDouble = rollUniqueTerrainEncounter(rng, 'unsettled');
     expect(uniqueDouble.length).toBe(2);
-    expect(uniqueDouble.map((f) => f.subtypeId)).toEqual([
-      'unique:place_of_power',
-      'unique:portal',
-    ]);
+    expect(uniqueDouble.map((f) => f.subtypeId)).toEqual(['unique:place_of_power', 'unique:portal']);
     expect(uniqueDouble[0]!.name).toBe('Supreme Place of Power (Sinkhole of Evil)');
   });
 
-  it('resolves exact JJ p. 63 1d100 Ore sub-table and integrates cleanly with Stage 10 economy ore grading', () => {
+  it('resolves the ore table and passes grades to the economy', () => {
+    expect(resolveOreRoll(Number.NaN).oreName).toBe('Stone');
+
     expect(resolveOreRoll(1).oreName).toBe('Stone');
     expect(resolveOreRoll(35).oreName).toBe('Stone');
     expect(resolveOreRoll(36).oreName).toBe('Iron');
@@ -117,55 +106,43 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
 
     // Generate a Gold ore feature and verify economy.ts inferOreGradeFromFeatures detects 'precious'
     const rngGold = makeSequenceRng([
-      { roll: 6, sides: 12 },   // Ore
+      { roll: 6, sides: 12 }, // Ore
       { roll: 100, sides: 100 }, // Gold
     ]);
     const goldDraft = rollValuableOrDangerousEncounter('valuable', rngGold, 'unsettled')[0]!;
-    const goldFeature: GeoFeatureRecord = {
-      id: 'ftr-gold-1',
-      ...goldDraft,
-      x: 100,
-      y: 100,
-      customColor: null,
-    };
+    const goldFeature: GeoFeatureRecord = { id: 'ftr-gold-1', ...goldDraft, x: 100, y: 100, customColor: null };
     expect(inferOreGradeFromFeatures([goldFeature])).toBe('precious');
 
     const rngIron = makeSequenceRng([
-      { roll: 6, sides: 12 },  // Ore
+      { roll: 6, sides: 12 }, // Ore
       { roll: 50, sides: 100 }, // Iron
     ]);
     const ironDraft = rollValuableOrDangerousEncounter('valuable', rngIron, 'unsettled')[0]!;
-    const ironFeature: GeoFeatureRecord = {
-      id: 'ftr-iron-1',
-      ...ironDraft,
-      x: 100,
-      y: 100,
-      customColor: null,
-    };
+    const ironFeature: GeoFeatureRecord = { id: 'ftr-iron-1', ...ironDraft, x: 100, y: 100, customColor: null };
     expect(inferOreGradeFromFeatures([ironFeature])).toBe('standard');
   });
 
-  it('resolves exact JJ p. 44 Monster Rarity bands by territory classification', () => {
-    expect(resolveMonsterRarity(8, 'unsettled')).toBe('Common');
-    expect(resolveMonsterRarity(9, 'unsettled')).toBe('Uncommon');
-    expect(resolveMonsterRarity(15, 'unsettled')).toBe('Rare');
-    expect(resolveMonsterRarity(19, 'unsettled')).toBe('Very Rare');
+  it('uses the rarity bands for each territory classification', () => {
+    expect(resolveMonsterRarity(Number.NaN, 'outlands')).toBe('Common');
 
-    expect(resolveMonsterRarity(10, 'outlands')).toBe('Common');
-    expect(resolveMonsterRarity(15, 'outlands')).toBe('Uncommon');
-    expect(resolveMonsterRarity(19, 'outlands')).toBe('Rare');
-    expect(resolveMonsterRarity(20, 'outlands')).toBe('Very Rare');
-
-    expect(resolveMonsterRarity(12, 'borderlands')).toBe('Common');
-    expect(resolveMonsterRarity(18, 'borderlands')).toBe('Uncommon');
-    expect(resolveMonsterRarity(20, 'borderlands')).toBe('Rare');
-
-    expect(resolveMonsterRarity(14, 'civilized')).toBe('Common');
-    expect(resolveMonsterRarity(19, 'civilized')).toBe('Uncommon');
-    expect(resolveMonsterRarity(20, 'civilized')).toBe('Rare');
+    const bands = [
+      ['unsettled', [8, 9, 15, 19]],
+      ['outlands', [10, 15, 19, 20]],
+      ['borderlands', [12, 18, 20]],
+      ['civilized', [14, 19, 20]],
+    ] as const;
+    for (const [region, rolls] of bands) {
+      const rarities = ['Common', 'Uncommon', 'Rare', 'Very Rare'];
+      expect
+        .soft(
+          rolls.map((roll) => resolveMonsterRarity(roll, region)),
+          region,
+        )
+        .toEqual(rarities.slice(0, rolls.length));
+    }
   });
 
-  it('exempts water hexes in stock_hex mode and applies JJ p. 69 settled max multipliers', () => {
+  it('applies water, claimed-land and settlement limits to stocking', () => {
     const waterSlots = rollHexSlotCount({
       terrain: 'water',
       territoryClass: 'unsettled',
@@ -202,15 +179,21 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
         allowCivilizedStocking: true,
       }).finalSlots,
     ).toBe(3);
+    const res = rollHexSlotCount({
+      terrain: 'plains',
+      territoryClass: 'civilized',
+      claimedPolicy: 'jj_unclaimed_only',
+      rng: () => 0.5,
+      allowCivilizedStocking: true,
+    });
+    expect(res.finalSlots).toBe(0);
   });
+});
 
-  it('generates deterministic single-hex features strictly contained inside the target hex', () => {
+describe('map generation', () => {
+  it('keeps seeded features within their source hex', () => {
     const layers = createEmptyMultiscaleLayers();
-    layers.hexes6mi[hexKey({ q: 2, r: 3 })] = {
-      ...createDefaultHexRecord({ q: 2, r: 3 }),
-      terrain: 'forest',
-      civilized: false,
-    };
+    layers.hexes6mi['2,3'] = { ...createDefaultHexRecord({ q: 2, r: 3 }), terrain: 'forest', civilized: false };
 
     const req = {
       coord: { q: 2, r: 3 },
@@ -221,25 +204,17 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
       claimedPolicy: 'unsettled_full' as const,
     };
 
-    const plan1 = planSingleHexFeatureGeneration({
-      request: req,
-      hexLayers: layers,
-      existingFeatures: [],
-      domains: [],
-      territories: [],
-      baseConfig: ARRAT_DEFAULT_HEX_GRID,
-      calibration: ARRAT_DEFAULT_CALIBRATION,
-    });
-    const plan2 = planSingleHexFeatureGeneration({
-      request: req,
-      hexLayers: layers,
-      existingFeatures: [],
-      domains: [],
-      territories: [],
-      baseConfig: ARRAT_DEFAULT_HEX_GRID,
-      calibration: ARRAT_DEFAULT_CALIBRATION,
-    });
-
+    const plan = () =>
+      planSingleHexFeatureGeneration({
+        ...geometry,
+        request: req,
+        hexLayers: layers,
+        existingFeatures: [],
+        domains: [],
+        territories: [],
+      });
+    const plan1 = plan();
+    const plan2 = plan();
     expect(plan1.features.length).toBeGreaterThanOrEqual(2);
     expect(plan1.features).toEqual(plan2.features);
 
@@ -249,7 +224,7 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
     }
   });
 
-  it('runs bulk outlands generation non-destructively (skips civilized, water, and hexes with existing features)', () => {
+  it('skips protected cells during bulk generation', () => {
     const domCiv = sanitizeDomainRecord(
       { id: 'dom-civ', name: 'Crownlands', classification: 'civilized' },
       '#3e78b2',
@@ -261,42 +236,22 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
 
     const layers = createEmptyMultiscaleLayers();
     // (0,0): civilized hex -> MUST BE SKIPPED
-    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = {
-      ...createDefaultHexRecord({ q: 0, r: 0 }),
-      civilized: true,
-      terrain: 'farmland',
-    };
+    layers.hexes6mi['0,0'] = { ...createDefaultHexRecord({ q: 0, r: 0 }), civilized: true, terrain: 'farmland' };
     // (1,0): water outland hex -> MUST BE SKIPPED when skipWaterHexes = true
-    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = {
-      ...createDefaultHexRecord({ q: 1, r: 0 }),
-      civilized: false,
-      terrain: 'water',
-    };
+    layers.hexes6mi['1,0'] = { ...createDefaultHexRecord({ q: 1, r: 0 }), civilized: false, terrain: 'water' };
     // (2,0): forest outland hex WITH an existing feature -> MUST BE SKIPPED (non-destructive!)
-    layers.hexes6mi[hexKey({ q: 2, r: 0 })] = {
-      ...createDefaultHexRecord({ q: 2, r: 0 }),
-      civilized: false,
-      terrain: 'forest',
-    };
+    layers.hexes6mi['2,0'] = { ...createDefaultHexRecord({ q: 2, r: 0 }), civilized: false, terrain: 'forest' };
     // (3,0): empty hills outland hex -> ELIGIBLE
-    layers.hexes6mi[hexKey({ q: 3, r: 0 })] = {
-      ...createDefaultHexRecord({ q: 3, r: 0 }),
-      civilized: false,
-      terrain: 'hills',
-    };
+    layers.hexes6mi['3,0'] = { ...createDefaultHexRecord({ q: 3, r: 0 }), civilized: false, terrain: 'hills' };
     // (4,0): empty mountains outland hex claimed by Outlands domain -> ELIGIBLE under unsettled_full, skipped under jj_unclaimed_only
-    layers.hexes6mi[hexKey({ q: 4, r: 0 })] = {
+    layers.hexes6mi['4,0'] = {
       ...createDefaultHexRecord({ q: 4, r: 0 }),
       civilized: false,
       terrain: 'mountains',
     };
 
-    let territories = assignTerritoryPieces([], 'dom-civ', [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, 'dom-out', [
-      { resolution: 6, coord: { q: 4, r: 0 }, part: { kind: 'full' } },
-    ]);
+    let territories = assignTerritoryPieces([], 'dom-civ', [cell(6)]);
+    territories = assignTerritoryPieces(territories, 'dom-out', [cell(6, 4)]);
 
     const ptExisting = hexToImagePoint({ q: 2, r: 0 }, ARRAT_DEFAULT_HEX_GRID, ARRAT_DEFAULT_CALIBRATION);
     const existingFeature: GeoFeatureRecord = {
@@ -313,6 +268,7 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
     };
 
     const plan = planBulkOutlandsFeatureGeneration({
+      ...geometry,
       request: {
         seed: 'outland-bulk-1',
         scope: 'edited_outlands',
@@ -325,16 +281,16 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
       existingFeatures: [existingFeature],
       domains: [domCiv, domOut],
       territories,
-      baseConfig: ARRAT_DEFAULT_HEX_GRID,
-      calibration: ARRAT_DEFAULT_CALIBRATION,
     });
 
-    expect(plan.candidateHexCount).toBe(5);
-    expect(plan.skippedCivilizedCount).toBe(1);
-    expect(plan.skippedWaterCount).toBe(1);
-    expect(plan.skippedExistingCount).toBe(1);
-    expect(plan.eligibleOutlandHexCount).toBe(2);
-    expect(plan.stockedHexCount).toBe(2);
+    expect(plan).toMatchObject({
+      candidateHexCount: 5,
+      skippedCivilizedCount: 1,
+      skippedWaterCount: 1,
+      skippedExistingCount: 1,
+      eligibleOutlandHexCount: 2,
+      stockedHexCount: 2,
+    });
     expect(plan.featuresToCreate.length).toBeGreaterThanOrEqual(3); // hills >=1, mountains >=2
 
     // Every generated feature is in (3,0) or (4,0), NEVER in (0,0), (1,0), or (2,0)
@@ -345,6 +301,7 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
 
     // Re-running with existing + newly created features produces 0 new features (strictly idempotent / non-destructive!)
     const secondRun = planBulkOutlandsFeatureGeneration({
+      ...geometry,
       request: {
         seed: 'outland-bulk-1',
         scope: 'edited_outlands',
@@ -357,14 +314,13 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
       existingFeatures: [existingFeature, ...plan.featuresToCreate],
       domains: [domCiv, domOut],
       territories,
-      baseConfig: ARRAT_DEFAULT_HEX_GRID,
-      calibration: ARRAT_DEFAULT_CALIBRATION,
     });
     expect(secondRun.featuresToCreate.length).toBe(0);
     expect(secondRun.skippedExistingCount).toBe(3);
 
     // jj_unclaimed_only policy skips (4,0) claimed by Outlands domain and stocks only (3,0)
     const unclaimedOnly = planBulkOutlandsFeatureGeneration({
+      ...geometry,
       request: {
         seed: 'outland-bulk-1',
         scope: 'edited_outlands',
@@ -377,14 +333,12 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
       existingFeatures: [existingFeature],
       domains: [domCiv, domOut],
       territories,
-      baseConfig: ARRAT_DEFAULT_HEX_GRID,
-      calibration: ARRAT_DEFAULT_CALIBRATION,
     });
     expect(unclaimedOnly.skippedClaimedCount).toBe(1);
     expect(unclaimedOnly.eligibleOutlandHexCount).toBe(1);
   });
 
-  it('enumerates map hexes in bounds and persists modified Judges Journal features losslessly in v11', () => {
+  it('enumerates edge cells without duplicates', () => {
     const mapHexes = enumerateMapHexesInBounds(
       { width: 600, height: 600 },
       6,
@@ -422,5 +376,92 @@ describe('ACKS II Judges Journal Ch. 2 Random Feature Generator', () => {
     const parsed = parseAndMigrateCampaignDocument(serializeCampaignDocument(doc));
     expect(parsed.features.length).toBe(1);
     expect(parsed.features[0]).toEqual(doc.features[0]);
+  });
+
+  it('emits unique IDs across pre-existing suffixed collisions and keeps 1-mi features inside hex at tiny pixelsPerMile', () => {
+    const tinyCal = { ...CALIBRATION, pixelsPerMile: 3 }; // 1-mi radiusPx < 2 px
+    const layers = createEmptyMultiscaleLayers();
+    const firstPlan = planSingleHexFeatureGeneration({
+      request: {
+        coord: { q: 0, r: 0 },
+        resolution: 1,
+        seed: 'tiny-seed',
+        mode: 'stock_hex',
+        includeLairs: true,
+        claimedPolicy: 'unsettled_full',
+      },
+      hexLayers: layers,
+      existingFeatures: [],
+      domains: [],
+      territories: [],
+      baseConfig: BASE_GRID,
+      calibration: tinyCal,
+    });
+    for (const ftr of firstPlan.features) {
+      const landed = getEntityHexCoord(ftr, BASE_GRID, 1, tinyCal);
+      expect(landed).toEqual({ q: 0, r: 0 });
+    }
+
+    // Pre-populate both base ID and -1/-2 colliding suffixes -> regenerated IDs must still be 100% unique
+    const collisionBase = planSingleHexFeatureGeneration({
+      ...geometry,
+      request: {
+        coord: { q: 0, r: 0 },
+        resolution: 6,
+        seed: 'collide-seed',
+        mode: 'single_feature',
+        includeLairs: true,
+        claimedPolicy: 'unsettled_full',
+      },
+      hexLayers: layers,
+      existingFeatures: [],
+      domains: [],
+      territories: [],
+    });
+    const existing: GeoFeatureRecord[] = [];
+    for (const f of collisionBase.features) {
+      existing.push(f, { ...f, id: `${f.id}-1` }, { ...f, id: `${f.id}-2` });
+    }
+    // Remove all from hex (0,0) by moving existing far away so existingCount === 0 and base ID collides!
+    const farExisting = existing.map((f) => ({ ...f, x: 99999, y: 99999 }));
+    const secondPlan = planSingleHexFeatureGeneration({
+      ...geometry,
+      request: {
+        coord: { q: 0, r: 0 },
+        resolution: 6,
+        seed: 'collide-seed',
+        mode: 'single_feature',
+        includeLairs: true,
+        claimedPolicy: 'unsettled_full',
+      },
+      hexLayers: layers,
+      existingFeatures: farExisting,
+      domains: [],
+      territories: [],
+    });
+    const existingIdSet = new Set(farExisting.map((f) => f.id));
+    const newIds = secondPlan.features.map((f) => f.id);
+    expect(new Set(newIds).size).toBe(newIds.length);
+    for (const id of newIds) {
+      expect(existingIdSet.has(id)).toBe(false);
+    }
+
+    // H-06: bulk outlands generation on unedited map hexes succeeds cleanly
+    const bulk = planBulkOutlandsFeatureGeneration({
+      ...geometry,
+      request: {
+        seed: 'bulk-h06',
+        scope: 'all_map_outlands',
+        includeLairs: false,
+        claimedPolicy: 'unsettled_full',
+        skipWaterHexes: true,
+      },
+      imageSize: { width: 300, height: 300 },
+      hexLayers: layers,
+      existingFeatures: [],
+      domains: [],
+      territories: [],
+    });
+    expect(bulk.candidateHexCount).toBeGreaterThan(0);
   });
 });

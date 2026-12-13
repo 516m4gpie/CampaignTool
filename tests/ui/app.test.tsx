@@ -1,0 +1,649 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../../src/App';
+import { createDefaultHexRecord, createEmptyMultiscaleLayers } from '../../src/campaign/hexData';
+import { HexDemographicsSection } from '../../src/components/DemographicControls';
+import { MapViewport, type MapInteractionMode } from '../../src/components/MapViewport';
+import { SettlementEditorCard } from '../../src/components/WorldEntitiesSection';
+import * as gridDetector from '../../src/geometry/gridDetector';
+import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID } from '../../src/geometry/hexGrid';
+import * as imageLoader from '../../src/map/imageLoader';
+import { type LoadedMapImage } from '../../src/map/imageLoader';
+import {
+  CAMPAIGN_STORAGE_KEY,
+  createInitialCampaignDocument,
+  loadCampaignStartup,
+  serializeCampaignDocument,
+} from '../../src/persistence/campaignFile';
+import { assignTerritoryPieces } from '../../src/politics/domains';
+import { computeRegionalDemographicsSummary } from '../../src/simulation/demographics';
+import { createDefaultHexDemographics, createDefaultRuralProfile } from '../../src/simulation/demographicTypes';
+
+function createMockCanvas2dContext(): CanvasRenderingContext2D {
+  const gradient = { addColorStop: vi.fn() };
+  const noop = vi.fn();
+  const ctx = {
+    save: noop,
+    restore: noop,
+    scale: noop,
+    translate: noop,
+    rotate: noop,
+    setTransform: noop,
+    resetTransform: noop,
+    clearRect: noop,
+    fillRect: noop,
+    strokeRect: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    bezierCurveTo: noop,
+    quadraticCurveTo: noop,
+    arc: noop,
+    ellipse: noop,
+    rect: noop,
+    clip: noop,
+    fill: noop,
+    stroke: noop,
+    setLineDash: noop,
+    drawImage: noop,
+    fillText: noop,
+    strokeText: noop,
+    measureText: vi.fn((text: string) => ({ width: text.length * 7 })),
+    createLinearGradient: vi.fn(() => gradient),
+    createRadialGradient: vi.fn(() => gradient),
+    getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(16), width: 2, height: 2 })),
+    putImageData: noop,
+    canvas: null as unknown as HTMLCanvasElement,
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    globalAlpha: 1,
+    font: '12px sans-serif',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    imageSmoothingEnabled: true,
+    imageSmoothingQuality: 'high',
+  };
+  return ctx as unknown as CanvasRenderingContext2D;
+}
+
+class MockResizeObserver {
+  private readonly callback: ResizeObserverCallback;
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback;
+  }
+  observe(target: Element) {
+    this.callback(
+      [
+        {
+          target,
+          contentRect: {
+            width: 800,
+            height: 600,
+            x: 0,
+            y: 0,
+            top: 0,
+            left: 0,
+            right: 800,
+            bottom: 600,
+            toJSON: () => ({}),
+          },
+          borderBoxSize: [],
+          contentBoxSize: [],
+          devicePixelContentBoxSize: [],
+        } as unknown as ResizeObserverEntry,
+      ],
+      this as unknown as ResizeObserver,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
+beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+    () => createMockCanvas2dContext() as unknown as CanvasRenderingContext2D,
+  );
+  vi.stubGlobal('ResizeObserver', MockResizeObserver);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ maps: [] }),
+    })),
+  );
+  window.localStorage.clear();
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('map gestures', () => {
+  function makeSampleMap(): LoadedMapImage {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1000;
+    canvas.height = 800;
+    return { id: 'sample:test', name: 'Test Sheet', source: 'sample', width: 1000, height: 800, element: canvas };
+  }
+
+  function renderViewport(
+    overrides: {
+      interactionMode?: MapInteractionMode;
+      onHexClick?: () => void;
+      onPaintHexes?: () => void;
+      onClearSelection?: () => void;
+    } = {},
+  ) {
+    const onHexClick = overrides.onHexClick ?? vi.fn<() => void>();
+    const onPaintHexes = overrides.onPaintHexes ?? vi.fn<() => void>();
+    const onClearSelection = overrides.onClearSelection ?? vi.fn<() => void>();
+    const utils = render(
+      <MapViewport
+        mapImage={makeSampleMap()}
+        hexGridConfig={ARRAT_DEFAULT_HEX_GRID}
+        activeResolution={6}
+        calibration={ARRAT_DEFAULT_CALIBRATION}
+        overlayMode="terrain"
+        hexLayers={createEmptyMultiscaleLayers()}
+        settlements={[]}
+        features={[]}
+        customFeatureTemplates={[]}
+        domainGeometries={[]}
+        showDomainBorders={true}
+        activeDomainId={null}
+        activeDomainColor="#c9a66b"
+        domainBrushShape="full"
+        showSettlements={true}
+        showFeatures={true}
+        selectedEntity={null}
+        selectedHexKeys={new Set()}
+        coarseHexesWithOverrides={new Set()}
+        interactionMode={overrides.interactionMode ?? 'select'}
+        calibrationPoints={{ pointA: null, pointB: null }}
+        onScaleChange={vi.fn()}
+        onCursorChange={vi.fn()}
+        onHexClick={onHexClick}
+        onEntityClick={vi.fn()}
+        onEntityMove={vi.fn()}
+        onPaintHexes={onPaintHexes}
+        onPaintDomainTargets={vi.fn()}
+        onClearSelection={onClearSelection}
+        onMapClick={vi.fn<() => void>()}
+        onToggleGridShortcut={vi.fn<() => void>()}
+        onModeShortcut={vi.fn<() => void>()}
+        onToggleInspectorShortcut={vi.fn<() => void>()}
+        onToggleDomainsShortcut={vi.fn<() => void>()}
+        onUndoShortcut={vi.fn<() => void>()}
+        onRedoShortcut={vi.fn<() => void>()}
+        onEscapeShortcut={vi.fn<() => void>()}
+      />,
+    );
+    const canvas = utils.container.querySelector('#map-canvas') as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+        width: 800,
+        height: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    canvas.setPointerCapture = vi.fn();
+    canvas.releasePointerCapture = vi.fn();
+    return { ...utils, canvas, onHexClick, onPaintHexes, onClearSelection };
+  }
+
+  const mouse = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300 };
+  it('ignores lost capture and double clicks', () => {
+    const { canvas, onHexClick } = renderViewport();
+    fireEvent.pointerDown(canvas, mouse);
+    fireEvent.lostPointerCapture(canvas, mouse);
+    expect(onHexClick).not.toHaveBeenCalled();
+    const double = { ...mouse, detail: 2 };
+    fireEvent.pointerDown(canvas, double);
+    fireEvent.pointerUp(canvas, double);
+    expect(onHexClick).not.toHaveBeenCalled();
+  });
+
+  it('clears space-pan on blur and cancels the next stroke on Escape', () => {
+    const { container, canvas, onHexClick, onPaintHexes } = renderViewport({ interactionMode: 'paint-select' });
+    const wrapper = container.querySelector('#map-viewport-container')!;
+    fireEvent.keyDown(window, { code: 'Space', key: ' ' });
+    fireEvent.pointerDown(canvas, mouse);
+    expect(wrapper.className).toContain('is-panning');
+    expect(onPaintHexes).not.toHaveBeenCalled();
+    fireEvent.pointerUp(canvas, mouse);
+    expect(wrapper.className).not.toContain('is-panning');
+    fireEvent.blur(window);
+    const stroke = { ...mouse, pointerId: 2 };
+    fireEvent.pointerDown(canvas, stroke);
+    expect(onPaintHexes).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.pointerUp(canvas, stroke);
+    expect(onHexClick).not.toHaveBeenCalled();
+  });
+});
+
+describe('campaign sessions', () => {
+  function campaign(campaignName = 'Base') {
+    const doc = createInitialCampaignDocument({ campaignName });
+    doc.campaignClock.workspaceMode = 'campaign';
+    doc.domains = [
+      {
+        id: 'a',
+        name: 'Barony',
+        kind: 'barony',
+        customKindLabel: '',
+        classification: 'civilized',
+        color: '#3e78b2',
+        seatSettlementId: null,
+        tags: [],
+        notes: '',
+      },
+    ];
+    const coord = { q: 0, r: 0 };
+    doc.domainTerritories = assignTerritoryPieces([], 'a', [{ coord, resolution: 6, part: { kind: 'full' } }]);
+    doc.hexes6mi['0,0'] = {
+      ...createDefaultHexRecord(coord),
+      terrain: 'farmland',
+      civilized: true,
+      demographics: createDefaultHexDemographics(100),
+    };
+    return doc;
+  }
+
+  function start(doc = campaign()) {
+    window.localStorage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(doc));
+    return render(<App />);
+  }
+
+  function input(id: string) {
+    return document.getElementById(id) as HTMLInputElement;
+  }
+
+  // Let React resolve lazy drawer modules inside the same interaction.
+  async function openDrawer(id: string) {
+    await act(async () => {
+      fireEvent.click(input(id));
+      await vi.dynamicImportSettled();
+    });
+  }
+
+  async function waitForControl(id: string) {
+    await waitFor(() => expect(input(id)).toBeTruthy(), { timeout: 4000 });
+    return input(id);
+  }
+
+  function chooseFile(id: string, file: Pick<File, 'text'>) {
+    fireEvent.change(input(id), { target: { files: [file] } });
+  }
+
+  async function load(raw: string) {
+    await act(async () => chooseFile('campaign-file-input', { text: async () => raw }));
+  }
+
+  function flush() {
+    fireEvent(window, new Event('pagehide'));
+    return loadCampaignStartup(window.localStorage).doc;
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  function image(name: string): LoadedMapImage {
+    return {
+      id: name,
+      name,
+      source: 'file',
+      width: 800,
+      height: 600,
+      element: document.createElement('canvas'),
+      revoke: vi.fn(),
+    };
+  }
+
+  it('creates a domain through the lazy drawers and toggles the grid', async () => {
+    render(<App />);
+
+    // Topbar and footer HUD mount immediately
+    expect(screen.getByText('C1028')).toBeTruthy();
+    expect(document.getElementById('campaign-count-readout')?.textContent).toContain('0 domains');
+
+    // Toggle hex grid button
+    const gridBtn = document.getElementById('toggle-grid-btn') as HTMLButtonElement;
+    const initialPressed = gridBtn.getAttribute('aria-pressed');
+    fireEvent.click(gridBtn);
+    expect(gridBtn.getAttribute('aria-pressed')).toBe(initialPressed === 'true' ? 'false' : 'true');
+
+    // Open lazy-loaded Domains drawer and create a domain
+    await openDrawer('open-domains-panel-btn');
+    const nameInput = await waitForControl('new-domain-name-input');
+    fireEvent.change(nameInput, { target: { value: 'Barony of Arrat' } });
+    fireEvent.click(document.getElementById('create-domain-btn')!);
+
+    expect(document.getElementById('open-domains-panel-btn')?.textContent).toContain('Domains (1)');
+    expect(document.getElementById('campaign-count-readout')?.textContent).toContain('1 domains');
+
+    // Open lazy-loaded Scale/Grid drawer
+    await openDrawer('open-grid-panel-btn');
+    await waitForControl('grid-controls-panel');
+
+    // Open lazy-loaded Inspector drawer
+    await openDrawer('open-inspector-btn');
+    await waitForControl('hex-inspector-panel');
+  });
+
+  it('keeps both profiles on reassignment, erasure and deletion until an explicit merge', async () => {
+    const doc = campaign();
+    const coord = { q: 0, r: 0 };
+    doc.domains.push({ ...doc.domains[0]!, id: 'b', name: 'South' });
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'b', [
+      { coord, resolution: 6, part: { kind: 'half', axis: 'vertical', side: 'positive' } },
+    ]);
+    const demo = createDefaultHexDemographics(480);
+    demo.halfOverrides = {
+      axis: 'vertical',
+      negative: { ...createDefaultRuralProfile(480), churchSharePct: 25 },
+      positive: createDefaultRuralProfile(0),
+    };
+    doc.hexes6mi['0,0']!.demographics = demo;
+    doc.hexes3mi['1,0'] = {
+      ...createDefaultHexRecord({ q: 1, r: 0 }),
+      demographics: createDefaultHexDemographics(0, { explicitOverride: true }),
+    };
+    const checkPopulation = () => {
+      const current = flush();
+      const summary = computeRegionalDemographicsSummary(
+        current.domains,
+        current.domainTerritories,
+        [],
+        current,
+        current.grid,
+        current.calibration,
+        current.demographicRules,
+      );
+      expect(summary.ruralFamilies).toBeCloseTo(480);
+      expect(summary.churchFamilies).toBeCloseTo(120);
+      expect(current.hexes6mi['0,0']!.demographics?.halfOverrides?.positive.ruralFamilies).toBe(0);
+    };
+    start(doc);
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+    fireEvent.click(await waitForControl('inspector-assign-full-hex-btn'));
+    expect(flush().domainTerritories[0]?.part.kind).toBe('full');
+    checkPopulation();
+    expect(input('hex-half-demo-override-toggle').checked).toBe(true);
+    fireEvent.click(input('inspector-clear-ownership-btn'));
+    expect(flush().domainTerritories).toHaveLength(0);
+    checkPopulation();
+    fireEvent.click(input('undo-hex-btn'));
+    fireEvent.click(input('hex-half-demo-override-toggle'));
+    expect(flush().hexes6mi['0,0']!.demographics?.halfOverrides).toBeNull();
+    fireEvent.click(input('undo-hex-btn'));
+    checkPopulation();
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(await waitForControl('delete-domain-btn'));
+    fireEvent.click(input('confirm-delete-domain-btn'));
+    expect(flush().domains).toHaveLength(1);
+    checkPopulation();
+  });
+
+  it('disables both over-budget edits but allows clamping to the maximum', () => {
+    const doc = campaign();
+    const coord = { q: 1, r: 0 };
+    doc.hexes6mi['1,0'] = { ...createDefaultHexRecord(coord), demographics: createDefaultHexDemographics(100) };
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'a', [
+      { coord, resolution: 6, part: { kind: 'full' } },
+    ]);
+    doc.settlements = ['town', 'other'].map((id) => ({
+      id,
+      name: id,
+      x: 0,
+      y: 0,
+      settlementType: 'village',
+      urbanFamilies: 100,
+      domainIdOverride: 'a',
+      marketClassOverride: null,
+      isFortified: false,
+      source: 'manual',
+      tags: [],
+      notes: '',
+    }));
+    const apply = vi.fn();
+    const shared = {
+      domains: doc.domains,
+      domainTerritories: doc.domainTerritories,
+      hexGridConfig: doc.grid,
+      calibration: doc.calibration,
+      demographicRules: doc.demographicRules,
+    };
+    render(
+      <>
+        <HexDemographicsSection
+          {...shared}
+          hexLayers={doc}
+          activeResolution={6}
+          selectedCoords={[{ q: 0, r: 0 }]}
+          onUpdateSelectedHexes={vi.fn()}
+          onRedistributeHexRuralWithinDomain={apply}
+        />
+        <SettlementEditorCard
+          {...shared}
+          allSettlements={doc.settlements}
+          settlement={doc.settlements[0]!}
+          isHighlighted={false}
+          onUpdate={vi.fn()}
+          onDelete={vi.fn()}
+          onFocus={vi.fn()}
+          onRedistributeUrbanWithinDomain={apply}
+        />
+      </>,
+    );
+    for (const [toggle, target, button, clamp] of [
+      [
+        'hex-fix-domain-total-toggle',
+        'hex-redistribute-target-input',
+        'hex-redistribute-apply-btn',
+        'hex-redistribute-clamp-btn',
+      ],
+      [
+        'stl-fix-domain-urban-toggle-town',
+        'stl-redistribute-target-town',
+        'stl-redistribute-apply-btn-town',
+        'stl-redistribute-clamp-btn-town',
+      ],
+    ] as const) {
+      fireEvent.click(input(toggle));
+      fireEvent.change(input(target), { target: { value: '300' } });
+      expect(input(button).disabled).toBe(true);
+      fireEvent.click(input(button));
+      expect(apply).not.toHaveBeenCalled();
+      fireEvent.click(input(clamp));
+      expect(input(target).value).toBe('200');
+      expect(input(button).disabled).toBe(false);
+    }
+  });
+
+  it('preserves the world, undo stack and stored bytes after a failed import', async () => {
+    start();
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+    const field = await waitForControl('hex-lv-override-input');
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '1' } });
+    fireEvent.change(field, { target: { value: '12' } });
+    fireEvent.blur(field);
+    expect(flush().hexes6mi['0,0']?.landValue?.landValueOverride).toBe(12);
+    const before = window.localStorage.getItem(CAMPAIGN_STORAGE_KEY);
+    await load('{"schemaVersion":11,"domains":"broken"}');
+    expect(input('error-banner')).toBeTruthy();
+    expect(flush().domains).toHaveLength(1);
+    expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(before);
+    fireEvent.click(input('undo-hex-btn'));
+    expect(input('hex-lv-override-input').value).toBe('');
+    expect(input('undo-hex-btn').disabled).toBe(true);
+    fireEvent.click(input('redo-hex-btn'));
+    expect(input('hex-lv-override-input').value).toBe('12');
+  });
+
+  it('clears direct land value without committing untouched inherited fields', async () => {
+    const doc = campaign();
+    const coord = { q: 0, r: 0 };
+    doc.grid.hexMiles = 3;
+    doc.domainTerritories = assignTerritoryPieces([], 'a', [{ coord, resolution: 3, part: { kind: 'full' } }]);
+    doc.hexes6mi['0,0']!.landValue = {
+      baseRoll: 4,
+      rolledFormula: '3d3',
+      oreMode: 'jj_lv_bonus',
+      jjOreGrade: null,
+      improvementBonus: 1,
+      landValueOverride: 8,
+    };
+    start(doc);
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+    const field = await waitForControl('hex-lv-override-input');
+    expect(field.placeholder).toContain('Inherited override (8 gp)');
+    fireEvent.focus(field);
+    fireEvent.blur(field);
+    expect(input('hex-effective-lv-badge').textContent).toContain('LV 8 gp/fam');
+    expect(input('undo-hex-btn').disabled).toBe(true);
+    expect(flush().hexes3mi['0,0']).toBeUndefined();
+
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '9' } });
+    fireEvent.blur(field);
+    expect(flush().hexes3mi['0,0']?.landValue?.landValueOverride).toBe(9);
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.blur(field);
+    expect(flush().hexes3mi['0,0']?.landValue?.landValueOverride).toBeNull();
+  });
+
+  it('keeps drafts on failure and discards them on a successful reload', async () => {
+    start();
+    fireEvent.click(input('topbar-monthly-turn-btn'));
+    const delta = await waitForControl('turn-final-delta-a');
+    const original = delta.value;
+    fireEvent.change(delta, { target: { value: '75' } });
+    fireEvent.change(input('turn-seed-input'), { target: { value: 'old-seed' } });
+    await load('{');
+    expect(input('turn-final-delta-a').value).toBe('75');
+    expect(input('turn-seed-input').value).toBe('old-seed');
+    await load(serializeCampaignDocument(campaign()));
+    expect(input('turn-seed-input').value).toBe('');
+    expect(input('turn-final-delta-a').value).toBe(original);
+  });
+
+  it('disarms Clear All and prevents a delayed import from reverting a reset', async () => {
+    start();
+    await openDrawer('open-map-setup-btn');
+    fireEvent.click(await waitForControl('setup-reset-campaign-btn'));
+    expect(input('setup-confirm-reset-campaign-btn')).toBeTruthy();
+    await load(serializeCampaignDocument(campaign('Second')));
+    expect(input('setup-confirm-reset-campaign-btn')).toBeNull();
+    const pending = deferred<string>();
+    chooseFile('campaign-file-input', { text: () => pending.promise });
+    fireEvent.click(input('setup-reset-campaign-btn'));
+    fireEvent.click(input('setup-confirm-reset-campaign-btn'));
+    await act(async () => pending.resolve(serializeCampaignDocument(campaign('Late'))));
+    expect(flush().domains).toHaveLength(0);
+    expect(input('setup-confirm-reset-campaign-btn')).toBeNull();
+  });
+
+  it('allows manual export when local storage is unavailable', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('Denied', 'SecurityError');
+    });
+    render(<App />);
+    await load(serializeCampaignDocument(campaign('In memory')));
+    expect(input('campaign-count-readout').textContent).toContain('1 domains');
+    expect(input('autosave-banner').dataset.state).toBe('unavailable');
+    expect(input('autosave-banner').textContent).toContain('Export JSON');
+    const unload = new Event('beforeunload', { cancelable: true });
+    fireEvent(window, unload);
+    expect(unload.defaultPrevented).toBe(true);
+  });
+
+  it('flushes the newest import while map discovery is pending', async () => {
+    const discovery = deferred<imageLoader.LocalReferenceMapEntry[]>();
+    vi.spyOn(imageLoader, 'fetchLocalReferenceMaps').mockReturnValue(discovery.promise);
+    const decode = vi.spyOn(imageLoader, 'loadImageFromUrl').mockResolvedValue(image('new.png'));
+    start();
+    const first = deferred<string>();
+    chooseFile('campaign-file-input', { text: () => first.promise });
+    const latest = campaign('Latest');
+    latest.mapReference = { fileName: 'new.png', width: 800, height: 600 };
+    await load(serializeCampaignDocument(latest));
+    await act(async () => first.resolve(serializeCampaignDocument(campaign('Late'))));
+    fireEvent(window, new Event('beforeunload', { cancelable: true }));
+    expect(loadCampaignStartup(window.localStorage).doc.campaignName).toBe('Latest');
+    await act(async () =>
+      discovery.resolve([
+        { name: 'old.png', url: '/old' },
+        { name: 'new.png', url: '/new' },
+      ]),
+    );
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(decode).toHaveBeenCalledWith('/new', 'new.png', 'local-reference');
+    expect(input('map-name-label').textContent).toBe('new.png');
+    expect(flush().mapReference).toEqual(latest.mapReference);
+  });
+
+  it('discards late images and releases each object URL once', async () => {
+    const initial = deferred<LoadedMapImage>();
+    const slow = deferred<LoadedMapImage>();
+    const stale = image('stale.png');
+    const late = image('late.png');
+    const latest = image('latest.png');
+    vi.spyOn(imageLoader, 'fetchLocalReferenceMaps').mockResolvedValue([{ name: stale.name, url: '/old' }]);
+    const decode = vi.spyOn(imageLoader, 'loadImageFromUrl').mockReturnValue(initial.promise);
+    vi.spyOn(imageLoader, 'loadImageFromFile').mockReturnValueOnce(slow.promise).mockResolvedValueOnce(latest);
+    const { unmount } = start();
+    await waitFor(() => expect(decode).toHaveBeenCalled());
+    chooseFile('map-file-input', new File([], late.name));
+    await act(async () => chooseFile('map-file-input', new File([], latest.name)));
+    await act(async () => {
+      slow.resolve(late);
+      initial.resolve(stale);
+    });
+    expect(input('map-name-label').textContent).toBe(latest.name);
+    expect(flush().mapReference.fileName).toBe(latest.name);
+    expect(stale.revoke).toHaveBeenCalledTimes(1);
+    expect(late.revoke).toHaveBeenCalledTimes(1);
+    expect(latest.revoke).not.toHaveBeenCalled();
+    unmount();
+    expect(latest.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores pending grid detection after switching campaigns', async () => {
+    const partner = deferred<LoadedMapImage>();
+    const late = image('partner.png');
+    const decode = vi.spyOn(imageLoader, 'loadImageFromFile').mockReturnValue(partner.promise);
+    const detect = vi.spyOn(gridDetector, 'detectHexGridFromPairedImages');
+    start();
+    await openDrawer('open-map-setup-btn');
+    await waitForControl('setup-pair-map-input');
+    chooseFile('setup-pair-map-input', new File([], late.name));
+    await waitFor(() => expect(decode).toHaveBeenCalled());
+    await load(serializeCampaignDocument(campaign('New')));
+    await act(async () => partner.resolve(late));
+    expect(detect).not.toHaveBeenCalled();
+    expect(late.revoke).toHaveBeenCalledTimes(1);
+    expect(flush().campaignName).toBe('New');
+  });
+});

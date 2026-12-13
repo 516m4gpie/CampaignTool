@@ -5,27 +5,25 @@ import {
   hexKey,
   type MultiscaleHexLayers,
 } from '../src/campaign/hexData';
-import type { SettlementRecord } from '../src/campaign/worldEntities';
-import {
-  ARRAT_DEFAULT_CALIBRATION,
-  ARRAT_DEFAULT_HEX_GRID,
-  hexToImagePoint,
-} from '../src/geometry/hexGrid';
-import type { DomainRecord, DomainTerritoryPiece } from '../src/politics/domains';
+import { getEntityHexCoord, type SettlementRecord } from '../src/campaign/worldEntities';
+import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../src/geometry/hexGrid';
+import { findIntersectingHexes, gridConfigForResolution } from '../src/geometry/multiscale';
+import { assignTerritoryPieces, type DomainRecord, type DomainTerritoryPiece } from '../src/politics/domains';
 import {
   computeDomainDemographics,
   computeHexCarryingCapacity,
   computeRegionalDemographicsSummary,
+  evaluateHexOverlayDemographicsFast,
+  splitWholeDemographicsToHalves,
 } from '../src/simulation/demographics';
-import {
-  createDefaultDemographicRules,
-  createDefaultHexDemographics,
-} from '../src/simulation/demographicTypes';
+import { createDefaultDemographicRules, createDefaultHexDemographics } from '../src/simulation/demographicTypes';
+import { planDomainBigBrush } from '../src/simulation/domainBigBrush';
 import { computeDomainEconomies } from '../src/simulation/economy';
-import { createDefaultDomainFiscalSettings } from '../src/simulation/economyTypes';
+import { createDefaultDomainFiscalSettings, getTerrainLandValueDice } from '../src/simulation/economyTypes';
 import {
   createDefaultMineRecord,
   evaluateMine,
+  evaluateWoodlandCoppice,
   getDefaultCharterTierForDeposit,
   getIndustrialImprovementCap,
   getMineAgCapSlotsDeducted,
@@ -37,34 +35,26 @@ import {
   type MineDepositType,
   type MineRecord,
 } from '../src/simulation/miningTypes';
+import {
+  arratGrid,
+  brushRequest,
+  cell,
+  eastHalf,
+  fiscalDomain,
+  geometry,
+  makeHex,
+  serfdom,
+  simulationWorld,
+  westHalf,
+} from './fixtures';
 
 const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
-const BASE_CAL = ARRAT_DEFAULT_CALIBRATION;
+const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
 const DEMO_RULES = createDefaultDemographicRules();
-
-function makeDomain(overrides: Partial<DomainRecord> & { id: string; name: string }): DomainRecord {
-  return {
-    kind: 'barony',
-    customKindLabel: '',
-    classification: 'civilized',
-    color: '#3e78b2',
-    seatSettlementId: null,
-    fiscal: createDefaultDomainFiscalSettings(),
-    tags: [],
-    notes: '',
-    ...overrides,
-  };
-}
+const MINING_RULES = createDefaultMiningRules();
 
 function makeFull6MiPiece(domainId: string, q: number, r: number): DomainTerritoryPiece {
-  return {
-    id: `6:${q},${r}:full`,
-    domainId,
-    resolution: 6,
-    q,
-    r,
-    part: { kind: 'full' },
-  };
+  return { id: `6:${q},${r}:full`, domainId, resolution: 6, q, r, part: { kind: 'full' } };
 }
 
 function buildSingleHexWorld(params: {
@@ -112,7 +102,7 @@ function buildSingleHexWorld(params: {
   if (params.garrisonRateGp !== undefined) {
     fiscal.garrisonRateGp = params.garrisonRateGp;
   }
-  const domain = makeDomain({
+  const domain = fiscalDomain({
     id: 'dom-baron',
     name: 'Barony of Bergmark',
     classification: params.classification ?? 'civilized',
@@ -120,12 +110,12 @@ function buildSingleHexWorld(params: {
     fiscal,
   });
   const territories = [makeFull6MiPiece(domain.id, q, r)];
-  const center = hexToImagePoint({ q, r }, BASE_GRID, BASE_CAL);
+  const center = hexToImagePoint({ q, r }, BASE_GRID, CALIBRATION);
   return { hexLayers, domain, territories, center };
 }
 
-describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
-  it('matches all 11 calibrated deposit types from docs/HUMAN_MINING_AND_BERGRECHT.md §4.3 & §7.1', () => {
+describe('mine accounts', () => {
+  it('matches the eleven deposit reference values', () => {
     const { hexLayers, domain, territories, center } = buildSingleHexWorld({
       terrain: 'mountains',
       hasRiver: true, // avoids landlocked quarry penalty for baseline table check
@@ -153,32 +143,48 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     for (const meta of MINE_DEPOSIT_CATALOG) {
       const exp = expected[meta.id];
       const baseCtx = {
+        ...geometry,
         hexLayers,
         domains: [domain],
         territories,
         settlements: [],
         features: [],
-        baseConfig: BASE_GRID,
-        calibration: BASE_CAL,
         rules,
       };
 
       const dwarfMine: MineRecord = {
-        ...createDefaultMineRecord({ id: `d-${meta.id}`, x: center.x, y: center.y, depositType: meta.id, laborRegime: 'dwarf_bta', rules }),
+        ...createDefaultMineRecord({
+          id: `d-${meta.id}`,
+          x: center.x,
+          y: center.y,
+          depositType: meta.id,
+          laborRegime: 'dwarf_bta',
+          rules,
+        }),
         assignedFamilies: 1,
       };
       const ftT1Mine: MineRecord = {
-        ...createDefaultMineRecord({ id: `ft1-${meta.id}`, x: center.x, y: center.y, depositType: meta.id, laborRegime: 'human_full_time', rules }),
+        ...createDefaultMineRecord({
+          id: `ft1-${meta.id}`,
+          x: center.x,
+          y: center.y,
+          depositType: meta.id,
+          laborRegime: 'human_full_time',
+          rules,
+        }),
         charterTier: 1,
         assignedFamilies: 1,
       };
-      const ftT3Mine: MineRecord = {
-        ...ftT1Mine,
-        id: `ft3-${meta.id}`,
-        charterTier: 3,
-      };
+      const ftT3Mine: MineRecord = { ...ftT1Mine, id: `ft3-${meta.id}`, charterTier: 3 };
       const seasT1Mine: MineRecord = {
-        ...createDefaultMineRecord({ id: `s1-${meta.id}`, x: center.x, y: center.y, depositType: meta.id, laborRegime: 'human_seasonal', rules }),
+        ...createDefaultMineRecord({
+          id: `s1-${meta.id}`,
+          x: center.x,
+          y: center.y,
+          depositType: meta.id,
+          laborRegime: 'human_seasonal',
+          rules,
+        }),
         charterTier: 1,
         assignedFamilies: 1,
       };
@@ -206,28 +212,39 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     }
   });
 
-  it('verifies Seasonal Bergsmän Iron beats Full-Time Iron on LV 4 and conserves surplus across Tiers 1–3', () => {
+  it('compares seasonal and full-time iron on LV 4', () => {
     const { hexLayers, domain, territories, center } = buildSingleHexWorld({
       terrain: 'mountains',
       lvOverride: 4,
     });
     const ctx = {
+      ...geometry,
       hexLayers,
       domains: [domain],
       territories,
       settlements: [],
       features: [],
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: createDefaultMiningRules(),
     };
 
     const seasBase = {
-      ...createDefaultMineRecord({ id: 's-iron', x: center.x, y: center.y, depositType: 'iron', laborRegime: 'human_seasonal' }),
+      ...createDefaultMineRecord({
+        id: 's-iron',
+        x: center.x,
+        y: center.y,
+        depositType: 'iron',
+        laborRegime: 'human_seasonal',
+      }),
       assignedFamilies: 100,
     };
     const ftBase = {
-      ...createDefaultMineRecord({ id: 'ft-iron', x: center.x, y: center.y, depositType: 'iron', laborRegime: 'human_full_time' }),
+      ...createDefaultMineRecord({
+        id: 'ft-iron',
+        x: center.x,
+        y: center.y,
+        depositType: 'iron',
+        laborRegime: 'human_full_time',
+      }),
       charterTier: 1 as const,
       assignedFamilies: 100,
     };
@@ -253,13 +270,14 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     expect(seasT3.freedomWeight).toBe(3);
   });
 
-  it('routes split authority cleanly (Crown Bergregal vs. Baron Territorial Lord vs. 100% Church Estate Erbkux) with zero double-counting', () => {
-    const { hexLayers, domain: baron, territories, center } = buildSingleHexWorld({
-      terrain: 'mountains',
-      lvOverride: 4,
-      churchSharePct: 100,
-    });
-    const crown = makeDomain({
+  it('routes crown and territorial payments independently', () => {
+    const {
+      hexLayers,
+      domain: baron,
+      territories,
+      center,
+    } = buildSingleHexWorld({ terrain: 'mountains', lvOverride: 4, churchSharePct: 100 });
+    const crown = fiscalDomain({
       id: 'dom-crown',
       name: 'Kingdom of Arrat',
       kind: 'kingdom',
@@ -281,14 +299,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     };
 
     const ledgers = computeDomainEconomies({
-      domains: [baron, crown],
-      territories,
-      settlements: [],
-      features: [],
-      hexLayers,
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
-      demographicRules: DEMO_RULES,
+      ...simulationWorld(hexLayers, [baron, crown], territories, DEMO_RULES),
       mines: [silverMine],
       miningRules: createDefaultMiningRules(),
     });
@@ -317,7 +328,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     ).toBeCloseTo(600, 4);
   });
 
-  it('verifies all 7 GM-ratified Stage 9 toggles and Dwarven independence', () => {
+  it('respects the seven rule switches and dwarven privileges', () => {
     const { hexLayers, domain, territories, center } = buildSingleHexWorld({
       terrain: 'mountains',
       hasRiver: false, // landlocked!
@@ -327,11 +338,23 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
 
     // Ruling #2: Seasonal Ag Cap Slot toggle (1.0 default vs 0.5 dense upland)
     const seasMine = {
-      ...createDefaultMineRecord({ id: 'm-seas', x: center.x, y: center.y, depositType: 'iron', laborRegime: 'human_seasonal' }),
+      ...createDefaultMineRecord({
+        id: 'm-seas',
+        x: center.x,
+        y: center.y,
+        depositType: 'iron',
+        laborRegime: 'human_seasonal',
+      }),
       assignedFamilies: 100,
     };
     const dwarfMine = {
-      ...createDefaultMineRecord({ id: 'm-dwarf', x: center.x, y: center.y, depositType: 'iron', laborRegime: 'dwarf_bta' }),
+      ...createDefaultMineRecord({
+        id: 'm-dwarf',
+        x: center.x,
+        y: center.y,
+        depositType: 'iron',
+        laborRegime: 'dwarf_bta',
+      }),
       assignedFamilies: 200,
     };
     expect(getMineAgCapSlotsDeducted(seasMine, baseRules)).toBe(100);
@@ -339,14 +362,13 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     expect(getMineAgCapSlotsDeducted(dwarfMine, baseRules)).toBe(0);
 
     const capDefault = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 4, r: 4 },
       resolution: 6,
       hexRecord: hexLayers.hexes6mi['4,4']!,
       hexLayers,
       domains: [domain],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: DEMO_RULES,
       mines: [seasMine, dwarfMine],
       miningRules: baseRules,
@@ -355,14 +377,13 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     expect(capDefault.effectiveMaxRuralFamilies).toBe(1300); // 1400 - 100
 
     const capHalf = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 4, r: 4 },
       resolution: 6,
       hexRecord: hexLayers.hexes6mi['4,4']!,
       hexLayers,
       domains: [domain],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: DEMO_RULES,
       mines: [seasMine, dwarfMine],
       miningRules: { ...baseRules, seasonalAgCapSlot: 0.5 },
@@ -375,34 +396,36 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     expect(getDefaultCharterTierForDeposit('stone_std', baseRules)).toBe(2);
     expect(getDefaultCharterTierForDeposit('silver_lead', baseRules)).toBe(3);
     expect(getDefaultCharterTierForDeposit('gold', baseRules)).toBe(3);
-    expect(
-      getDefaultCharterTierForDeposit('gold', { ...baseRules, defaultCharterTierMode: 'all_t1' }),
-    ).toBe(1);
+    expect(getDefaultCharterTierForDeposit('gold', { ...baseRules, defaultCharterTierMode: 'all_t1' })).toBe(1);
 
     // Ruling #4: Saxon/German (10%+5%) vs Bohemian 1300 (12.5%+10%) Bergregal preset
     const silverMine: MineRecord = {
-      ...createDefaultMineRecord({ id: 'm-ag', x: center.x, y: center.y, depositType: 'silver_lead', laborRegime: 'human_full_time' }),
+      ...createDefaultMineRecord({
+        id: 'm-ag',
+        x: center.x,
+        y: center.y,
+        depositType: 'silver_lead',
+        laborRegime: 'human_full_time',
+      }),
       charterTier: 3,
       assignedFamilies: 100,
     };
     const saxonEval = evaluateMine(silverMine, {
+      ...geometry,
       hexLayers,
       domains: [domain],
       territories,
       settlements: [],
       features: [],
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: baseRules,
     });
     const bohemEval = evaluateMine(silverMine, {
+      ...geometry,
       hexLayers,
       domains: [domain],
       territories,
       settlements: [],
       features: [],
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: { ...baseRules, bergregalPreset: 'bohemian_1300' },
     });
     // Saxon: 10% + 5% of 17.50 = 2.625 * 100 = 262.5 gp; Bohemian: 12.5% + 10% = 3.9375 * 100 = 393.75 gp
@@ -412,31 +435,35 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
 
     // Ruling #5: Quarry Transport Friction toggle & 24-mi Town immunity
     const quarryMine: MineRecord = {
-      ...createDefaultMineRecord({ id: 'm-quarry', x: center.x, y: center.y, depositType: 'stone_std', laborRegime: 'human_full_time' }),
+      ...createDefaultMineRecord({
+        id: 'm-quarry',
+        x: center.x,
+        y: center.y,
+        depositType: 'stone_std',
+        laborRegime: 'human_full_time',
+      }),
       charterTier: 1,
       assignedFamilies: 100,
     };
     const landlockedEval = evaluateMine(quarryMine, {
+      ...geometry,
       hexLayers,
       domains: [domain],
       territories,
       settlements: [],
       features: [],
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: baseRules,
     });
     expect(landlockedEval.quarryTransportPenaltyApplied).toBe(true);
     expect(landlockedEval.effectiveActiveLrGp).toBe(4); // floor(9 * 0.5)
 
     const frictionOffEval = evaluateMine(quarryMine, {
+      ...geometry,
       hexLayers,
       domains: [domain],
       territories,
       settlements: [],
       features: [],
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: { ...baseRules, enableQuarryTransportFriction: false },
     });
     expect(frictionOffEval.quarryTransportPenaltyApplied).toBe(false);
@@ -445,7 +472,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     const nearbyTown: SettlementRecord = {
       id: 'stl-town',
       name: 'Stonehaven',
-      x: center.x + 10 * BASE_CAL.pixelsPerMile, // 10 miles <= 24 mi
+      x: center.x + 10 * CALIBRATION.pixelsPerMile, // 10 miles <= 24 mi
       y: center.y,
       settlementType: 'small_town',
       urbanFamilies: 550,
@@ -456,13 +483,12 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
       notes: '',
     };
     const townImmunityEval = evaluateMine(quarryMine, {
+      ...geometry,
       hexLayers,
       domains: [domain],
       territories,
       settlements: [nearbyTown],
       features: [],
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: baseRules,
     });
     expect(townImmunityEval.quarryTransportPenaltyApplied).toBe(false);
@@ -471,18 +497,23 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     // Ruling #6: Woodland Charcoal Sustainability Cap (100 FT / 200 Seasonal in forested hexes)
     hexLayers.hexes6mi['4,4']!.terrain = 'forest';
     const sustainableIron: MineRecord = {
-      ...createDefaultMineRecord({ id: 'm-fe-ok', x: center.x, y: center.y, depositType: 'iron', laborRegime: 'human_seasonal' }),
+      ...createDefaultMineRecord({
+        id: 'm-fe-ok',
+        x: center.x,
+        y: center.y,
+        depositType: 'iron',
+        laborRegime: 'human_seasonal',
+      }),
       assignedFamilies: 200, // 200 * 0.5 = 100 FT-eq === cap
     };
     const okCoppice = evaluateMine(sustainableIron, {
+      ...geometry,
       hexLayers,
       domains: [domain],
       territories,
       settlements: [],
       features: [],
       allMines: [sustainableIron],
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: baseRules,
     });
     expect(okCoppice.woodlandCoppiceStatus).toBe('sustainable');
@@ -491,14 +522,13 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     const overCoppice = evaluateMine(
       { ...sustainableIron, assignedFamilies: 240 }, // 120 FT-eq > 100 cap
       {
+        ...geometry,
         hexLayers,
         domains: [domain],
         territories,
         settlements: [],
         features: [],
         allMines: [{ ...sustainableIron, assignedFamilies: 240 }],
-        baseConfig: BASE_GRID,
-        calibration: BASE_CAL,
         rules: baseRules,
       },
     );
@@ -508,20 +538,12 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     // Ruling #7: Timeline-aware human hydraulic tech (+2 FT unlocked vs +1 early; Dwarves ALWAYS +4)
     expect(getIndustrialImprovementCap('human_full_time', baseRules)).toBe(2);
     expect(
-      getIndustrialImprovementCap('human_full_time', {
-        ...baseRules,
-        humanHydraulicTechUnlocked: false,
-      }),
+      getIndustrialImprovementCap('human_full_time', { ...baseRules, humanHydraulicTechUnlocked: false }),
     ).toBe(1);
-    expect(
-      getIndustrialImprovementCap('dwarf_bta', {
-        ...baseRules,
-        humanHydraulicTechUnlocked: false,
-      }),
-    ).toBe(4);
+    expect(getIndustrialImprovementCap('dwarf_bta', { ...baseRules, humanHydraulicTechUnlocked: false })).toBe(4);
   });
 
-  it('verifies Borderlands Bergstadt scenario, pooled freedom morale, 0-family no-NaN edge case, and seeded capacity roller', () => {
+  it('accounts for mining settlements in pooled morale', () => {
     const { hexLayers, domain, territories, center } = buildSingleHexWorld({
       terrain: 'mountains',
       lvOverride: 4,
@@ -531,12 +553,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
 
     // 200 1/3-serf farmers + 300 Tier 4 Free Silver Miners + 150 urban Bergstadt (selfPaidLiturgies)
     const demo = createDefaultHexDemographics(200);
-    demo.whole.secularSerfdom = {
-      full_serf: 0,
-      two_thirds_serf: 0,
-      one_third_serf: 200,
-      freeholder: 0,
-    };
+    demo.whole.secularSerfdom = serfdom({ one_third_serf: 200 });
     hexLayers.hexes6mi['4,4']!.demographics = demo;
 
     const bergstadt: SettlementRecord = {
@@ -573,7 +590,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
       [bergstadt],
       hexLayers,
       BASE_GRID,
-      BASE_CAL,
+      CALIBRATION,
       DEMO_RULES,
       [silverMine],
       createDefaultMiningRules(),
@@ -585,17 +602,19 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
       [bergstadt],
       hexLayers,
       BASE_GRID,
-      BASE_CAL,
+      CALIBRATION,
       DEMO_RULES,
       [silverMine],
       createDefaultMiningRules(),
     );
 
     // Zero double-counting: 200 rural + 300 miners + 150 urban = 650 total families
-    expect(domDemo.ruralFamilies).toBe(200);
-    expect(domDemo.minerFamilies).toBe(300);
-    expect(domDemo.urbanFamilies).toBe(150);
-    expect(domDemo.totalFamilies).toBe(650);
+    expect(domDemo).toMatchObject({
+      ruralFamilies: 200,
+      minerFamilies: 300,
+      urbanFamilies: 150,
+      totalFamilies: 650,
+    });
     expect(regional.totalFamilies).toBe(650);
 
     // Freedom morale pools 200 (weight 2) + 300 (weight 3) = 1300 / 1500 = 0.8667 -> +2!
@@ -605,14 +624,7 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
 
     // Borderlands Bergstadt Campaign XP = 1,500 (miners) + 800 (farmers) + 300 (urban) = 2,600 gp/mo!
     const ledger = computeDomainEconomies({
-      domains: [domain],
-      territories,
-      settlements: [bergstadt],
-      features: [],
-      hexLayers,
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
-      demographicRules: DEMO_RULES,
+      ...simulationWorld(hexLayers, [domain], territories, DEMO_RULES, [bergstadt]),
       mines: [silverMine],
       miningRules: createDefaultMiningRules(),
     }).get(domain.id)!;
@@ -621,13 +633,12 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     // 0-family mine produces clean zeros, never NaN
     const emptyMine: MineRecord = { ...silverMine, id: 'min-zero', assignedFamilies: 0 };
     const zeroEval = evaluateMine(emptyMine, {
+      ...geometry,
       hexLayers,
       domains: [domain],
       territories,
       settlements: [],
       features: [],
-      baseConfig: BASE_GRID,
-      calibration: BASE_CAL,
       rules: createDefaultMiningRules(),
     });
     expect(zeroEval.territorialNetCashGp).toBe(0);
@@ -640,5 +651,359 @@ describe('Stage 9: Medieval Human Mining, Quarrying & Bergrecht Engine', () => {
     const rDwarf = rollMineCapacityAndReserves('silver_lead', 'dwarf_bta', 4242);
     expect(r1).toEqual(r2);
     expect(rDwarf.sustainableCapacity).toBe(r1.sustainableCapacity * 2);
+  });
+
+  it('uses the terrain dice fallback when land value is absent', () => {
+    const cfg6 = gridConfigForResolution(BASE_GRID, 6);
+    const pt = hexToImagePoint({ q: 0, r: 0 }, cfg6, CALIBRATION);
+    const cases = [
+      { terrain: 'forest' as const, expected: 6 },
+      { terrain: 'dense_forest' as const, expected: 6 },
+      { terrain: 'scrubland' as const, expected: 6 },
+      { terrain: 'marsh' as const, expected: 5 },
+      { terrain: null, expected: 0 },
+    ];
+    for (const tc of cases) {
+      const layers = createEmptyMultiscaleLayers();
+      layers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: tc.terrain, civilized: false });
+      const mine = {
+        ...createDefaultMineRecord({ id: 'm-lv', x: pt.x, y: pt.y, depositType: 'iron' }),
+        assignedFamilies: 20,
+      };
+      const ev = evaluateMine(mine, {
+        ...geometry,
+        hexLayers: layers,
+        domains: [],
+        territories: [],
+        settlements: [],
+        features: [],
+        rules: MINING_RULES,
+      });
+      expect(ev.effectiveLV).toBe(getTerrainLandValueDice(tc.terrain, false, false)?.expected ?? 0);
+      expect(ev.effectiveLV).toBe(tc.expected);
+    }
+  });
+
+  it('allocates church revenue on fine and split land and sanitizes invalid rates', () => {
+    const cfg6 = gridConfigForResolution(BASE_GRID, 6);
+    const pt = hexToImagePoint({ q: 0, r: 0 }, cfg6, CALIBRATION);
+    const layers = createEmptyMultiscaleLayers();
+    const baseDemo = createDefaultHexDemographics(200);
+    const halves = splitWholeDemographicsToHalves(baseDemo.whole, 'vertical', 'round');
+    layers.hexes6mi['0,0'] = makeHex(0, 0, {
+      terrain: 'hills',
+      demographics: {
+        ...baseDemo,
+        halfOverrides: {
+          axis: 'vertical',
+          negative: {
+            ...halves.negative,
+            churchMode: 'families',
+            ruralFamilies: 0,
+            churchFamilies: 0,
+            churchSharePct: 40, // stale pct when ruralFamilies === 0 in families mode -> must yield 0!
+          },
+          positive: { ...halves.positive, churchMode: 'percent', churchSharePct: 30 },
+        },
+      },
+    });
+
+    const mineWest = {
+      ...createDefaultMineRecord({ id: 'm-w', x: pt.x - 10, y: pt.y, depositType: 'silver_lead' }),
+      charterTier: 3 as const,
+      assignedFamilies: 50.9, // fractional -> must floor to 50 everywhere
+    };
+    const mineEast = {
+      ...createDefaultMineRecord({ id: 'm-e', x: pt.x + 10, y: pt.y, depositType: 'silver_lead' }),
+      charterTier: 3 as const,
+      assignedFamilies: 50,
+    };
+
+    expect(getMineAgCapSlotsDeducted(mineWest, MINING_RULES)).toBe(50);
+
+    const badFiscalDomain = fiscalDomain({
+      id: 'dom-nan',
+      name: 'Corrupt Fiscal',
+      fiscal: { ...createDefaultDomainFiscalSettings(), garrisonRateGp: Number.NaN, liturgyRateGp: Number.NaN },
+    });
+    const terr = assignTerritoryPieces([], badFiscalDomain.id, [cell(6)]);
+
+    const evWest = evaluateMine(mineWest, {
+      ...geometry,
+      hexLayers: layers,
+      domains: [badFiscalDomain],
+      territories: terr,
+      settlements: [],
+      features: [],
+      rules: MINING_RULES,
+    });
+    expect(evWest.churchSurfaceShare).toBe(0);
+    expect(Number.isFinite(evWest.totalEconomicSurplusGp)).toBe(true);
+    expect(evWest.assignedFamilies).toBe(50);
+
+    const evEastUnclaimed = evaluateMine(mineEast, {
+      ...geometry,
+      hexLayers: layers,
+      domains: [],
+      territories: [],
+      settlements: [],
+      features: [],
+      rules: MINING_RULES,
+    });
+    expect(evEastUnclaimed.churchSurfaceShare).toBeCloseTo(0.3, 6);
+    // Strict conservation on unclaimed hex (territorialDomainId === null)
+    const conservedSum =
+      evEastUnclaimed.territorialNetCashGp +
+      evEastUnclaimed.externalRegalianRevenueGp +
+      evEastUnclaimed.externalSurfaceRevenueGp +
+      evEastUnclaimed.churchSurfaceErbkuxGp +
+      evEastUnclaimed.privateGewerkenSurplusGp;
+    expect(conservedSum).toBeCloseTo(evEastUnclaimed.totalEconomicSurplusGp, 6);
+
+    // M-10: zero-family override flag & hydraulic warning & woodland coppice flooring
+    const zeroMine = { ...mineWest, assignedFamilies: 0, manualRevenueOverrideGp: 999 };
+    const evZero = evaluateMine(zeroMine, {
+      ...geometry,
+      hexLayers: layers,
+      domains: [],
+      territories: [],
+      settlements: [],
+      features: [],
+      rules: MINING_RULES,
+    });
+    expect(evZero.isOverridden).toBe(false);
+
+    const hydMine = { ...mineEast, laborRegime: 'human_full_time' as const, industrialImprovementBonus: 3 };
+    const evHyd = evaluateMine(hydMine, {
+      ...geometry,
+      hexLayers: layers,
+      domains: [],
+      territories: [],
+      settlements: [],
+      features: [],
+      rules: { ...MINING_RULES, humanHydraulicTechUnlocked: true },
+    });
+    expect(evHyd.warnings.some((w) => w.includes('maximum human full-time hydraulic cap'))).toBe(true);
+    expect(evHyd.warnings.some((w) => w.includes('disabled in campaign timeline'))).toBe(false);
+
+    const coppice = evaluateWoodlandCoppice(mineWest, [mineWest], layers, BASE_GRID, CALIBRATION, MINING_RULES);
+    expect(coppice.hexSmelterFtEquivTotal).toBe(50);
+  });
+});
+
+describe('mine capacity', () => {
+  it('deducts miners only from eligible land', () => {
+    const domCiv = fiscalDomain({ id: 'dom-civ', name: 'Heartland', classification: 'civilized' });
+    const domOut = fiscalDomain({ id: 'dom-out', name: 'Frontier', classification: 'outlands' });
+
+    const cfg6 = gridConfigForResolution(BASE_GRID, 6);
+    const c0 = hexToImagePoint({ q: 0, r: 0 }, cfg6, CALIBRATION);
+    const c1 = hexToImagePoint({ q: 1, r: 0 }, cfg6, CALIBRATION);
+    const c2 = hexToImagePoint({ q: 2, r: 0 }, cfg6, CALIBRATION);
+    const cWild = hexToImagePoint({ q: 5, r: 5 }, cfg6, CALIBRATION);
+
+    // domCiv owns (0,0) farmland [1400], (1,0) water [0], (2,0) maxRuralFamiliesOverride [500]
+    const territories = assignTerritoryPieces([], domCiv.id, [cell(6), cell(6, 1), cell(6, 2)]);
+
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: 'farmland', civilized: true });
+    layers.hexes6mi['1,0'] = makeHex(1, 0, { terrain: 'water' });
+    layers.hexes6mi['2,0'] = makeHex(2, 0, {
+      terrain: 'farmland',
+      civilized: true,
+      demographics: { ...createDefaultHexDemographics(100), maxRuralFamiliesOverride: 500 },
+    });
+
+    const mines = [
+      // Mine on water hex -> must NOT deduct from farmland hex!
+      {
+        ...createDefaultMineRecord({ id: 'm-water', x: c1.x, y: c1.y, depositType: 'iron' }),
+        assignedFamilies: 200,
+      },
+      // Mine on maxRuralFamiliesOverride hex -> must NOT deduct from override or neighbor!
+      {
+        ...createDefaultMineRecord({ id: 'm-ovr', x: c2.x, y: c2.y, depositType: 'iron' }),
+        assignedFamilies: 150,
+      },
+      // Mine on unclaimed wild hex -> must NOT deduct from regional total!
+      {
+        ...createDefaultMineRecord({ id: 'm-wild', x: cWild.x, y: cWild.y, depositType: 'iron' }),
+        assignedFamilies: 300,
+      },
+    ];
+
+    const demoMap = computeDomainDemographics(
+      [domCiv],
+      territories,
+      [],
+      layers,
+      BASE_GRID,
+      CALIBRATION,
+      DEMO_RULES,
+      mines,
+      MINING_RULES,
+    );
+    const regional = computeRegionalDemographicsSummary(
+      [domCiv],
+      territories,
+      [],
+      layers,
+      BASE_GRID,
+      CALIBRATION,
+      DEMO_RULES,
+      mines,
+      MINING_RULES,
+    );
+    // 1400 (farmland) + 0 (water) + 500 (override) = 1900, plus littoral bonus on (0,0) & (2,0) because (1,0) is water!
+    // Verify mines subtracted 0 compared to mine-free run:
+    const noMineDemo = computeDomainDemographics([domCiv], territories, [], layers, ...arratGrid, DEMO_RULES);
+    expect(demoMap.get(domCiv.id)!.ruralCarryingCapacity).toBeCloseTo(
+      noMineDemo.get(domCiv.id)!.ruralCarryingCapacity,
+      6,
+    );
+    expect(regional.ruralCarryingCapacity).toBeCloseTo(noMineDemo.get(domCiv.id)!.ruralCarryingCapacity, 6);
+
+    // Split half-hex: domCiv owns west, domOut owns east; 100-slot mine in west half only deducts from domCiv
+    let splitTerr = assignTerritoryPieces([], domCiv.id, [cell(6, 0, 0, westHalf)]);
+    splitTerr = assignTerritoryPieces(splitTerr, domOut.id, [cell(6, 0, 0, eastHalf)]);
+    const splitLayers = createEmptyMultiscaleLayers();
+    splitLayers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: 'farmland', civilized: true });
+    const westMine = {
+      ...createDefaultMineRecord({ id: 'm-west', x: c0.x - 10, y: c0.y, depositType: 'iron' }),
+      assignedFamilies: 100,
+    };
+    const splitDemo = computeDomainDemographics(
+      [domCiv, domOut],
+      splitTerr,
+      [],
+      splitLayers,
+      BASE_GRID,
+      CALIBRATION,
+      DEMO_RULES,
+      [westMine],
+      MINING_RULES,
+    );
+    const splitRegional = computeRegionalDemographicsSummary(
+      [domCiv, domOut],
+      splitTerr,
+      [],
+      splitLayers,
+      BASE_GRID,
+      CALIBRATION,
+      DEMO_RULES,
+      [westMine],
+      MINING_RULES,
+    );
+    // West cap = 700 - 100 = 600; East cap = 170 (outlands half of 340) untouched!
+    expect(splitDemo.get(domCiv.id)!.ruralCarryingCapacity).toBeCloseTo(600, 4);
+    expect(splitDemo.get(domOut.id)!.ruralCarryingCapacity).toBeCloseTo(170, 4);
+    expect(splitRegional.ruralCarryingCapacity).toBeCloseTo(770, 4);
+
+    const brushCiv = planDomainBigBrush({
+      ...simulationWorld(splitLayers, [domCiv, domOut], splitTerr, DEMO_RULES),
+      request: brushRequest(domCiv.id, {}),
+      mines: [westMine],
+      miningRules: MINING_RULES,
+    });
+    const brushOut = planDomainBigBrush({
+      ...simulationWorld(splitLayers, [domCiv, domOut], splitTerr, DEMO_RULES),
+      request: brushRequest(domOut.id, {}),
+      mines: [westMine],
+      miningRules: MINING_RULES,
+    });
+    expect(brushCiv.ruralCarryingCapacityTotal).toBeCloseTo(600, 4);
+    expect(brushOut.ruralCarryingCapacityTotal).toBeCloseTo(170, 4);
+
+    // Overlay totals must include miners.
+    const overlayLayers = createEmptyMultiscaleLayers();
+    overlayLayers.hexes6mi['0,0'] = makeHex(0, 0, {
+      terrain: 'farmland',
+      civilized: true,
+      demographics: createDefaultHexDemographics(500),
+    });
+    const overlaySample = evaluateHexOverlayDemographicsFast(
+      { q: 0, r: 0 },
+      6,
+      overlayLayers,
+      [domCiv],
+      assignTerritoryPieces([], domCiv.id, [cell(6)]),
+      BASE_GRID,
+      CALIBRATION,
+      DEMO_RULES,
+      [westMine],
+      MINING_RULES,
+    );
+    expect(overlaySample!.whole.maxRuralFamilies).toBeCloseTo(1300, 4);
+  });
+
+  it('keeps a straddling override from consuming a neighboring mine', () => {
+    const domA = fiscalDomain({ id: 'dom-a', name: 'Barony A' });
+    const domB = fiscalDomain({ id: 'dom-b', name: 'Barony B' });
+    const cfg6 = gridConfigForResolution(BASE_GRID, 6);
+    const cfg3 = gridConfigForResolution(BASE_GRID, 3);
+    const cfg1 = gridConfigForResolution(BASE_GRID, 1);
+
+    const center6 = hexToImagePoint({ q: 0, r: 0 }, cfg6, CALIBRATION);
+    const c3 = getEntityHexCoord(center6, BASE_GRID, 3, CALIBRATION);
+    const c3Center = hexToImagePoint(c3, cfg3, CALIBRATION);
+    // Find a 1-mi hex strictly straddling the border of c3 (partial overlap fraction)
+    const straddleOv = findIntersectingHexes(c3, 3, 1, ...arratGrid).find(
+      (ov) => ov.targetFraction > 0.15 && ov.targetFraction < 0.85,
+    );
+    expect(straddleOv).toBeDefined();
+    const straddle1 = straddleOv!.coord;
+
+    let territories = assignTerritoryPieces([], domA.id, [cell(6)]);
+    territories = assignTerritoryPieces(territories, domB.id, [
+      { resolution: 3, coord: c3, part: { kind: 'full' } },
+    ]);
+
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi['0,0'] = makeHex(0, 0, {
+      terrain: 'farmland',
+      civilized: true,
+      demographics: createDefaultHexDemographics(200),
+    });
+    layers.hexes1mi[hexKey(straddle1)] = makeHex(straddle1.q, straddle1.r, {
+      demographics: createDefaultHexDemographics(10, { explicitOverride: true }),
+    });
+
+    // Place a mine inside BOTH straddle1 AND Domain B's 3-mi enclave c3
+    const p1 = hexToImagePoint(straddle1, cfg1, CALIBRATION);
+    const dx = c3Center.x - p1.x;
+    const dy = c3Center.y - p1.y;
+    const len = Math.hypot(dx, dy);
+    const stepPx = (CALIBRATION.pixelsPerMile / Math.sqrt(3)) * 0.45;
+    const minePt = { x: p1.x + (dx / len) * stepPx, y: p1.y + (dy / len) * stepPx };
+    expect(getEntityHexCoord(minePt, BASE_GRID, 1, CALIBRATION)).toEqual(straddle1);
+    expect(getEntityHexCoord(minePt, BASE_GRID, 3, CALIBRATION)).toEqual(c3);
+
+    const mine = {
+      ...createDefaultMineRecord({ id: 'm-straddle', x: minePt.x, y: minePt.y, depositType: 'iron' }),
+      assignedFamilies: 20,
+    };
+
+    const brushReq = brushRequest(domA.id, {
+      applyRural: true,
+      targetRuralFamilies: 200,
+      ruralMode: 'scale_existing' as const,
+      respectPinned: false,
+    });
+    const planAWithout = planDomainBigBrush({
+      ...simulationWorld(layers, [domA, domB], territories, DEMO_RULES),
+      request: brushReq,
+      mines: [],
+      miningRules: MINING_RULES,
+    });
+    const planAWith = planDomainBigBrush({
+      ...simulationWorld(layers, [domA, domB], territories, DEMO_RULES),
+      request: brushReq,
+      mines: [mine],
+      miningRules: MINING_RULES,
+    });
+    // Mine is inside Domain B's 3-mi enclave, so Domain A's carrying capacity must be untouched
+    const capAWithout = planAWithout.ruralSlots.reduce((s, x) => s + x.carryingCapacity, 0);
+    const capAWith = planAWith.ruralSlots.reduce((s, x) => s + x.carryingCapacity, 0);
+    expect(capAWith).toBeCloseTo(capAWithout, 4);
   });
 });

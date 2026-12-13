@@ -4,7 +4,6 @@ import {
   createEmptyMultiscaleLayers,
   hexKey,
   updateHexRecords,
-  type HexRecord,
   type MultiscaleHexLayers,
 } from '../src/campaign/hexData';
 import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID } from '../src/geometry/hexGrid';
@@ -25,17 +24,11 @@ import {
   serfdomCountsFromShares,
   type RuralDemographicProfile,
 } from '../src/simulation/demographics';
+import { arratGrid, geometry, makeHex } from './fixtures';
 
 const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
 const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
 const RULES = createDefaultDemographicRules();
-
-function makeHex(q: number, r: number, patch: Partial<HexRecord> = {}): HexRecord {
-  return {
-    ...createDefaultHexRecord({ q, r }),
-    ...patch,
-  };
-}
 
 function roundTripLayers(layers: MultiscaleHexLayers): MultiscaleHexLayers {
   const doc = createInitialCampaignDocument({
@@ -47,11 +40,7 @@ function roundTripLayers(layers: MultiscaleHexLayers): MultiscaleHexLayers {
     demographicRules: RULES,
   });
   const reparsed = parseAndMigrateCampaignDocument(serializeCampaignDocument(doc));
-  return {
-    hexes6mi: reparsed.hexes6mi,
-    hexes3mi: reparsed.hexes3mi,
-    hexes1mi: reparsed.hexes1mi,
-  };
+  return { hexes6mi: reparsed.hexes6mi, hexes3mi: reparsed.hexes3mi, hexes1mi: reparsed.hexes1mi };
 }
 
 function bulkTransform3Mi(
@@ -63,13 +52,12 @@ function bulkTransform3Mi(
     coords.map((coord) => [
       hexKey(coord),
       inspectHexDemographics({
+        ...geometry,
         coord,
         resolution: 3,
         hexLayers: layers,
         domains: [],
         territories: [],
-        baseConfig: BASE_GRID,
-        calibration: CALIBRATION,
         rules: RULES,
       }),
     ]),
@@ -80,20 +68,17 @@ function bulkTransform3Mi(
     const prevDemo = resolveOrSeedHexDemographics(rec.demographics, insp, 3);
     return {
       ...rec,
-      demographics: applyRuralProfileTransformToDemographics(
-        prevDemo,
-        transform,
-        RULES.churchRoundingMode,
-        { explicitOverride: true },
-      ),
+      demographics: applyRuralProfileTransformToDemographics(prevDemo, transform, RULES.churchRoundingMode, {
+        explicitOverride: true,
+      }),
     };
   });
 
   return { ...layers, hexes3mi: next3mi };
 }
 
-describe('demographic override correctness (review findings #1 & #2)', () => {
-  it('#1: bulk church-share edit on inherited 3-mi hexes preserves population and survives round-trip', () => {
+describe('bulk demographic edits', () => {
+  it('changes inherited church share without moving families', () => {
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi['0,0'] = makeHex(0, 0, {
       civilized: true,
@@ -110,13 +95,12 @@ describe('demographic override correctness (review findings #1 & #2)', () => {
       (sum, coord) =>
         sum +
         inspectHexDemographics({
+          ...geometry,
           coord,
           resolution: 3,
           hexLayers: layers,
           domains: [],
           territories: [],
-          baseConfig: BASE_GRID,
-          calibration: CALIBRATION,
           rules: RULES,
         }).totalRuralFamilies,
       0,
@@ -124,11 +108,7 @@ describe('demographic override correctness (review findings #1 & #2)', () => {
     expect(beforeSelectedTotal).toBeCloseTo(135, 6);
 
     const updated = bulkTransform3Mi(layers, selection, (profile) => {
-      const temp: RuralDemographicProfile = {
-        ...profile,
-        churchMode: 'percent',
-        churchSharePct: 10,
-      };
+      const temp: RuralDemographicProfile = { ...profile, churchMode: 'percent', churchSharePct: 10 };
       const split = resolveChurchSplit(temp, RULES.churchRoundingMode);
       return {
         ...temp,
@@ -150,33 +130,24 @@ describe('demographic override correctness (review findings #1 & #2)', () => {
         (sum, coord) =>
           sum +
           inspectHexDemographics({
+            ...geometry,
             coord,
             resolution: 3,
             hexLayers: candidate,
             domains: [],
             territories: [],
-            baseConfig: BASE_GRID,
-            calibration: CALIBRATION,
             rules: RULES,
           }).totalRuralFamilies,
         0,
       );
       expect(afterSelectedTotal).toBeCloseTo(135, 6);
 
-      const regional = computeRegionalDemographicsSummary(
-        [],
-        [],
-        [],
-        candidate,
-        BASE_GRID,
-        CALIBRATION,
-        RULES,
-      );
+      const regional = computeRegionalDemographicsSummary([], [], [], candidate, ...arratGrid, RULES);
       expect(regional.ruralFamilies).toBeCloseTo(360, 6);
     }
   });
 
-  it('#1: bulk race and serfdom presets on inherited 3-mi hexes preserve families and actually apply', () => {
+  it('preserves totals when changing race and serfdom', () => {
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi['0,0'] = makeHex(0, 0, {
       civilized: true,
@@ -211,19 +182,18 @@ describe('demographic override correctness (review findings #1 & #2)', () => {
     expect(reparsedFree.hexes3mi['1,0']?.demographics?.whole.ruralFamilies).toBe(45);
     expect(reparsedFree.hexes3mi['1,0']?.demographics?.whole.secularSerfdom.freeholder).toBe(45);
     const inspFree = inspectHexDemographics({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 3,
       hexLayers: reparsedFree,
       domains: [],
       territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules: RULES,
     });
     expect(inspFree.freedomMorale.moraleModifier).toBe(2);
   });
 
-  it('#1: bulk rural-families edit preserves inherited church/race composition and supports setting 0', () => {
+  it('keeps church and ancestry when updating inherited counts', () => {
     const layers = createEmptyMultiscaleLayers();
     const base6 = createDefaultHexDemographics(360);
     base6.whole.churchSharePct = 20;
@@ -231,11 +201,7 @@ describe('demographic override correctness (review findings #1 & #2)', () => {
     base6.whole.secularSerfdom = serfdomCountsFromShares({ full_serf: 50, freeholder: 50 }, 288);
     base6.whole.churchSerfdom = serfdomCountsFromShares({ freeholder: 100 }, 72);
     base6.whole.raceComposition = { humans: 0, elves: 100, dwarves: 0, halflings: 0 };
-    layers.hexes6mi['0,0'] = makeHex(0, 0, {
-      civilized: true,
-      terrain: 'farmland',
-      demographics: base6,
-    });
+    layers.hexes6mi['0,0'] = makeHex(0, 0, { civilized: true, terrain: 'farmland', demographics: base6 });
 
     const selection = [
       { q: 0, r: 0 },
@@ -245,13 +211,12 @@ describe('demographic override correctness (review findings #1 & #2)', () => {
       selection.map((coord) => [
         hexKey(coord),
         inspectHexDemographics({
+          ...geometry,
           coord,
           resolution: 3,
           hexLayers: layers,
           domains: [],
           territories: [],
-          baseConfig: BASE_GRID,
-          calibration: CALIBRATION,
           rules: RULES,
         }),
       ]),
@@ -284,155 +249,74 @@ describe('demographic override correctness (review findings #1 & #2)', () => {
     expect(reparsedZero.hexes3mi['0,0']?.demographics?.explicitOverride).toBe(true);
     expect(reparsedZero.hexes3mi['1,0']?.demographics?.whole.ruralFamilies).toBe(0);
   });
+});
 
-  it('#2: fine hex can override inherited population to zero without notes and persists across export/reimport', () => {
-    const layers = createEmptyMultiscaleLayers();
-    layers.hexes6mi['0,0'] = makeHex(0, 0, {
-      demographics: createDefaultHexDemographics(360),
-    });
-
+describe('sparse zero overrides', () => {
+  it('distinguishes an explicit zero from inheritance with or without a note', () => {
+    const base = createEmptyMultiscaleLayers();
+    base.hexes6mi['0,0'] = makeHex(0, 0, { demographics: createDefaultHexDemographics(360) });
     const coord = { q: 0, r: 0 };
-    const beforeInsp = inspectHexDemographics({
-      coord,
-      resolution: 3,
-      hexLayers: layers,
-      domains: [],
-      territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      rules: RULES,
-    });
-    expect(beforeInsp.totalRuralFamilies).toBeCloseTo(90, 6);
-
-    // User enters 0 in Rural families on the centered 3-mi hex (no note/terrain)
-    const next3mi = updateHexRecords(layers.hexes3mi, [coord], (rec) => {
-      const base = resolveOrSeedHexDemographics(rec.demographics, beforeInsp, 3);
-      return {
-        ...rec,
-        demographics: applyRuralFamiliesToDemographics(base, 0, RULES.churchRoundingMode, {
-          explicitOverride: true,
-        }),
-      };
-    });
-    const updatedLayers: MultiscaleHexLayers = { ...layers, hexes3mi: next3mi };
-
-    expect(updatedLayers.hexes3mi['0,0']).toBeDefined();
-    expect(updatedLayers.hexes3mi['0,0']!.demographics?.explicitOverride).toBe(true);
-
-    for (const candidate of [updatedLayers, roundTripLayers(updatedLayers)]) {
-      const insp = inspectHexDemographics({
+    const inspect = (hexLayers: MultiscaleHexLayers) =>
+      inspectHexDemographics({
+        ...geometry,
         coord,
         resolution: 3,
-        hexLayers: candidate,
+        hexLayers,
         domains: [],
         territories: [],
-        baseConfig: BASE_GRID,
-        calibration: CALIBRATION,
         rules: RULES,
       });
-      expect(insp.totalRuralFamilies).toBe(0);
-
-      const regional = computeRegionalDemographicsSummary(
-        [],
-        [],
-        [],
-        candidate,
-        BASE_GRID,
-        CALIBRATION,
-        RULES,
+    const regional = (layers: MultiscaleHexLayers) =>
+      computeRegionalDemographicsSummary([], [], [], layers, ...arratGrid, RULES).ruralFamilies;
+    const initial = inspect(base);
+    expect(initial.totalRuralFamilies).toBeCloseTo(90, 6);
+    for (const notes of ['', 'Cursed hollow']) {
+      // A legacy zero can lack the explicit marker if another field kept its record alive.
+      const edited = updateHexRecords(base.hexes3mi, [coord], (rec) => ({
+        ...rec,
+        notes,
+        demographics: notes
+          ? createDefaultHexDemographics(0)
+          : applyRuralFamiliesToDemographics(
+              resolveOrSeedHexDemographics(rec.demographics, initial, 3),
+              0,
+              RULES.churchRoundingMode,
+              { explicitOverride: true },
+            ),
+      }));
+      const changed = { ...base, hexes3mi: edited };
+      const saved = roundTripLayers(changed);
+      if (!notes) expect(edited['0,0']?.demographics?.explicitOverride).toBe(true);
+      expect(saved.hexes3mi['0,0']).toMatchObject({
+        notes,
+        demographics: { explicitOverride: true, whole: { ruralFamilies: 0 } },
+      });
+      for (const layers of [changed, saved]) {
+        expect(inspect(layers).totalRuralFamilies).toBe(0);
+        expect(regional(layers)).toBeCloseTo(270, 6);
+      }
+      const cleared = updateHexRecords(saved.hexes3mi, [coord], (rec) =>
+        notes ? { ...rec, demographics: undefined } : createDefaultHexRecord(coord),
       );
-      expect(regional.ruralFamilies).toBeCloseTo(270, 6);
+      if (!notes) expect(cleared['0,0']).toBeUndefined();
+      const restored = roundTripLayers({ ...base, hexes3mi: cleared });
+      if (notes) expect(restored.hexes3mi['0,0']?.notes).toBe(notes);
+      expect(restored.hexes3mi['0,0']?.demographics).toBeUndefined();
+      expect(inspect(restored).totalRuralFamilies).toBeCloseTo(90, 6);
+      expect(regional(restored)).toBeCloseTo(360, 6);
     }
-
-    // Clear-override action restores inheritance (90 on centered 3-mi hex, 360 regional)
-    const cleared3mi = updateHexRecords(updatedLayers.hexes3mi, [coord], (rec) =>
-      createDefaultHexRecord({ q: rec.q, r: rec.r }),
-    );
-    expect(cleared3mi['0,0']).toBeUndefined();
-    const clearedLayers: MultiscaleHexLayers = { ...layers, hexes3mi: cleared3mi };
-    expect(
-      inspectHexDemographics({
-        coord,
-        resolution: 3,
-        hexLayers: clearedLayers,
-        domains: [],
-        territories: [],
-        baseConfig: BASE_GRID,
-        calibration: CALIBRATION,
-        rules: RULES,
-      }).totalRuralFamilies,
-    ).toBeCloseTo(90, 6);
-    expect(
-      computeRegionalDemographicsSummary([], [], [], clearedLayers, BASE_GRID, CALIBRATION, RULES)
-        .ruralFamilies,
-    ).toBeCloseTo(360, 6);
   });
 
-  it('#2: fine hex with unrelated note + explicit zero demographics survives round-trip and can restore demographic inheritance alone', () => {
+  it('prunes an empty base cell', () => {
     const layers = createEmptyMultiscaleLayers();
-    layers.hexes6mi['0,0'] = makeHex(0, 0, {
-      demographics: createDefaultHexDemographics(360),
-    });
-    // Fixture directly matching review #2: note keeps record alive, plain createDefaultHexDemographics(0)
-    layers.hexes3mi['0,0'] = makeHex(0, 0, {
-      notes: 'Cursed hollow',
-      demographics: createDefaultHexDemographics(0),
-    });
-
-    const regionalBefore = computeRegionalDemographicsSummary(
-      [],
-      [],
-      [],
-      layers,
-      BASE_GRID,
-      CALIBRATION,
-      RULES,
-    );
-    expect(regionalBefore.ruralFamilies).toBeCloseTo(270, 6);
-
-    const reparsed = roundTripLayers(layers);
-    expect(reparsed.hexes3mi['0,0']?.notes).toBe('Cursed hollow');
-    expect(reparsed.hexes3mi['0,0']?.demographics?.whole.ruralFamilies).toBe(0);
-    expect(reparsed.hexes3mi['0,0']?.demographics?.explicitOverride).toBe(true);
-
-    const regionalAfter = computeRegionalDemographicsSummary(
-      [],
-      [],
-      [],
-      reparsed,
-      BASE_GRID,
-      CALIBRATION,
-      RULES,
-    );
-    expect(regionalAfter.ruralFamilies).toBeCloseTo(270, 6);
-
-    // Clearing ONLY the demographic override restores inheritance while keeping the note
-    const inherited3mi = updateHexRecords(reparsed.hexes3mi, [{ q: 0, r: 0 }], (rec) => ({
-      ...rec,
-      demographics: undefined,
-    }));
-    const restored = roundTripLayers({ ...reparsed, hexes3mi: inherited3mi });
-    expect(restored.hexes3mi['0,0']?.notes).toBe('Cursed hollow');
-    expect(restored.hexes3mi['0,0']?.demographics).toBeUndefined();
-    expect(
-      computeRegionalDemographicsSummary([], [], [], restored, BASE_GRID, CALIBRATION, RULES)
-        .ruralFamilies,
-    ).toBeCloseTo(360, 6);
-  });
-
-  it('#2: 6-mi base hex reset to 0 rural families with no other fields still prunes cleanly', () => {
-    const layers = createEmptyMultiscaleLayers();
-    layers.hexes6mi['0,0'] = makeHex(0, 0, {
-      demographics: createDefaultHexDemographics(100),
-    });
+    layers.hexes6mi['0,0'] = makeHex(0, 0, { demographics: createDefaultHexDemographics(100) });
     const insp6 = inspectHexDemographics({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexLayers: layers,
       domains: [],
       territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules: RULES,
     });
     const next6 = updateHexRecords(layers.hexes6mi, [{ q: 0, r: 0 }], (rec) => {

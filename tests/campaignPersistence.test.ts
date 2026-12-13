@@ -1,20 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import {
-  addTagsToHex,
-  createHistoryState,
-  getOrDefaultHexRecord,
-  hexKey,
-  isHexDomainsEnabled,
-  parseTagInput,
-  pushHistoryState,
-  redoHistoryState,
-  removeTagFromHex,
-  setHexCivilizedStatus,
-  summarizeHexSelection,
-  undoHistoryState,
-  updateHexRecords,
-  type HexRecord,
-} from '../src/campaign/hexData';
+import { setHexCivilizedStatus, updateHexRecords } from '../src/campaign/hexData';
+import { type SettlementRecord } from '../src/campaign/worldEntities';
+import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../src/geometry/hexGrid';
+import { gridConfigForResolution } from '../src/geometry/multiscale';
 import {
   CAMPAIGN_SCHEMA_VERSION,
   CAMPAIGN_STORAGE_KEY,
@@ -23,130 +11,37 @@ import {
   createInitialCampaignDocument,
   loadCampaignFromStorage,
   parseAndMigrateCampaignDocument,
+  prepareSerializedCampaign,
   saveCampaignToStorage,
   serializeCampaignDocument,
 } from '../src/persistence/campaignFile';
+import { fiscalDomain } from './fixtures';
 
-describe('Stage 3 hex data model, civilization rules, and bulk editing', () => {
-  it('enforces civilized default farmland + domains enabled while allowing terrain overrides', () => {
-    let hexes: Record<string, HexRecord> = {};
-    const coord = { q: 12, r: 7 };
-
-    // Unedited hex: non-civilized, domains disabled by default, terrain unset
-    const initial = getOrDefaultHexRecord(hexes, coord);
-    expect(initial.civilized).toBe(false);
-    expect(isHexDomainsEnabled(initial)).toBe(false);
-    expect(initial.terrain).toBeNull();
-
-    // Declaring civilized defaults terrain to farmland and enables domains
-    hexes = updateHexRecords(hexes, [coord], (rec) => setHexCivilizedStatus(rec, true));
-    const civilized = getOrDefaultHexRecord(hexes, coord);
-    expect(civilized.civilized).toBe(true);
-    expect(civilized.terrain).toBe('farmland');
-    expect(isHexDomainsEnabled(civilized)).toBe(true);
-
-    // GM can freely change a civilized hex's terrain (e.g., to forest)
-    hexes = updateHexRecords(hexes, [coord], (rec) => ({ ...rec, terrain: 'forest' }));
-    const civilizedForest = getOrDefaultHexRecord(hexes, coord);
-    expect(civilizedForest.civilized).toBe(true);
-    expect(civilizedForest.terrain).toBe('forest');
-
-    // Re-declaring civilized preserves explicit non-null terrain unless forceFarmland is passed
-    hexes = updateHexRecords(hexes, [coord], (rec) => setHexCivilizedStatus(rec, true));
-    expect(getOrDefaultHexRecord(hexes, coord).terrain).toBe('forest');
+const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
+const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
+// Deliberately independent of current defaults. Add a collection only when its schema introduced it.
+function legacySave(schemaVersion: number, contents: Record<string, unknown>) {
+  return JSON.stringify({
+    schemaVersion,
+    app: 'C1028',
+    campaignName: 'Arrat v' + schemaVersion,
+    updatedAt: '2026-11-27T15:00:00.000Z',
+    mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+    calibration: { pixelsPerMile: 24 },
+    grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+    hexes6mi: {},
+    ...(schemaVersion >= 2 ? { hexes3mi: {}, hexes1mi: {} } : {}),
+    ...(schemaVersion >= 3 ? { settlements: [], features: [], customFeatureTemplates: [] } : {}),
+    ...(schemaVersion >= 4 ? { domains: [], domainTerritories: [] } : {}),
+    ...(schemaVersion >= 5 ? { demographicRules: {} } : {}),
+    ...(schemaVersion >= 7 ? { mines: [], miningRules: {} } : {}),
+    ...(schemaVersion >= 8 ? { rulers: [], politicsRules: {} } : {}),
+    ...contents,
   });
+}
 
-  it('keeps domains disabled on non-civilized hexes by default but supports explicit opt-in (e.g. orc/beastmen domains)', () => {
-    let hexes: Record<string, HexRecord> = {};
-    const orcHex = { q: 30, r: 4 };
-
-    // Wild forest hex with no domain override
-    hexes = updateHexRecords(hexes, [orcHex], (rec) => ({ ...rec, terrain: 'dense_forest' }));
-    expect(isHexDomainsEnabled(getOrDefaultHexRecord(hexes, orcHex))).toBe(false);
-
-    // Explicitly enable domains on non-civilized hex (orc domain)
-    hexes = updateHexRecords(hexes, [orcHex], (rec) => ({
-      ...rec,
-      domainsEnabledOverride: true,
-      tags: ['orc-domain'],
-    }));
-    const updated = getOrDefaultHexRecord(hexes, orcHex);
-    expect(updated.civilized).toBe(false);
-    expect(updated.domainsEnabledOverride).toBe(true);
-    expect(isHexDomainsEnabled(updated)).toBe(true);
-    expect(updated.terrain).toBe('dense_forest');
-  });
-
-  it('supports bulk updates, case-insensitive tag deduplication, sparse pruning, and selection summary', () => {
-    const coords = [
-      { q: 10, r: 5 },
-      { q: 11, r: 5 },
-      { q: 12, r: 5 },
-    ];
-    let hexes: Record<string, HexRecord> = {};
-
-    // Bulk declare first two civilized, third remains uncivilized with orc domain override
-    hexes = updateHexRecords(hexes, coords.slice(0, 2), (rec) =>
-      setHexCivilizedStatus(rec, true),
-    );
-    hexes = updateHexRecords(hexes, [coords[2]!], (rec) => ({
-      ...rec,
-      terrain: 'hills',
-      domainsEnabledOverride: true,
-    }));
-
-    // Bulk add tags with duplicates/casing variations
-    const parsed = parseTagInput(' borderland ,  Borderland, imperial-road ');
-    expect(parsed).toEqual(['borderland', 'imperial-road']);
-    hexes = updateHexRecords(hexes, coords, (rec) => addTagsToHex(rec, parsed));
-
-    const summary = summarizeHexSelection(hexes, coords);
-    expect(summary.count).toBe(3);
-    expect(summary.civilizedCount).toBe(2);
-    expect(summary.uncivilizedCount).toBe(1);
-    expect(summary.domainsEnabledCount).toBe(3);
-    expect(summary.uncivilizedDomainsCount).toBe(1);
-    expect(summary.commonTerrain).toBe('mixed');
-    expect(summary.allTags).toEqual(['borderland', 'imperial-road']);
-
-    // Removing tag and clearing all fields prunes empty records automatically
-    hexes = updateHexRecords(hexes, [coords[0]!], (rec) => ({
-      ...removeTagFromHex(removeTagFromHex(rec, 'BORDERLAND'), 'imperial-road'),
-      civilized: false,
-      terrain: null,
-      notes: '',
-      name: '',
-      domainsEnabledOverride: null,
-    }));
-    expect(hexes[hexKey(coords[0]!)]).toBeUndefined();
-    expect(Object.keys(hexes)).toHaveLength(2);
-  });
-
-  it('supports bounded undo/redo history for hex edits', () => {
-    let history = createHistoryState<Record<string, HexRecord>>({});
-    const step1 = updateHexRecords(history.present, [{ q: 1, r: 1 }], (r) =>
-      setHexCivilizedStatus(r, true),
-    );
-    history = pushHistoryState(history, step1, 2);
-
-    const step2 = updateHexRecords(history.present, [{ q: 1, r: 1 }], (r) => ({
-      ...r,
-      terrain: 'hills',
-    }));
-    history = pushHistoryState(history, step2, 2);
-
-    expect(history.present['1,1']!.terrain).toBe('hills');
-    history = undoHistoryState(history);
-    expect(history.present['1,1']!.terrain).toBe('farmland');
-    history = undoHistoryState(history);
-    expect(history.present['1,1']).toBeUndefined();
-    history = redoHistoryState(history);
-    expect(history.present['1,1']!.terrain).toBe('farmland');
-  });
-});
-
-describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> v1 -> v2)', () => {
-  it('round-trips v2 multiscale campaign JSON with sorted hex keys, river/maritime flags, and 3-mi/1-mi overrides', () => {
+describe('campaign files', () => {
+  it('orders hex keys and retains river, maritime and fine overrides', () => {
     const doc = createInitialCampaignDocument({
       campaignName: 'Arrat Succession',
       mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
@@ -178,11 +73,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
 
     expect(parsed.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(parsed.campaignName).toBe('Arrat Succession');
-    expect(parsed.mapReference).toEqual({
-      fileName: 'hexless map.webp',
-      width: 5800,
-      height: 6200,
-    });
+    expect(parsed.mapReference).toEqual({ fileName: 'hexless map.webp', width: 5800, height: 6200 });
     expect(Object.keys(parsed.hexes6mi)).toEqual(['5,2', '25,10']);
     expect(parsed.hexes6mi['25,10']!.terrain).toBe('farmland');
     expect(parsed.hexes6mi['25,10']!.hasRiver).toBe(true);
@@ -190,20 +81,109 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(parsed.hexes6mi['5,2']!.hasMaritimeAccess).toBe(true);
     expect(parsed.hexes1mi['12,8']!.name).toBe('Silver Quarry Estate');
     expect(parsed.hexes1mi['12,8']!.terrain).toBe('hills');
-    expect(buildCampaignDownloadFilename('Arrat Succession')).toBe(
-      'arrat-succession.c1028.json',
+    expect(buildCampaignDownloadFilename('Arrat Succession')).toBe('arrat-succession.c1028.json');
+  });
+
+  it('rejects malformed JSON and unsupported future schema versions', () => {
+    expect(() => parseAndMigrateCampaignDocument('{not json')).toThrow(/not valid JSON/i);
+    expect(() =>
+      parseAndMigrateCampaignDocument(
+        JSON.stringify({ app: 'C1028', schemaVersion: CAMPAIGN_SCHEMA_VERSION + 1 }),
+      ),
+    ).toThrow(/newer than supported/i);
+    expect(() => parseAndMigrateCampaignDocument(JSON.stringify({ app: 'OtherApp', schemaVersion: 1 }))).toThrow(
+      /Unsupported campaign file/i,
     );
   });
 
-  it('migrates schemaVersion 1 campaign JSON cleanly into schemaVersion 3 without losing data', () => {
-    const legacyV1Json = JSON.stringify({
-      schemaVersion: 1,
-      app: 'C1028',
+  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v4 campaign storage is absent', () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+
+    store.set(
+      LEGACY_STAGE2_STORAGE_KEY,
+      JSON.stringify({
+        config: {
+          visible: true,
+          orientation: 'flat-top',
+          originX: 60.5,
+          originY: 130.0,
+          opacity: 0.75,
+          color: '#22d3ee',
+          lineWidth: 2,
+          showCoordinates: true,
+        },
+        calibration: { pixelsPerMile: 25.5 },
+      }),
+    );
+
+    const migrated = loadCampaignFromStorage(fakeStorage);
+    expect(migrated.calibration.pixelsPerMile).toBe(25.5);
+    expect(migrated.grid.originX).toBe(60.5);
+    expect(migrated.grid.showCoordinates).toBe(true);
+    expect(migrated.hexes6mi).toEqual({});
+    expect(migrated.hexes3mi).toEqual({});
+    expect(migrated.hexes1mi).toEqual({});
+    expect(migrated.settlements).toEqual([]);
+    expect(migrated.features).toEqual([]);
+    expect(migrated.domains).toEqual([]);
+    expect(migrated.domainTerritories).toEqual([]);
+
+    // Saving v4 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
+    migrated.hexes6mi = updateHexRecords(migrated.hexes6mi, [{ q: 2, r: 3 }], (r) =>
+      setHexCivilizedStatus(r, true),
+    );
+    saveCampaignToStorage(fakeStorage, migrated);
+    expect(store.has(CAMPAIGN_STORAGE_KEY)).toBe(true);
+    const reloaded = loadCampaignFromStorage(fakeStorage);
+    expect(reloaded.hexes6mi['2,3']!.civilized).toBe(true);
+    expect(reloaded.hexes6mi['2,3']!.terrain).toBe('farmland');
+  });
+
+  it('prepareSerializedCampaign sanitizes stale settlement domainIdOverride in a single pass', () => {
+    const dom = fiscalDomain({ id: 'dom-valid', name: 'Valid', color: '#33aa55' });
+    const cfg3 = gridConfigForResolution(BASE_GRID, 3);
+    const pt = hexToImagePoint({ q: 0, r: 0 }, cfg3, CALIBRATION);
+    const settlement: SettlementRecord = {
+      id: 'set-1',
+      name: 'Orphan Town',
+      settlementType: 'small_town',
+      x: pt.x,
+      y: pt.y,
+      urbanFamilies: 120,
+      marketClassOverride: null,
+      isFortified: false,
+      source: 'manual',
+      domainIdOverride: 'dom-deleted',
+      notes: '',
+      tags: [],
+    };
+    const doc = createInitialCampaignDocument({
+      grid: BASE_GRID,
+      calibration: CALIBRATION,
+      settlements: [settlement],
+      features: [],
+      customFeatureTemplates: [],
+      domains: [dom],
+      rulers: [],
+      mines: [],
+    });
+
+    const payload = prepareSerializedCampaign(doc);
+    const parsed = JSON.parse(payload.json) as { settlements: SettlementRecord[] };
+    expect(parsed.settlements[0]!.domainIdOverride).toBeNull();
+  });
+});
+
+describe('schema migration', () => {
+  it('v1 · supplies fine layers and river defaults', () => {
+    const legacy = legacySave(1, {
       campaignName: 'Legacy V1 Campaign',
-      updatedAt: '2026-11-27T15:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
       hexes6mi: {
         '10,4': {
           id: '10,4',
@@ -219,7 +199,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV1Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.hexes6mi['10,4']!.name).toBe('Old County');
     expect(migrated.hexes6mi['10,4']!.hasRiver).toBe(false);
@@ -231,16 +211,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(migrated.customFeatureTemplates).toEqual([]);
   });
 
-  it('migrates schemaVersion 2 and round-trips schemaVersion 3 settlements, features, and custom templates', () => {
-    const legacyV2Json = JSON.stringify({
-      schemaVersion: 2,
-      app: 'C1028',
+  it('v2 · adds settlements and features', () => {
+    const legacy = legacySave(2, {
       campaignName: 'Legacy V2 Campaign',
-      updatedAt: '2026-11-27T16:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
-      hexes6mi: {},
       hexes3mi: {
         '2,1': {
           id: '2,1',
@@ -256,10 +229,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       },
-      hexes1mi: {},
     });
 
-    const migratedV2 = parseAndMigrateCampaignDocument(legacyV2Json);
+    const migratedV2 = parseAndMigrateCampaignDocument(legacy);
     expect(migratedV2.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migratedV2.hexes3mi['2,1']!.hasRiver).toBe(true);
     expect(migratedV2.settlements).toEqual([]);
@@ -300,8 +272,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     ];
 
-    const v5Json = serializeCampaignDocument(migratedV2);
-    const reparsed = parseAndMigrateCampaignDocument(v5Json);
+    const saved = serializeCampaignDocument(migratedV2);
+    const reparsed = parseAndMigrateCampaignDocument(saved);
     expect(reparsed.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(reparsed.settlements).toHaveLength(1);
     expect(reparsed.settlements[0]!.name).toBe('Sloven Pass');
@@ -312,15 +284,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.customFeatureTemplates[0]!.name).toBe('Abbey');
   });
 
-  it('migrates schemaVersion 3 losslessly to schemaVersion 5 and round-trips domains, half-hex territories, and settlement overrides', () => {
-    const legacyV3Json = JSON.stringify({
-      schemaVersion: 3,
-      app: 'C1028',
-      campaignName: 'Arrat v3',
-      updatedAt: '2026-11-27T17:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+  it('v3 · adds territory and split ownership', () => {
+    const legacy = legacySave(3, {
       hexes6mi: {
         '4,5': {
           id: '4,5',
@@ -336,8 +301,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       },
-      hexes3mi: {},
-      hexes1mi: {},
       settlements: [
         {
           id: 'stl-sp',
@@ -353,11 +316,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      features: [],
-      customFeatureTemplates: [],
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV3Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.hexes6mi['4,5']!.hasRiver).toBe(true);
     expect(migrated.settlements[0]!.domainIdOverride).toBeNull();
@@ -407,46 +368,23 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         r: 5,
         part: { kind: 'half', axis: 'vertical', side: 'positive' },
       },
-      {
-        id: '1:0,0:full',
-        domainId: 'dom-east',
-        resolution: 1,
-        q: 0,
-        r: 0,
-        part: { kind: 'full' },
-      },
+      { id: '1:0,0:full', domainId: 'dom-east', resolution: 1, q: 0, r: 0, part: { kind: 'full' } },
       // Orphaned territory piece referencing non-existent domain should be stripped
-      {
-        id: '6:9,9:full',
-        domainId: 'dom-ghost',
-        resolution: 6,
-        q: 9,
-        r: 9,
-        part: { kind: 'full' },
-      },
+      { id: '6:9,9:full', domainId: 'dom-ghost', resolution: 6, q: 9, r: 9, part: { kind: 'full' } },
     ];
 
-    const v5Raw = serializeCampaignDocument(migrated);
-    const reparsed = parseAndMigrateCampaignDocument(v5Raw);
+    const saved = serializeCampaignDocument(migrated);
+    const reparsed = parseAndMigrateCampaignDocument(saved);
     expect(reparsed.domains).toHaveLength(2);
     expect(reparsed.domainTerritories).toHaveLength(3);
     expect(reparsed.domainTerritories.some((t) => t.domainId === 'dom-ghost')).toBe(false);
     expect(reparsed.settlements[0]!.domainIdOverride).toBe('dom-east');
-    const halfWest = reparsed.domainTerritories.find(
-      (t) => t.domainId === 'dom-west' && t.q === 4 && t.r === 5,
-    );
+    const halfWest = reparsed.domainTerritories.find((t) => t.domainId === 'dom-west' && t.q === 4 && t.r === 5);
     expect(halfWest?.part).toEqual({ kind: 'half', axis: 'vertical', side: 'negative' });
   });
 
-  it('migrates schemaVersion 4 losslessly to schemaVersion 5 and round-trips Stage 8 demographics, half-hex overrides, races, and rules config', () => {
-    const legacyV4Json = JSON.stringify({
-      schemaVersion: 4,
-      app: 'C1028',
-      campaignName: 'Arrat v4',
-      updatedAt: '2026-11-27T18:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+  it('v4 · adds rural demographics', () => {
+    const legacy = legacySave(4, {
       hexes6mi: {
         '4,5': {
           id: '4,5',
@@ -462,8 +400,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       },
-      hexes3mi: {},
-      hexes1mi: {},
       settlements: [
         {
           id: 'stl-khaz',
@@ -480,8 +416,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      features: [],
-      customFeatureTemplates: [],
       domains: [
         {
           id: 'dom-a',
@@ -496,18 +430,11 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         },
       ],
       domainTerritories: [
-        {
-          id: '6:4,5:full',
-          domainId: 'dom-a',
-          resolution: 6,
-          q: 4,
-          r: 5,
-          part: { kind: 'full' },
-        },
+        { id: '6:4,5:full', domainId: 'dom-a', resolution: 6, q: 4, r: 5, part: { kind: 'full' } },
       ],
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV4Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.demographicRules.growthLimitsPer6Mi).toEqual({
       outlands: 340,
@@ -558,16 +485,11 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       minerFamilies: 40,
       maxRuralFamiliesOverride: 950,
     };
-    migrated.settlements[0]!.raceComposition = {
-      humans: 15,
-      elves: 5,
-      dwarves: 80,
-      halflings: 0,
-    };
+    migrated.settlements[0]!.raceComposition = { humans: 15, elves: 5, dwarves: 80, halflings: 0 };
     migrated.settlements[0]!.racialTradeBonusOverride = true;
 
-    const v6Json = serializeCampaignDocument(migrated);
-    const reparsed = parseAndMigrateCampaignDocument(v6Json);
+    const saved = serializeCampaignDocument(migrated);
+    const reparsed = parseAndMigrateCampaignDocument(saved);
     expect(reparsed.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(reparsed.demographicRules.majorRiverCapMultiplier).toBe(1.25);
     expect(reparsed.demographicRules.enableLittoralWaterBonus).toBe(true);
@@ -580,15 +502,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.settlements[0]!.racialTradeBonusOverride).toBe(true);
   });
 
-  it('migrates schemaVersion 5 losslessly to current schema (folding racial overrides & preserving Stage 10 landValue, fiscal settings, and settlement Customize fields)', () => {
-    const legacyV5Json = JSON.stringify({
-      schemaVersion: 5,
-      app: 'C1028',
-      campaignName: 'Arrat v5',
-      updatedAt: '2026-11-27T20:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
+  it('v5 · normalizes race shares and legacy profiles', () => {
+    const legacy = legacySave(5, {
       hexes6mi: {
         '2,3': {
           id: '2,3',
@@ -604,8 +519,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       },
-      hexes3mi: {},
-      hexes1mi: {},
       settlements: [
         {
           id: 'stl-a',
@@ -637,8 +550,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      features: [],
-      customFeatureTemplates: [],
       domains: [
         {
           id: 'dom-sp',
@@ -652,7 +563,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      domainTerritories: [],
       demographicRules: {
         personsPerFamily: 5,
         growthLimitsPer6Mi: { outlands: 340, borderlands: 700, civilized: 1400 },
@@ -666,7 +576,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV5Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.demographicRules.racialTradeBonusGp).toBe(0.75);
     expect(migrated.settlements[0]!.racialTradeBonusOverride).toBe(true);
@@ -756,12 +666,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
             r: 1,
             civilized: true,
             terrain: 'farmland',
-            landValue: {
-              baseRoll: -3,
-              oreMode: 'invalid_mode',
-              improvementBonus: 9,
-              landValueOverride: -1,
-            },
+            landValue: { baseRoll: -3, oreMode: 'invalid_mode', improvementBonus: 9, landValueOverride: -1 },
           },
         },
         settlements: [
@@ -782,11 +687,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           {
             id: 'dom-bad',
             name: 'Negative Rates',
-            fiscal: {
-              ruralTaxRateGp: -4,
-              strongholdValueGp: -1000,
-              manualMiningRevenueGp: Number.NaN,
-            },
+            fiscal: { ruralTaxRateGp: -4, strongholdValueGp: -1000, manualMiningRevenueGp: Number.NaN },
           },
         ],
       }),
@@ -803,18 +704,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(malformedV5.domains[0]!.fiscal?.manualMiningRevenueGp).toBe(0);
   });
 
-  it('migrates schemaVersion 6 losslessly to schemaVersion 7 and round-trips Stage 9 mines, miningRules, and isDwarvenDomain', () => {
-    const legacyV6Json = JSON.stringify({
-      schemaVersion: 6,
-      app: 'C1028',
-      campaignName: 'Arrat v6',
-      updatedAt: '2026-11-28T10:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
-      hexes6mi: {},
-      hexes3mi: {},
-      hexes1mi: {},
+  it('v6 · preserves mines and ownership', () => {
+    const legacy = legacySave(6, {
       settlements: [
         {
           id: 'stl-bergstadt',
@@ -831,8 +722,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      features: [],
-      customFeatureTemplates: [],
       domains: [
         {
           id: 'dom-crown',
@@ -858,7 +747,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      domainTerritories: [],
       demographicRules: {
         personsPerFamily: 5,
         growthLimitsPer6Mi: { outlands: 340, borderlands: 700, civilized: 1400 },
@@ -871,7 +759,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV6Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.mines).toEqual([]);
     expect(migrated.miningRules.humanGrossMultiplier).toBe(0.7);
@@ -944,42 +832,37 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     ];
 
     // Also verify per-settlement strongholdValueGp round-trips cleanly (omitted when 0/negative)
-    migrated.settlements[0] = {
-      ...migrated.settlements[0]!,
-      isFortified: true,
-      strongholdValueGp: 35000,
-    };
+    migrated.settlements[0] = { ...migrated.settlements[0]!, isFortified: true, strongholdValueGp: 35000 };
 
-    const v7RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
-    expect(v7RoundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
-    expect(v7RoundTrip.settlements[0]!.strongholdValueGp).toBe(35000);
-    expect(v7RoundTrip.miningRules.seasonalAgCapSlot).toBe(0.5);
-    expect(v7RoundTrip.miningRules.bergregalPreset).toBe('bohemian_1300');
-    expect(v7RoundTrip.miningRules.zehntRate).toBe(0.125);
-    expect(v7RoundTrip.miningRules.mintPreemptionRate).toBe(0.1);
-    expect(v7RoundTrip.miningRules.enableQuarryTransportFriction).toBe(false);
-    expect(v7RoundTrip.miningRules.humanHydraulicTechUnlocked).toBe(false);
-    expect(v7RoundTrip.mines).toHaveLength(2);
-    const silver = v7RoundTrip.mines.find((m) => m.id === 'min-silver')!;
-    const dwarf = v7RoundTrip.mines.find((m) => m.id === 'min-dwarf')!;
-    expect(silver.regalianDomainId).toBe('dom-crown');
-    expect(silver.surfaceOwnerMode).toBe('church');
-    expect(silver.linkedSettlementId).toBe('stl-bergstadt');
-    expect(silver.timberAccessDenied).toBe(true);
+    const roundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
+    expect(roundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(roundTrip.settlements[0]!.strongholdValueGp).toBe(35000);
+    expect(roundTrip.miningRules.seasonalAgCapSlot).toBe(0.5);
+    expect(roundTrip.miningRules.bergregalPreset).toBe('bohemian_1300');
+    expect(roundTrip.miningRules.zehntRate).toBe(0.125);
+    expect(roundTrip.miningRules.mintPreemptionRate).toBe(0.1);
+    expect(roundTrip.miningRules.enableQuarryTransportFriction).toBe(false);
+    expect(roundTrip.miningRules.humanHydraulicTechUnlocked).toBe(false);
+    expect(roundTrip.mines).toHaveLength(2);
+    const silver = roundTrip.mines.find((m) => m.id === 'min-silver')!;
+    const dwarf = roundTrip.mines.find((m) => m.id === 'min-dwarf')!;
+    expect(silver).toMatchObject({
+      regalianDomainId: 'dom-crown',
+      surfaceOwnerMode: 'church',
+      linkedSettlementId: 'stl-bergstadt',
+      timberAccessDenied: true,
+    });
     // Dangling foreign keys sanitized cleanly to null
-    expect(dwarf.regalianDomainId).toBeNull();
-    expect(dwarf.linkedSettlementId).toBeNull();
-    expect(dwarf.industrialImprovementBonus).toBe(4);
+    expect(dwarf).toMatchObject({
+      regalianDomainId: null,
+      linkedSettlementId: null,
+      industrialImprovementBonus: 4,
+    });
   });
 
-  it('migrates schemaVersion 7 losslessly to schemaVersion 8 and round-trips Stage 7 rulers, domainTypes, vassalage, and politicsRules', () => {
-    const legacyV7Json = JSON.stringify({
-      schemaVersion: 7,
-      app: 'C1028',
+  it('v7 · adds rulers, allegiances and realm settings', () => {
+    const legacy = legacySave(7, {
       campaignName: 'Arrat Realm v7',
-      updatedAt: '2026-11-29T12:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
       grid: {
         visible: true,
         hexMiles: 6,
@@ -991,12 +874,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         lineWidth: 1.5,
         showCoordinates: false,
       },
-      hexes6mi: {},
-      hexes3mi: {},
-      hexes1mi: {},
-      settlements: [],
-      features: [],
-      customFeatureTemplates: [],
       domains: [
         {
           id: 'dom-dwarf',
@@ -1022,7 +899,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      domainTerritories: [],
       demographicRules: {
         personsPerFamily: 5,
         growthLimitsPer6Mi: { outlands: 340, borderlands: 700, civilized: 1400 },
@@ -1033,7 +909,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         racialTradeBonusGp: 0.5,
         enableCulturalDiversityMoralePenalty: false,
       },
-      mines: [],
       miningRules: {
         humanGrossMultiplier: 0.7,
         seasonalFarmShare: 0.5,
@@ -1054,7 +929,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV7Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.rulers).toEqual([]);
     expect(migrated.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(false);
@@ -1119,109 +994,32 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         : { ...d, rulerId: 'rlr-1' },
     );
 
-    const v8RoundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
-    expect(v8RoundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
-    expect(v8RoundTrip.rulers).toHaveLength(1);
-    expect(v8RoundTrip.rulers[0]!.proficiencies.bloodOfAncientKings).toBe(true);
-    expect(v8RoundTrip.rulers[0]!.proficiencies.militaryStrategyRanks).toBe(2);
-    expect(v8RoundTrip.politicsRules.nonHenchmanBaseLoyalty).toBe(0);
-    expect(v8RoundTrip.politicsRules.distantVassalLoyaltyPenalty).toBe(-1);
-    expect(v8RoundTrip.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(true);
-    expect(v8RoundTrip.politicsRules.titleCultureSet).toBe('auran');
-    const elfDom = v8RoundTrip.domains.find((d) => d.id === 'dom-elf')!;
+    const roundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
+    expect(roundTrip.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(roundTrip.rulers).toHaveLength(1);
+    expect(roundTrip.rulers[0]!.proficiencies.bloodOfAncientKings).toBe(true);
+    expect(roundTrip.rulers[0]!.proficiencies.militaryStrategyRanks).toBe(2);
+    expect(roundTrip.politicsRules.nonHenchmanBaseLoyalty).toBe(0);
+    expect(roundTrip.politicsRules.distantVassalLoyaltyPenalty).toBe(-1);
+    expect(roundTrip.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(true);
+    expect(roundTrip.politicsRules.titleCultureSet).toBe('auran');
+    const elfDom = roundTrip.domains.find((d) => d.id === 'dom-elf')!;
     expect(elfDom.domainType).toBe('elven');
     expect(elfDom.rulerId).toBeUndefined(); // dangling rulerId cleaned up
-    expect(elfDom.liegeDomainId).toBe('dom-dwarf');
-    expect(elfDom.vassalageRelationship).toBe('non_henchman');
-    expect(elfDom.tributeMode).toBe('custom_gp');
-    expect(elfDom.customTributeGp).toBe(1500);
-    expect(elfDom.holdsCeremonialOffice).toBe(true);
-    expect(elfDom.domainAlignment).toBe('neutral');
-    expect(elfDom.titleTierOverride).toBe('duke');
-    expect(v8RoundTrip.domains.find((d) => d.id === 'dom-dwarf')?.rulerId).toBe('rlr-1');
+    expect(elfDom).toMatchObject({
+      liegeDomainId: 'dom-dwarf',
+      vassalageRelationship: 'non_henchman',
+      tributeMode: 'custom_gp',
+      customTributeGp: 1500,
+      holdsCeremonialOffice: true,
+      domainAlignment: 'neutral',
+      titleTierOverride: 'duke',
+    });
+    expect(roundTrip.domains.find((d) => d.id === 'dom-dwarf')?.rulerId).toBe('rlr-1');
   });
 
-  it('rejects malformed JSON and unsupported future schema versions', () => {
-    expect(() => parseAndMigrateCampaignDocument('{not json')).toThrow(/not valid JSON/i);
-    expect(() =>
-      parseAndMigrateCampaignDocument(
-        JSON.stringify({ app: 'C1028', schemaVersion: CAMPAIGN_SCHEMA_VERSION + 1 }),
-      ),
-    ).toThrow(/newer than supported/i);
-    expect(() =>
-      parseAndMigrateCampaignDocument(
-        JSON.stringify({ app: 'OtherApp', schemaVersion: 1 }),
-      ),
-    ).toThrow(/Unsupported campaign file/i);
-  });
-
-  it('migrates legacy Stage 2 gridConfig localStorage seamlessly when v4 campaign storage is absent', () => {
-    const store = new Map<string, string>();
-    const fakeStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-    };
-
-    store.set(
-      LEGACY_STAGE2_STORAGE_KEY,
-      JSON.stringify({
-        config: {
-          visible: true,
-          orientation: 'flat-top',
-          originX: 60.5,
-          originY: 130.0,
-          opacity: 0.75,
-          color: '#22d3ee',
-          lineWidth: 2,
-          showCoordinates: true,
-        },
-        calibration: { pixelsPerMile: 25.5 },
-      }),
-    );
-
-    const migrated = loadCampaignFromStorage(fakeStorage);
-    expect(migrated.calibration.pixelsPerMile).toBe(25.5);
-    expect(migrated.grid.originX).toBe(60.5);
-    expect(migrated.grid.showCoordinates).toBe(true);
-    expect(migrated.hexes6mi).toEqual({});
-    expect(migrated.hexes3mi).toEqual({});
-    expect(migrated.hexes1mi).toEqual({});
-    expect(migrated.settlements).toEqual([]);
-    expect(migrated.features).toEqual([]);
-    expect(migrated.domains).toEqual([]);
-    expect(migrated.domainTerritories).toEqual([]);
-
-    // Saving v4 writes under CAMPAIGN_STORAGE_KEY and reloads cleanly
-    migrated.hexes6mi = updateHexRecords(migrated.hexes6mi, [{ q: 2, r: 3 }], (r) =>
-      setHexCivilizedStatus(r, true),
-    );
-    saveCampaignToStorage(fakeStorage, migrated);
-    expect(store.has(CAMPAIGN_STORAGE_KEY)).toBe(true);
-    const reloaded = loadCampaignFromStorage(fakeStorage);
-    expect(reloaded.hexes6mi['2,3']!.civilized).toBe(true);
-    expect(reloaded.hexes6mi['2,3']!.terrain).toBe('farmland');
-  });
-
-  it('migrates schemaVersion 8 to v9 cleanly and round-trips Generative/Campaign mode, dd-mm-yyyy clock, snapshots & chronicle events', () => {
-    const legacyV8Json = JSON.stringify({
-      schemaVersion: 8,
-      app: 'C1028',
-      campaignName: 'Arrat v8',
-      updatedAt: '2026-12-04T15:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
-      hexes6mi: {},
-      hexes3mi: {},
-      hexes1mi: {},
-      settlements: [],
-      features: [],
-      customFeatureTemplates: [],
-      domains: [],
-      domainTerritories: [],
-      rulers: [],
+  it('v8 · adds the campaign clock and snapshots', () => {
+    const legacy = legacySave(8, {
       politicsRules: {
         enableElvenUnderHumanLoyaltyPenalty: false,
         elvenUnderHumanLoyaltyPenalty: -2,
@@ -1230,12 +1028,9 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
         tributeRoundingMode: 'nearest_5',
         titleCultureSet: 'common',
       },
-      demographicRules: {},
-      mines: [],
-      miningRules: {},
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV8Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.campaignClock.workspaceMode).toBe('generative');
     expect(migrated.campaignClock.currentDate).toEqual({ day: 1, month: 1, year: 1028 });
@@ -1309,18 +1104,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(reparsed.campaignClock.events[0]!.title).toBe('Spring Border Skirmish');
   });
 
-  it('migrates schemaVersion 9 to v10 cleanly and round-trips Stage 11 simulationRules and domain/city currentMoraleScore', () => {
-    const legacyV9Json = JSON.stringify({
-      schemaVersion: 9,
-      app: 'C1028',
-      campaignName: 'Arrat v9',
-      updatedAt: '2026-12-04T15:45:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
-      hexes6mi: {},
-      hexes3mi: {},
-      hexes1mi: {},
+  it('v9 · round-trips monthly turn settings', () => {
+    const legacy = legacySave(9, {
       settlements: [
         {
           id: 'stl-metro',
@@ -1336,8 +1121,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      features: [],
-      customFeatureTemplates: [],
       domains: [
         {
           id: 'dom-crown',
@@ -1351,12 +1134,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      domainTerritories: [],
-      rulers: [],
-      politicsRules: {},
-      demographicRules: {},
-      mines: [],
-      miningRules: {},
       campaignClock: {
         workspaceMode: 'campaign',
         currentDate: { day: 1, month: 5, year: 1028 },
@@ -1365,7 +1142,7 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
       },
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV9Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.simulationRules.enableIndependentCityMorale).toBe(true);
     expect(migrated.simulationRules.independentCityMoraleMinFamilies).toBe(2500);
@@ -1386,21 +1163,8 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
     expect(roundTrip.simulationRules.defaultCalamityPenalty).toBe(-1);
   });
 
-  it('migrates schemaVersion 10 to v11 cleanly and round-trips Transitional domains and Senatorial Republic configs', () => {
-    const legacyV10Json = JSON.stringify({
-      schemaVersion: 10,
-      app: 'C1028',
-      campaignName: 'Arrat v10',
-      updatedAt: '2026-12-04T16:00:00.000Z',
-      mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
-      calibration: { pixelsPerMile: 24 },
-      grid: { visible: true, hexMiles: 6, orientation: 'flat-top', originX: 54.3, originY: 122 },
-      hexes6mi: {},
-      hexes3mi: {},
-      hexes1mi: {},
-      settlements: [],
-      features: [],
-      customFeatureTemplates: [],
+  it('v10 · round-trips government and senate settings', () => {
+    const legacy = legacySave(10, {
       domains: [
         {
           id: 'dom-republic',
@@ -1426,7 +1190,6 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      domainTerritories: [],
       rulers: [
         {
           id: 'rlr-consul',
@@ -1444,23 +1207,16 @@ describe('Stage 3–4 versioned campaign persistence and migrations (Stage 2 -> 
           notes: '',
         },
       ],
-      politicsRules: {},
-      demographicRules: {},
-      mines: [],
-      miningRules: {},
       campaignClock: {
         workspaceMode: 'campaign',
         currentDate: { day: 1, month: 6, year: 1028 },
         startDate: { day: 1, month: 1, year: 1028 },
         calendarMode: 'standard',
       },
-      simulationRules: {
-        enableIndependentCityMorale: true,
-        independentCityMoraleMinFamilies: 2500,
-      },
+      simulationRules: { enableIndependentCityMorale: true, independentCityMoraleMinFamilies: 2500 },
     });
 
-    const migrated = parseAndMigrateCampaignDocument(legacyV10Json);
+    const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
     expect(migrated.domains).toHaveLength(2);
 

@@ -1,14 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 
 const AGENTS_DIR = path.resolve(process.cwd(), '.agents/agents');
-const VALID_MODELS = new Set(['inherit', 'flash_lite', 'flash', 'pro']);
 
-function parseFrontmatter(markdown: string): {
-  frontmatter: string;
-  body: string;
-} {
+function parseFrontmatter(markdown: string): { frontmatter: string; body: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(markdown);
   if (!match) {
     throw new Error('Missing YAML frontmatter delimited by ---');
@@ -30,76 +26,53 @@ function getNestedScalarField(frontmatter: string, key: string): string | null {
   return match[1]!.replace(/\s+#.*$/, '').trim();
 }
 
-describe('Dedicated subagent definitions in .agents/agents/', () => {
-  it('defines rules_lawyer with pro model, max_concurrent 1, no subagent spawning, forum guidance, and terminate lifecycle', () => {
-    const raw = fs.readFileSync(path.join(AGENTS_DIR, 'rules_lawyer.md'), 'utf8');
-    const { frontmatter, body } = parseFrontmatter(raw);
-
-    expect(getScalarField(frontmatter, 'name')).toBe('rules_lawyer');
-    const model = getScalarField(frontmatter, 'model');
-    expect(model).toBe('pro');
-    expect(VALID_MODELS.has(model!)).toBe(true);
-    expect(getScalarField(frontmatter, 'workspace')).toBe('inherit');
-    expect(getScalarField(frontmatter, 'max_concurrent')).toBe('1');
-    expect(getScalarField(frontmatter, 'lifecycle')).toBe('terminate_after_lookup');
-    expect(getNestedScalarField(frontmatter, 'subagent_tools')).toBe('false');
-    expect(getNestedScalarField(frontmatter, 'mcp_tools')).toBe('false');
-    expect(frontmatter).toContain('tools:');
-    expect(frontmatter).toContain('- view_file');
-    expect(frontmatter).toContain('- run_command');
-    expect(frontmatter).toContain('prohibited_actions:');
-    expect(body).toContain('100+ pages');
-    expect(body).toContain('agent-forum');
-    expect(body).toContain('forum:rules');
-    expect(body).toContain('No coding or file edits');
-    expect(body.length).toBeGreaterThan(400);
-  });
-
-  it('defines reviewer with flash model, strictly read-only tool group, no subagent spawning, and current-diff scope', () => {
-    const raw = fs.readFileSync(path.join(AGENTS_DIR, 'reviewer.md'), 'utf8');
-    const { frontmatter, body } = parseFrontmatter(raw);
-
-    expect(getScalarField(frontmatter, 'name')).toBe('reviewer');
-    const model = getScalarField(frontmatter, 'model');
-    expect(model).toBe('flash');
-    expect(VALID_MODELS.has(model!)).toBe(true);
-    expect(getScalarField(frontmatter, 'workspace')).toBe('inherit');
-    expect(getScalarField(frontmatter, 'max_concurrent')).toBe('1');
-    expect(getScalarField(frontmatter, 'lifecycle')).toBe('terminate_after_review');
-    expect(getNestedScalarField(frontmatter, 'write_tools')).toBe('false');
-    expect(getNestedScalarField(frontmatter, 'subagent_tools')).toBe('false');
-    expect(getNestedScalarField(frontmatter, 'mcp_tools')).toBe('false');
-    expect(frontmatter).toContain('tools:');
-    expect(frontmatter).toContain('- view_file');
-    expect(frontmatter).not.toContain('- run_command');
-    expect(frontmatter).toContain('prohibited_actions:');
-    expect(body).toContain('read-only');
-    expect(body).toContain('Current code & data changes only');
-    expect(body).toContain('overall project architecture');
-    expect(body).toContain('meta-procedures');
-    expect(body.length).toBeGreaterThan(300);
-  });
-
-  it('provides .agents/SPAWN_ROUTINES.md and AGENTS.md links covering both subagents', () => {
-    const routines = fs.readFileSync(
-      path.resolve(process.cwd(), '.agents/SPAWN_ROUTINES.md'),
-      'utf8',
-    );
-    expect(routines).toContain('rules_lawyer');
-    expect(routines).toContain('reviewer');
-    expect(routines).toContain('`Model`: `"pro"`');
-    expect(routines).toContain('`Model`: `"flash"`');
-    expect(routines).toContain('define_subagent');
-    expect(routines).toContain('invoke_subagent');
-    expect(routines).toContain('manage_subagents');
-
-    const agentsDoc = fs.readFileSync(
-      path.resolve(process.cwd(), 'AGENTS.md'),
-      'utf8',
-    );
-    expect(agentsDoc).toContain('.agents/agents/');
-    expect(agentsDoc).toContain('rules_lawyer.md');
-    expect(agentsDoc).toContain('reviewer.md');
-    expect(agentsDoc).toContain('.agents/SPAWN_ROUTINES.md');
-  });
+it('keeps documented lookup and review roles consistent with their tool limits', () => {
+  const routines = fs.readFileSync(path.resolve(process.cwd(), '.agents/SPAWN_ROUTINES.md'), 'utf8');
+  const agentsDoc = fs.readFileSync(path.resolve(process.cwd(), 'AGENTS.md'), 'utf8');
+  for (const command of ['define_subagent', 'invoke_subagent', 'manage_subagents'])
+    expect(routines).toContain(command);
+  for (const ref of ['.agents/agents/', '.agents/SPAWN_ROUTINES.md']) expect(agentsDoc).toContain(ref);
+  const roles = [
+    {
+      name: 'rules_lawyer',
+      model: 'pro',
+      lifecycle: 'terminate_after_lookup',
+      minLength: 400,
+      guidance: ['100+ pages', 'agent-forum', 'forum:rules', 'No coding or file edits'],
+    },
+    {
+      name: 'reviewer',
+      model: 'flash',
+      lifecycle: 'terminate_after_review',
+      minLength: 300,
+      guidance: [
+        'read-only',
+        'Current code & data changes only',
+        'overall project architecture',
+        'meta-procedures',
+      ],
+    },
+  ];
+  for (const { name, model, lifecycle, minLength, guidance } of roles) {
+    expect.soft(routines, name).toContain(name);
+    expect.soft(routines, name).toContain('`Model`: `"' + model + '"`');
+    expect.soft(agentsDoc, name).toContain(name + '.md');
+    const { frontmatter, body } = parseFrontmatter(fs.readFileSync(path.join(AGENTS_DIR, name + '.md'), 'utf8'));
+    for (const [key, value] of Object.entries({
+      name,
+      model,
+      lifecycle,
+      workspace: 'inherit',
+      max_concurrent: '1',
+    })) {
+      expect.soft(getScalarField(frontmatter, key), name + ' ' + key).toBe(value);
+    }
+    for (const field of ['subagent_tools', 'mcp_tools', ...(name === 'reviewer' ? ['write_tools'] : [])])
+      expect.soft(getNestedScalarField(frontmatter, field), name + ' ' + field).toBe('false');
+    for (const item of ['tools:', '- view_file', 'prohibited_actions:'])
+      expect.soft(frontmatter, name).toContain(item);
+    expect.soft(frontmatter.includes('- run_command'), name).toBe(name === 'rules_lawyer');
+    for (const phrase of guidance) expect.soft(body, name).toContain(phrase);
+    expect.soft(body.length, name).toBeGreaterThan(minLength);
+  }
 });

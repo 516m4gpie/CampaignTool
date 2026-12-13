@@ -1,16 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyMultiscaleLayers, hexKey, type HexRecord } from '../src/campaign/hexData';
-import type { SettlementRecord } from '../src/campaign/worldEntities';
-import {
-  ARRAT_DEFAULT_CALIBRATION,
-  ARRAT_DEFAULT_HEX_GRID,
-  hexToImagePoint,
-} from '../src/geometry/hexGrid';
+import { type SettlementRecord } from '../src/campaign/worldEntities';
+import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../src/geometry/hexGrid';
 import { gridConfigForResolution } from '../src/geometry/multiscale';
 import {
   assignTerritoryPieces,
   buildDomainRenderGeometry,
   getEffectiveDomainType,
+  removeDomainCascade,
   sanitizeDomainRecord,
 } from '../src/politics/domains';
 import {
@@ -47,21 +44,18 @@ import {
 } from '../src/simulation/demographicTypes';
 import { computeDomainEconomies } from '../src/simulation/economy';
 import { createDefaultHexLandValueData } from '../src/simulation/economyTypes';
+import { createDefaultMineRecord } from '../src/simulation/mining';
+import { cell, fiscalDomain, serfdom, simulationWorld } from './fixtures';
 
-const BASE_GRID = { ...ARRAT_DEFAULT_HEX_GRID, hexMiles: 6 as const };
-const CALIBRATION = { ...ARRAT_DEFAULT_CALIBRATION };
+const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
+const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
 
-function makeHex(q: number, r: number, families: number, lv = 6): HexRecord {
+function revenueHex(q: number, r: number, families: number, lv = 6): HexRecord {
   const demo = createDefaultHexDemographics(families);
   demo.whole = {
     ...createDefaultRuralProfile(families),
     ruralFamilies: families,
-    secularSerfdom: {
-      full_serf: families,
-      two_thirds_serf: 0,
-      one_third_serf: 0,
-      freeholder: 0,
-    },
+    secularSerfdom: serfdom({ full_serf: families }),
   };
   return {
     id: hexKey({ q, r }),
@@ -80,8 +74,8 @@ function makeHex(q: number, r: number, families: number, lv = 6): HexRecord {
   };
 }
 
-describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political Map Modes', () => {
-  it('computes exact RR Charisma modifiers, max henchman vassals, XP thresholds, and Personal Authority table', () => {
+describe('rulers and tribute', () => {
+  it('applies charisma, vassal and XP thresholds', () => {
     expect(getCharismaModifier(3)).toBe(-3);
     expect(getCharismaModifier(5)).toBe(-2);
     expect(getCharismaModifier(8)).toBe(-1);
@@ -94,10 +88,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       ...createDefaultRulerRecord('rlr-valerian', 'Ulrand Valerian'),
       level: 8,
       charisma: 13,
-      proficiencies: {
-        ...createDefaultRulerProficiencies(),
-        leadership: true,
-      },
+      proficiencies: { ...createDefaultRulerProficiencies(), leadership: true },
     };
     // 4 + 1 (CHA 13) + 1 (Leadership) = 6 max henchman vassals
     expect(getRulerMaxHenchmanVassals(ruler)).toBe(6);
@@ -116,7 +107,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(computePersonalAuthorityModifier(3, 500000)).toBe(-4);
   });
 
-  it('matches RR p. 344 Tribute by Realm Families (18 × F^0.6) and RR p. 347 Tribute Inefficiency brackets', () => {
+  it('matches the tribute schedule and realm limits', () => {
     expect(computeRrTributeGp(0)).toBe(0);
     expect(computeRrTributeGp(100, 'nearest_5')).toBe(285);
     expect(computeRrTributeGp(1000, 'nearest_5')).toBe(1135);
@@ -143,18 +134,14 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(deriveNobleTitleTier(4319990, 6000)).toBe('emperor');
   });
 
-  it('keeps Elven-under-Human vassal loyalty penalty OFF by default and applies it only when explicitly enabled', () => {
+  it('makes elven loyalty penalties optional', () => {
     const humanKing = {
       ...createDefaultRulerRecord('rlr-king', 'King Aldric'),
       race: 'human' as const,
       charisma: 13, // +1
       proficiencies: { ...createDefaultRulerProficiencies(), bloodOfAncientKings: true }, // +1
     };
-    const elfLord = {
-      ...createDefaultRulerRecord('rlr-elf', 'Rí Aelar'),
-      race: 'elf' as const,
-      charisma: 16,
-    };
+    const elfLord = { ...createDefaultRulerRecord('rlr-elf', 'Rí Aelar'), race: 'elf' as const, charisma: 16 };
     const humanKingdom = sanitizeDomainRecord(
       {
         id: 'dom-king',
@@ -178,9 +165,11 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     );
 
     const defaultRules = createDefaultPoliticsRules();
-    expect(defaultRules.nonHenchmanBaseLoyalty).toBe(-1);
-    expect(defaultRules.distantVassalLoyaltyPenalty).toBe(-2);
-    expect(defaultRules.enableElvenUnderHumanLoyaltyPenalty).toBe(false);
+    expect(defaultRules).toMatchObject({
+      nonHenchmanBaseLoyalty: -1,
+      distantVassalLoyaltyPenalty: -2,
+      enableElvenUnderHumanLoyaltyPenalty: false,
+    });
 
     // Default C1028 (-1 non-henchman, Elven penalty OFF): Base -1 + CHA +1 + Blood +1 + Office +1 = +2
     const defaultLoyalty = evaluateVassalLoyalty({
@@ -190,10 +179,12 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       liegeRuler: humanKing,
       politicsRules: defaultRules,
     });
-    expect(defaultLoyalty.baseRelationshipMod).toBe(-1);
-    expect(defaultLoyalty.elvenUnderHumanApplicable).toBe(true);
-    expect(defaultLoyalty.elvenUnderHumanMod).toBe(0);
-    expect(defaultLoyalty.effectiveLoyalty).toBe(2);
+    expect(defaultLoyalty).toMatchObject({
+      baseRelationshipMod: -1,
+      elvenUnderHumanApplicable: true,
+      elvenUnderHumanMod: 0,
+      effectiveLoyalty: 2,
+    });
 
     // Opt-in ON (-2) + default -1 non-henchman: Base -1 + CHA +1 + Blood +1 + Office +1 - 2 = 0
     const optInLoyalty = evaluateVassalLoyalty({
@@ -232,11 +223,8 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(rawLoyalty.effectiveLoyalty).toBe(1);
   });
 
-  it('evaluates Barbarian Clanhold warnings, Clanhold-over-ordinary -2 morale, Dwarven sync, and Base Morale breakdown', () => {
-    const dwarfDom = sanitizeDomainRecord(
-      { id: 'dom-dw', name: 'Karak Dûm', isDwarvenDomain: true },
-      '#b8823c',
-    );
+  it('checks clanhold obligations and morale', () => {
+    const dwarfDom = sanitizeDomainRecord({ id: 'dom-dw', name: 'Karak Dûm', isDwarvenDomain: true }, '#b8823c');
     expect(getEffectiveDomainType(dwarfDom)).toBe('dwarven');
     expect(dwarfDom.isDwarvenDomain).toBe(true);
 
@@ -279,13 +267,15 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       garrisonRateGp: 2,
       freedomMoraleMod: 1,
     });
-    expect(morale.rulerCharismaMod).toBe(1);
-    expect(morale.personalAuthorityMod).toBe(0);
-    expect(morale.leadershipMod).toBe(1);
-    expect(morale.strongholdMod).toBe(-1);
-    expect(morale.clanholdOverlordMod).toBe(-2);
-    expect(morale.freedomMoraleMod).toBe(1);
-    expect(morale.totalBaseMorale).toBe(0);
+    expect(morale).toMatchObject({
+      rulerCharismaMod: 1,
+      personalAuthorityMod: 0,
+      leadershipMod: 1,
+      strongholdMod: -1,
+      clanholdOverlordMod: -2,
+      freedomMoraleMod: 1,
+      totalBaseMorale: 0,
+    });
 
     // Barbarian compliance warnings
     const network = computeFeudalRealmNetwork({
@@ -319,9 +309,19 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(clanNode.warnings.length).toBeGreaterThanOrEqual(3);
   });
 
-  it('flows multi-tier feudal tribute bottom-up in computeDomainEconomies, preserves estates on allegiance change, supports personal unions & political map modes, and prevents cycles', () => {
-    const rKing = { ...createDefaultRulerRecord('rlr-k', 'King Roland'), level: 10, charisma: 16, color: '#d49a3a' };
-    const rDuke = { ...createDefaultRulerRecord('rlr-d', 'Duke Cassian'), level: 8, charisma: 13, color: '#8c5eb8' };
+  it('routes tribute bottom up', () => {
+    const rKing = {
+      ...createDefaultRulerRecord('rlr-k', 'King Roland'),
+      level: 10,
+      charisma: 16,
+      color: '#d49a3a',
+    };
+    const rDuke = {
+      ...createDefaultRulerRecord('rlr-d', 'Duke Cassian'),
+      level: 8,
+      charisma: 13,
+      color: '#8c5eb8',
+    };
 
     // Personal union: Duke Cassian holds BOTH dom-duke (vassal of King) AND dom-marche (independent)
     const domKing = sanitizeDomainRecord({ id: 'dom-king', name: 'Crownlands', rulerId: rKing.id }, '#c94c4c');
@@ -349,35 +349,20 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(brokenCycle.some((d) => !d.liegeDomainId)).toBe(true);
 
     const layers = createEmptyMultiscaleLayers();
-    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHex(0, 0, 500, 6);
-    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = makeHex(1, 0, 400, 6);
-    layers.hexes6mi[hexKey({ q: 2, r: 0 })] = makeHex(2, 0, 100, 6);
-    layers.hexes6mi[hexKey({ q: 3, r: 0 })] = makeHex(3, 0, 200, 6);
+    layers.hexes6mi['0,0'] = revenueHex(0, 0, 500, 6);
+    layers.hexes6mi['1,0'] = revenueHex(1, 0, 400, 6);
+    layers.hexes6mi['2,0'] = revenueHex(2, 0, 100, 6);
+    layers.hexes6mi['3,0'] = revenueHex(3, 0, 200, 6);
 
-    let territories = assignTerritoryPieces([], domKing.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domDuke.id, [
-      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domBaron.id, [
-      { resolution: 6, coord: { q: 2, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domMarche.id, [
-      { resolution: 6, coord: { q: 3, r: 0 }, part: { kind: 'full' } },
-    ]);
+    let territories = assignTerritoryPieces([], domKing.id, [cell(6)]);
+    territories = assignTerritoryPieces(territories, domDuke.id, [cell(6, 1)]);
+    territories = assignTerritoryPieces(territories, domBaron.id, [cell(6, 2)]);
+    territories = assignTerritoryPieces(territories, domMarche.id, [cell(6, 3)]);
 
     const domains = [domKing, domDuke, domBaron, domMarche];
     const rulers = [rKing, rDuke];
     const ledgers = computeDomainEconomies({
-      domains,
-      territories,
-      settlements: [] as SettlementRecord[],
-      features: [],
-      hexLayers: layers,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      demographicRules: createDefaultDemographicRules(),
+      ...simulationWorld(layers, domains, territories, createDefaultDemographicRules(), [] as SettlementRecord[]),
       rulers,
     });
 
@@ -397,18 +382,9 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(lKing.autoTributePaidGp).toBe(0);
 
     // Changing Baron's allegiance directly to King transfers ZERO hexes or families from Baron
-    const switchedDomains = domains.map((d) =>
-      d.id === domBaron.id ? { ...d, liegeDomainId: domKing.id } : d,
-    );
+    const switchedDomains = domains.map((d) => (d.id === domBaron.id ? { ...d, liegeDomainId: domKing.id } : d));
     const ledgersAfterSwitch = computeDomainEconomies({
-      domains: switchedDomains,
-      territories,
-      settlements: [],
-      features: [],
-      hexLayers: layers,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      demographicRules: createDefaultDemographicRules(),
+      ...simulationWorld(layers, switchedDomains, territories, createDefaultDemographicRules()),
       rulers,
     });
     expect(ledgersAfterSwitch.get(domBaron.id)!.ruralFamilies).toBe(100);
@@ -486,7 +462,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     void hexToImagePoint({ q: 0, r: 0 }, gridConfigForResolution(BASE_GRID, 6), CALIBRATION);
   });
 
-  it('matches RR p. 344 Tribute by Realm Families table and propagates Barbarian Clanhold overlord morale to sub-vassals', () => {
+  it('propagates barbarian tribute rules through the hierarchy', () => {
     // Verified printed cells from ACKS II RR p. 344 Tribute by Realm Families table
     const printedTablePairs: Array<[number, number]> = [
       [100, 285],
@@ -553,7 +529,154 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(subVassalMorale.totalBaseMorale).toBe(-2);
   });
 
-  it('implements RR p. 354 Transitional / Semi-Barbarian domains (Raknar exact worked example, 1 gp/fam trade cap, and no -2 penalty on ordinary vassals)', () => {
+  it('terminates on external liege cycles', () => {
+    const ruler = createDefaultRulerRecord('rul-c', 'Baron C');
+
+    // Raw cyclic domains: C -> A -> B -> A (neither A nor B is held by rul-c)
+    const domA = fiscalDomain({ id: 'dom-a', name: 'Domain A', liegeDomainId: 'dom-b' });
+    const domB = fiscalDomain({ id: 'dom-b', name: 'Domain B', liegeDomainId: 'dom-a' });
+    const domC = fiscalDomain({ id: 'dom-c', name: 'Domain C', rulerId: ruler.id, liegeDomainId: 'dom-a' });
+
+    const domains = [domA, domB, domC];
+    const realmNetwork = computeFeudalRealmNetwork({
+      domains,
+      rulers: [ruler],
+      directMetricsByDomainId: new Map([
+        [
+          'dom-a',
+          {
+            directFamilies: 100,
+            directSixMileHexes: 1,
+            directGrossRevenueGp: 600,
+            directNetIncomeBeforeTributeGp: 500,
+          },
+        ],
+        [
+          'dom-b',
+          {
+            directFamilies: 100,
+            directSixMileHexes: 1,
+            directGrossRevenueGp: 600,
+            directNetIncomeBeforeTributeGp: 500,
+          },
+        ],
+        [
+          'dom-c',
+          {
+            directFamilies: 250,
+            directSixMileHexes: 2,
+            directGrossRevenueGp: 1500,
+            directNetIncomeBeforeTributeGp: 1200,
+          },
+        ],
+      ]),
+    });
+
+    const summaries = computeRulerSummaries({
+      rulers: [ruler],
+      domains,
+      realmNetwork,
+      domainNetIncomeById: new Map([['dom-c', { netMonthlyIncomeGp: 1000, incomeForXpPurposesGp: 1000 }]]),
+    });
+
+    expect(summaries.get(ruler.id)).toBeDefined();
+    expect(summaries.get(ruler.id)!.heldDomainIds).toEqual(['dom-c']);
+    expect(summaries.get(ruler.id)!.realmFamiliesTotal).toBe(250);
+
+    // Even if a caller passes an empty realmNetwork with raw cyclic domains, visited guard prevents infinite loop
+    const rawOnlySummaries = computeRulerSummaries({
+      rulers: [ruler],
+      domains,
+      realmNetwork: { byDomainId: new Map(), sovereignDomainIds: [], bottomUpOrder: [] },
+      domainNetIncomeById: new Map(),
+    });
+    expect(rawOnlySummaries.get(ruler.id)!.heldDomainIds).toEqual(['dom-c']);
+    const domSelfLoop = fiscalDomain({
+      id: 'dom-self',
+      name: 'Self Loop',
+      rulerId: ruler.id,
+      liegeDomainId: 'dom-self',
+    });
+    const selfLoopSummaries = computeRulerSummaries({
+      rulers: [ruler],
+      domains: [domSelfLoop],
+      realmNetwork: { byDomainId: new Map(), sovereignDomainIds: [], bottomUpOrder: [] },
+      domainNetIncomeById: new Map(),
+    });
+    expect(selfLoopSummaries.get(ruler.id)!.heldDomainIds).toEqual(['dom-self']);
+  });
+
+  it('removes stale mine rights on domain deletion', () => {
+    const domA = fiscalDomain({ id: 'dom-a', name: 'Barony A' });
+    const domB = fiscalDomain({ id: 'dom-b', name: 'Barony B' });
+
+    const territories = assignTerritoryPieces([], domA.id, [cell(6)]);
+    const settlements: SettlementRecord[] = [
+      {
+        id: 'stl-1',
+        name: 'Town',
+        x: 0,
+        y: 0,
+        settlementType: 'small_town',
+        urbanFamilies: 200,
+        marketClassOverride: null,
+        isFortified: false,
+        source: 'manual',
+        domainIdOverride: domA.id,
+        tags: [],
+        notes: '',
+      },
+    ];
+
+    const mineDeletedRefs = {
+      ...createDefaultMineRecord({ id: 'min-1', x: 0, y: 0, depositType: 'iron' }),
+      regalianDomainId: domA.id,
+      surfaceOwnerMode: 'custom_domain' as const,
+      surfaceOwnerDomainId: domA.id,
+    };
+    const mineChurchMode = {
+      ...createDefaultMineRecord({ id: 'min-2', x: 10, y: 10, depositType: 'silver_lead' }),
+      regalianDomainId: domA.id,
+      surfaceOwnerMode: 'church' as const,
+      surfaceOwnerDomainId: null,
+    };
+    const mineOtherDomain = {
+      ...createDefaultMineRecord({ id: 'min-3', x: 20, y: 20, depositType: 'copper' }),
+      regalianDomainId: domB.id,
+      surfaceOwnerMode: 'custom_domain' as const,
+      surfaceOwnerDomainId: domB.id,
+    };
+
+    const cleaned = removeDomainCascade([domA, domB], territories, settlements, domA.id, [
+      mineDeletedRefs,
+      mineChurchMode,
+      mineOtherDomain,
+    ]);
+
+    expect(cleaned.domains.map((d) => d.id)).toEqual(['dom-b']);
+    expect(cleaned.territories).toHaveLength(0);
+    expect(cleaned.settlements[0]!.domainIdOverride).toBeNull();
+
+    const m1 = cleaned.mines.find((m) => m.id === 'min-1')!;
+    expect(m1).toMatchObject({
+      regalianDomainId: null,
+      surfaceOwnerDomainId: null,
+      surfaceOwnerMode: 'territorial_lord',
+    });
+
+    const m2 = cleaned.mines.find((m) => m.id === 'min-2')!;
+    expect(m2.regalianDomainId).toBeNull();
+    expect(m2.surfaceOwnerMode).toBe('church');
+
+    const m3 = cleaned.mines.find((m) => m.id === 'min-3')!;
+    expect(m3.regalianDomainId).toBe(domB.id);
+    expect(m3.surfaceOwnerDomainId).toBe(domB.id);
+    expect(m3.surfaceOwnerMode).toBe('custom_domain');
+  });
+});
+
+describe('government', () => {
+  it('matches the Raknar transitional domain example', () => {
     expect(DOMAIN_TYPE_CATALOG.map((d) => d.id)).toEqual([
       'regular',
       'barbarian',
@@ -577,7 +700,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     const layers = createEmptyMultiscaleLayers();
     const targets = [];
     for (let q = 0; q < 10; q++) {
-      layers.hexes6mi[hexKey({ q, r: 0 })] = makeHex(q, 0, 375, 6);
+      layers.hexes6mi[hexKey({ q, r: 0 })] = revenueHex(q, 0, 375, 6);
       targets.push({ resolution: 6 as const, coord: { q, r: 0 }, part: { kind: 'full' as const } });
     }
     const territories = assignTerritoryPieces([], raknarDomain.id, targets);
@@ -598,16 +721,9 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       notes: '',
     };
 
-    const economies = computeDomainEconomies({
-      domains: [raknarDomain],
-      territories,
-      settlements: [raknarTown],
-      features: [],
-      hexLayers: layers,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      demographicRules: createDefaultDemographicRules(),
-    });
+    const economies = computeDomainEconomies(
+      simulationWorld(layers, [raknarDomain], territories, createDefaultDemographicRules(), [raknarTown]),
+    );
     const ledger = economies.get(raknarDomain.id)!;
     expect(ledger.ruralFamilies).toBe(3750);
     expect(ledger.transitionalExcessRuralFamilies).toBeCloseTo(2500, 6);
@@ -616,10 +732,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(ledger.ruralServiceRevenueGp).toBeCloseTo(15000, 6);
     expect(ledger.ruralTaxRevenueGp).toBeCloseTo(7500, 6);
     // Urban: 400 × (4 service + 2 tax + 1 trade) = 2,800 gp
-    expect(ledger.urbanServiceRevenueGp + ledger.urbanTaxRevenueGp + ledger.tradeRevenueGp).toBeCloseTo(
-      2800,
-      6,
-    );
+    expect(ledger.urbanServiceRevenueGp + ledger.urbanTaxRevenueGp + ledger.tradeRevenueGp).toBeCloseTo(2800, 6);
     expect(ledger.totalRevenueGp).toBeCloseTo(40300, 6);
 
     // Trade cap verification: a Class III town (1,000 fam -> normal RR p. 352 trade 1.5 gp/fam = 1,500 gp) is capped at 1 gp/fam (1,000 gp)
@@ -630,31 +743,17 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       urbanFamilies: 1000,
       marketClassOverride: 'III',
     };
-    const transEconBig = computeDomainEconomies({
-      domains: [raknarDomain],
-      territories,
-      settlements: [bigTown],
-      features: [],
-      hexLayers: layers,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      demographicRules: createDefaultDemographicRules(),
-    }).get(raknarDomain.id)!;
+    const transEconBig = computeDomainEconomies(
+      simulationWorld(layers, [raknarDomain], territories, createDefaultDemographicRules(), [bigTown]),
+    ).get(raknarDomain.id)!;
     expect(transEconBig.tradeRevenueGp).toBe(1000);
     expect(transEconBig.includedSettlements[0]!.effectiveTradeRateGp).toBe(1);
     expect(transEconBig.includedSettlements[0]!.transitionalTradeCapped).toBe(true);
 
     const regularSame = { ...raknarDomain, domainType: 'regular' as const };
-    const regEconBig = computeDomainEconomies({
-      domains: [regularSame],
-      territories,
-      settlements: [bigTown],
-      features: [],
-      hexLayers: layers,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      demographicRules: createDefaultDemographicRules(),
-    }).get(regularSame.id)!;
+    const regEconBig = computeDomainEconomies(
+      simulationWorld(layers, [regularSame], territories, createDefaultDemographicRules(), [bigTown]),
+    ).get(regularSame.id)!;
     expect(regEconBig.tradeRevenueGp).toBe(1500);
     expect(regEconBig.includedSettlements[0]!.transitionalTradeCapped).toBeUndefined();
 
@@ -689,7 +788,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(ordMorale.clanholdOverlordMod).toBe(0);
   });
 
-  it('implements ACKS II RR pp. 355–358 Senatorial Republics (seat tables, faction majority, +1 morale, 0 non-henchman loyalty, and In Dispute suspension)', () => {
+  it('applies seat tables, leadership and elections', () => {
     // RR p. 356 Size of the Senate & Characteristics (Auran Empire example: 600 seats, L14 ruler -> min L7)
     expect(getRecommendedSenateBounds(3000)).toMatchObject({ minSeats: 4, maxSeats: 15 });
     expect(getRecommendedSenateBounds(25000)).toMatchObject({ minSeats: 4, maxSeats: 50 });
@@ -698,9 +797,11 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(getRecommendedSenateBounds(2000000)).toMatchObject({ minSeats: 225, maxSeats: 6000 });
 
     const auranChar = getSenateCharacteristics(600, 14);
-    expect(auranChar.minSenatorLevel).toBe(7);
-    expect(auranChar.leadingSenatorsDice).toBe('3d6+2');
-    expect(auranChar.influenceVotesDice).toBe('2d10×5');
+    expect(auranChar).toMatchObject({
+      minSenatorLevel: 7,
+      leadingSenatorsDice: '3d6+2',
+      influenceVotesDice: '2d10×5',
+    });
 
     // Faction majority (>50% Ruling Faction vs plurality Leading Faction) & minor seats
     const senateCfg = {
@@ -713,9 +814,30 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
         { id: 'fac-pop', name: 'Populares', alignment: 'neutral' as const, agenda: '', color: '#c94c4c' },
       ],
       leadingSenators: [
-        { id: 'sen-1', name: 'Valerian', factionId: 'fac-opt', influenceVotes: 7, policyObjectives: '', notes: '' },
-        { id: 'sen-2', name: 'Tiberius', factionId: 'fac-opt', influenceVotes: 4, policyObjectives: '', notes: '' },
-        { id: 'sen-3', name: 'Cassius', factionId: 'fac-pop', influenceVotes: 5, policyObjectives: '', notes: '' },
+        {
+          id: 'sen-1',
+          name: 'Valerian',
+          factionId: 'fac-opt',
+          influenceVotes: 7,
+          policyObjectives: '',
+          notes: '',
+        },
+        {
+          id: 'sen-2',
+          name: 'Tiberius',
+          factionId: 'fac-opt',
+          influenceVotes: 4,
+          policyObjectives: '',
+          notes: '',
+        },
+        {
+          id: 'sen-3',
+          name: 'Cassius',
+          factionId: 'fac-pop',
+          influenceVotes: 5,
+          policyObjectives: '',
+          notes: '',
+        },
       ],
     };
     const summaryMaj = evaluateSenateSummary(senateCfg, 10000, 9);
@@ -730,9 +852,30 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
       {
         ...senateCfg,
         leadingSenators: [
-          { id: 'sen-1', name: 'Valerian', factionId: 'fac-opt', influenceVotes: 5, policyObjectives: '', notes: '' },
-          { id: 'sen-2', name: 'Tiberius', factionId: 'fac-opt', influenceVotes: 4, policyObjectives: '', notes: '' },
-          { id: 'sen-3', name: 'Cassius', factionId: 'fac-pop', influenceVotes: 5, policyObjectives: '', notes: '' },
+          {
+            id: 'sen-1',
+            name: 'Valerian',
+            factionId: 'fac-opt',
+            influenceVotes: 5,
+            policyObjectives: '',
+            notes: '',
+          },
+          {
+            id: 'sen-2',
+            name: 'Tiberius',
+            factionId: 'fac-opt',
+            influenceVotes: 4,
+            policyObjectives: '',
+            notes: '',
+          },
+          {
+            id: 'sen-3',
+            name: 'Cassius',
+            factionId: 'fac-pop',
+            influenceVotes: 5,
+            policyObjectives: '',
+            notes: '',
+          },
         ],
       },
       10000,
@@ -842,10 +985,7 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     expect(vassalMoraleActive.totalBaseMorale).toBe(1);
 
     // RR p. 358: In Dispute suspends ALL benefits (+0 morale, +0 Senate loyalty -> reverts to -1 / -3)
-    const disputedRepublic = {
-      ...republic,
-      senate: { ...senateCfg, inDispute: true },
-    };
+    const disputedRepublic = { ...republic, senate: { ...senateCfg, inDispute: true } };
     const disputedNet = computeFeudalRealmNetwork({
       domains: [disputedRepublic, localVassal, distantVassal],
       rulers: [consul],
@@ -870,5 +1010,101 @@ describe('Stage 7: ACKS II Rulers, Titles, Vassalage, Domain Types & Political M
     });
     expect(vassalMoraleDisputed.senateMoraleMod).toBe(0);
     expect(vassalMoraleDisputed.totalBaseMorale).toBe(0);
+  });
+
+  it('Senate evaluation exposes ties explicitly and withholds leadership when votes exceed totalSeats', () => {
+    const tied = evaluateSenateSummary(
+      {
+        enabled: true,
+        name: 'Tied Senate',
+        totalSeats: 10,
+        inDispute: false,
+        establishedYear: 1000,
+        requirementsOfOffice: '',
+        notes: '',
+        factions: [
+          { id: 'f-alpha', name: 'Alpha', alignment: 'lawful', color: '#3e78b2', agenda: '' },
+          { id: 'f-beta', name: 'Beta', alignment: 'neutral', color: '#c94c4c', agenda: '' },
+        ],
+        leadingSenators: [
+          {
+            id: 's1',
+            name: 'Sen 1',
+            factionId: 'f-alpha',
+            rulerId: null,
+            domainId: null,
+            influenceVotes: 5,
+            isOfficeholder: false,
+            policyObjectives: '',
+            notes: '',
+          },
+          {
+            id: 's2',
+            name: 'Sen 2',
+            factionId: 'f-beta',
+            rulerId: null,
+            domainId: null,
+            influenceVotes: 5,
+            isOfficeholder: false,
+            policyObjectives: '',
+            notes: '',
+          },
+        ],
+      },
+      10_000,
+      9,
+    );
+    expect(tied).toMatchObject({ seatAllocationInvalid: false, rulingFactionId: null, leadingFactionId: null });
+    expect(tied.tiedLeadingFactionIds).toEqual(['f-alpha', 'f-beta']);
+
+    const overAllocated = evaluateSenateSummary(
+      {
+        enabled: true,
+        name: 'Broken Senate',
+        totalSeats: 10,
+        inDispute: false,
+        establishedYear: 1000,
+        requirementsOfOffice: '',
+        notes: '',
+        factions: [
+          { id: 'f-alpha', name: 'Alpha', alignment: 'lawful', color: '#3e78b2', agenda: '' },
+          { id: 'f-beta', name: 'Beta', alignment: 'neutral', color: '#c94c4c', agenda: '' },
+        ],
+        leadingSenators: [
+          {
+            id: 's1',
+            name: 'Sen 1',
+            factionId: 'f-alpha',
+            rulerId: null,
+            domainId: null,
+            influenceVotes: 6,
+            isOfficeholder: false,
+            policyObjectives: '',
+            notes: '',
+          },
+          {
+            id: 's2',
+            name: 'Sen 2',
+            factionId: 'f-beta',
+            rulerId: null,
+            domainId: null,
+            influenceVotes: 6,
+            isOfficeholder: false,
+            policyObjectives: '',
+            notes: '',
+          },
+        ],
+      },
+      10_000,
+      9,
+    );
+    expect(overAllocated).toMatchObject({
+      seatAllocationInvalid: true,
+      rulingFactionId: null,
+      leadingFactionId: null,
+    });
+    expect(overAllocated.tiedLeadingFactionIds).toEqual([]);
+    expect(overAllocated.factionTallies.every((f) => !f.isRulingFaction)).toBe(true);
+    expect(overAllocated.warnings.some((w) => w.includes('exceed total senate seats'))).toBe(true);
   });
 });

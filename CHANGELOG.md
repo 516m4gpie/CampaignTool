@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — Test suite
+
+- Group regression tests by feature and share campaign fixtures. Run the core and UI suites independently with `npm test -- --project core` or `npm test -- --project ui`.
+- Reuse core workers and keep an isolated DOM per UI file. The default suite verifies ownership for all 8,000 claims in the large-save test. Use `npm run test:perf` for the separate save and load timing limits.
+
 ## Unreleased — Wave 2, spatial population and monthly turns
 
 - Keep per-half population profiles when territory changes hands. Use the Inspector to merge them explicitly.

@@ -1,25 +1,19 @@
-// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   fetchLocalReferenceMaps,
   isSupportedImageFile,
   loadImageFromFile,
   loadImageFromUrl,
-} from '../src/map/imageLoader';
-import { createSampleCartographicMap } from '../src/map/sampleMap';
-import {
-  formatGp,
-  formatGpCompact,
-  formatSigned,
-  formatSignedDelta,
-} from '../src/utils/formatters';
+} from '../../src/map/imageLoader';
+import { createSampleCartographicMap } from '../../src/map/sampleMap';
+import { formatGp, formatGpCompact, formatSigned, formatSignedDelta } from '../../src/utils/formatters';
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('createSampleCartographicMap', () => {
-  it('generates a 2400×1600 procedural sample map canvas when 2D context is available', () => {
+describe('canvas fallback', () => {
+  it('renders a fallback canvas or reports a missing 2D context', () => {
     const gradient = { addColorStop: vi.fn() };
     const noop = vi.fn();
     const mockCtx = {
@@ -41,36 +35,26 @@ describe('createSampleCartographicMap', () => {
       createRadialGradient: vi.fn(() => gradient),
       createLinearGradient: vi.fn(() => gradient),
     };
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
-      mockCtx as unknown as CanvasRenderingContext2D,
-    );
+    const context = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(mockCtx as unknown as CanvasRenderingContext2D);
 
     const sample = createSampleCartographicMap();
-    expect(sample.source).toBe('sample');
-    expect(sample.width).toBe(2400);
-    expect(sample.height).toBe(1600);
+    expect(sample).toMatchObject({ source: 'sample', width: 2400, height: 1600 });
     expect(sample.name).toContain('Sample');
     expect(sample.element).toBeInstanceOf(HTMLCanvasElement);
-  });
-
-  it('throws a clear error when 2D canvas context cannot be acquired', () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    context.mockReturnValue(null);
     expect(() => createSampleCartographicMap()).toThrow(/2D canvas context/i);
   });
 });
 
-describe('imageLoader helpers', () => {
-  it('validates supported image files by MIME type and extension', () => {
+describe('image loading', () => {
+  it('filters by extension and MIME type before decoding', async () => {
     expect(isSupportedImageFile(new File(['x'], 'arrat.webp', { type: 'image/webp' }))).toBe(true);
     expect(isSupportedImageFile(new File(['x'], 'arrat.PNG', { type: '' }))).toBe(true);
     expect(isSupportedImageFile(new File(['x'], 'map.svg', { type: '' }))).toBe(true);
-    expect(isSupportedImageFile(new File(['{}'], 'save.json', { type: 'application/json' }))).toBe(
-      false,
-    );
+    expect(isSupportedImageFile(new File(['{}'], 'save.json', { type: 'application/json' }))).toBe(false);
     expect(isSupportedImageFile(new File(['hi'], 'notes.txt', { type: 'text/plain' }))).toBe(false);
-  });
-
-  it('rejects unsupported file formats in loadImageFromFile before creating object URLs', async () => {
     const badFile = new File(['{}'], 'campaign.json', { type: 'application/json' });
     await expect(loadImageFromFile(badFile)).rejects.toThrow(/Unsupported file/i);
   });
@@ -94,9 +78,7 @@ describe('imageLoader helpers', () => {
       globalThis.Image = SuccessImage as unknown as typeof Image;
 
       const loaded = await loadImageFromUrl('/maps/arrat.webp', 'arrat.webp', 'local-reference');
-      expect(loaded.width).toBe(1200);
-      expect(loaded.height).toBe(900);
-      expect(loaded.source).toBe('local-reference');
+      expect(loaded).toMatchObject({ width: 1200, height: 900, source: 'local-reference' });
 
       // Zero-dimension image should reject and invoke revoke()
       class ZeroImage extends SuccessImage {
@@ -107,9 +89,9 @@ describe('imageLoader helpers', () => {
       }
       globalThis.Image = ZeroImage as unknown as typeof Image;
       const revokeZero = vi.fn();
-      await expect(
-        loadImageFromUrl('blob:zero', 'empty.png', 'file', revokeZero),
-      ).rejects.toThrow(/invalid dimensions/i);
+      await expect(loadImageFromUrl('blob:zero', 'empty.png', 'file', revokeZero)).rejects.toThrow(
+        /invalid dimensions/i,
+      );
       expect(revokeZero).toHaveBeenCalledTimes(1);
 
       // Decode failure should reject and invoke revoke()
@@ -123,9 +105,9 @@ describe('imageLoader helpers', () => {
       }
       globalThis.Image = FailingImage as unknown as typeof Image;
       const revokeFail = vi.fn();
-      await expect(
-        loadImageFromUrl('blob:bad', 'corrupt.png', 'file', revokeFail),
-      ).rejects.toThrow(/Failed to decode image/i);
+      await expect(loadImageFromUrl('blob:bad', 'corrupt.png', 'file', revokeFail)).rejects.toThrow(
+        /Failed to decode image/i,
+      );
       expect(revokeFail).toHaveBeenCalledTimes(1);
     } finally {
       globalThis.Image = origImage;
@@ -162,31 +144,27 @@ describe('imageLoader helpers', () => {
   });
 });
 
-describe('shared numeric formatters', () => {
-  it('formats gp, compact gp, signed integers, and signed deltas cleanly', () => {
-    expect(formatGp(Number.NaN)).toBe('0');
-    expect(formatGp(Number.POSITIVE_INFINITY)).toBe('0');
-    expect(formatGp(-0)).toBe('0');
-    expect(formatGp(-0.001)).toBe('0');
-    expect(formatGp(1250)).toBe((1250).toLocaleString());
-    expect(formatGp(12.5)).toBe(
-      (12.5).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-    );
+it('formats gp, compact gp, signed integers, and signed deltas cleanly', () => {
+  expect(formatGp(Number.NaN)).toBe('0');
+  expect(formatGp(Number.POSITIVE_INFINITY)).toBe('0');
+  expect(formatGp(-0)).toBe('0');
+  expect(formatGp(-0.001)).toBe('0');
+  expect(formatGp(1250)).toBe((1250).toLocaleString());
+  expect(formatGp(12.5)).toBe(
+    (12.5).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  );
 
-    expect(formatGpCompact(Number.NaN)).toBe('0 gp');
-    expect(formatGpCompact(1500.4)).toBe(`${(1500).toLocaleString()} gp`);
-    expect(formatGpCompact(42.25)).toBe(
-      `${(42.25).toLocaleString(undefined, { maximumFractionDigits: 2 })} gp`,
-    );
+  expect(formatGpCompact(Number.NaN)).toBe('0 gp');
+  expect(formatGpCompact(1500.4)).toBe(`${(1500).toLocaleString()} gp`);
+  expect(formatGpCompact(42.25)).toBe(`${(42.25).toLocaleString(undefined, { maximumFractionDigits: 2 })} gp`);
 
-    expect(formatSigned(0)).toBe('+0');
-    expect(formatSigned(-0)).toBe('+0');
-    expect(formatSigned(3)).toBe('+3');
-    expect(formatSigned(-2)).toBe('-2');
+  expect(formatSigned(0)).toBe('+0');
+  expect(formatSigned(-0)).toBe('+0');
+  expect(formatSigned(3)).toBe('+3');
+  expect(formatSigned(-2)).toBe('-2');
 
-    expect(formatSignedDelta(0, ' fam')).toBe('0 fam');
-    expect(formatSignedDelta(-0.04, ' gp')).toBe('0 gp');
-    expect(formatSignedDelta(12.34, ' gp')).toBe('+12.3 gp');
-    expect(formatSignedDelta(-5, '%')).toBe('-5%');
-  });
+  expect(formatSignedDelta(0, ' fam')).toBe('0 fam');
+  expect(formatSignedDelta(-0.04, ' gp')).toBe('0 gp');
+  expect(formatSignedDelta(12.34, ' gp')).toBe('+12.3 gp');
+  expect(formatSignedDelta(-5, '%')).toBe('-5%');
 });

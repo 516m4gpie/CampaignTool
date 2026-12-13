@@ -133,11 +133,19 @@ The bottom-left HUD displays live image pixel coordinates, hovered axial hex coo
 ## Testing & Verification
 
 ```bash
-npm run lint        # ESLint (TypeScript + React Hooks rules)
-npm run typecheck   # Strict TypeScript check (with noUncheckedIndexedAccess)
-npm test            # Unit, simulation & React UI tests (Vitest)
-npm run build       # Production typecheck + code-split bundle verification
+npm run lint                  # ESLint (TypeScript + React Hooks rules)
+npm run typecheck             # Strict TypeScript check (with noUncheckedIndexedAccess)
+npm test                      # Full suite
+npm test -- --project core    # Rules, persistence, geometry and simulation
+npm test -- --project ui      # React and DOM workflows in happy-dom
+npm test -- spatialPopulation # Run a single feature suite
+npm run test:perf             # Isolated save/load timing check
+npm run build                 # Production typecheck + code-split bundle verification
 ```
+
+The full suite checks an 8,000-claim save and reload for correctness. Run `npm run test:perf` separately to check the 150 ms budget for each operation on an idle machine.
+
+Vitest reuses workers for core tests. Create fresh mutable data in each test and restore clocks and mocks after use. Tests that touch browser globals belong under `tests/ui/`, where each file gets an isolated happy-dom environment. Shared map and population builders live in `tests/fixtures.ts`.
 
 ---
 

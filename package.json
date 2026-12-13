@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests vite.config.ts",
     "test": "vitest run",
+    "test:perf": "vitest run tests/autosave.test.ts -t 8,000 --mode performance --maxWorkers=1 --silent=false",
     "test:watch": "vitest"
   },
   "dependencies": {

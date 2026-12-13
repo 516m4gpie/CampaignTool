@@ -1,24 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createDefaultHexRecord,
-  createEmptyMultiscaleLayers,
-  hexKey,
-  type HexRecord,
-  type MultiscaleHexLayers,
-} from '../src/campaign/hexData';
-import type { SettlementRecord } from '../src/campaign/worldEntities';
-import {
-  ARRAT_DEFAULT_CALIBRATION,
-  ARRAT_DEFAULT_HEX_GRID,
-  hexToImagePoint,
-} from '../src/geometry/hexGrid';
+import { createEmptyMultiscaleLayers, type MultiscaleHexLayers } from '../src/campaign/hexData';
+import { type SettlementRecord } from '../src/campaign/worldEntities';
+import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../src/geometry/hexGrid';
 import { gridConfigForResolution } from '../src/geometry/multiscale';
-import {
-  assignTerritoryPieces,
-  type DomainClassification,
-  type DomainRecord,
-  type DomainTerritoryPiece,
-} from '../src/politics/domains';
+import { assignTerritoryPieces, type DomainTerritoryPiece } from '../src/politics/domains';
 import {
   ACKS_II_DEFAULT_GROWTH_LIMITS,
   C1028_DEFAULT_GROWTH_LIMITS,
@@ -44,6 +29,7 @@ import {
   raceCompositionFromCounts,
   raceCountsFromComposition,
   resolveChurchSplit,
+  sampleInheritedDemographicsForHex,
   scaleSerfdomCounts,
   serfdomCountsFromShares,
   splitWholeDemographicsToHalves,
@@ -52,170 +38,76 @@ import {
   type RaceComposition,
   type RuralDemographicProfile,
 } from '../src/simulation/demographics';
+import { DEFAULT_DEMOGRAPHIC_RULES, isDefaultHumanRaceComposition } from '../src/simulation/demographicTypes';
+import { computeDomainEconomies } from '../src/simulation/economy';
+import {
+  arratGrid,
+  cell,
+  eastHalf,
+  fiscalDomain,
+  geometry,
+  makeDomain,
+  makeHex,
+  makeSettlement,
+  serfdom,
+  simulationWorld,
+  westHalf,
+} from './fixtures';
 
 const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
 const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
+const DEMO_RULES = createDefaultDemographicRules();
 
-function makeDomain(
-  id: string,
-  name: string,
-  classification: DomainClassification = 'civilized',
-): DomainRecord {
-  return {
-    id,
-    name,
-    kind: 'barony',
-    customKindLabel: '',
-    classification,
-    color: '#c94c4c',
-    seatSettlementId: null,
-    tags: [],
-    notes: '',
-  };
-}
-
-function makeHex(
-  q: number,
-  r: number,
-  overrides: Partial<HexRecord> = {},
-): HexRecord {
-  return {
-    ...createDefaultHexRecord({ q, r }),
-    ...overrides,
-  };
-}
-
-function makeSettlement(
-  id: string,
-  x: number,
-  y: number,
-  urbanFamilies: number,
-  extra: Partial<SettlementRecord> = {},
-): SettlementRecord {
-  return {
-    id,
-    name: id,
-    x,
-    y,
-    settlementType: 'village',
-    urbanFamilies,
-    marketClassOverride: null,
-    isFortified: false,
-    source: 'manual',
-    tags: [],
-    notes: '',
-    ...extra,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// 1. Carrying Capacity & Littoral Bonus (RULES.md §3.4–3.5)
-// ---------------------------------------------------------------------------
-
-describe('Carrying Capacity & Littoral Bonus', () => {
-  it('computes base caps for Outlands/Borderlands/Civilized across C1028 and ACKS II presets', () => {
-    const emptyLayers = createEmptyMultiscaleLayers();
-    const c1028Rules = createDefaultDemographicRules();
-    const acksRules: DemographicRulesConfig = {
-      ...createDefaultDemographicRules(),
-      growthLimitsPer6Mi: { ...ACKS_II_DEFAULT_GROWTH_LIMITS },
-    };
-
-    const cases: Array<{ cls: DomainClassification; c1028: number; acks: number }> = [
-      { cls: 'outlands', c1028: C1028_DEFAULT_GROWTH_LIMITS.outlands, acks: ACKS_II_DEFAULT_GROWTH_LIMITS.outlands },
-      { cls: 'borderlands', c1028: C1028_DEFAULT_GROWTH_LIMITS.borderlands, acks: ACKS_II_DEFAULT_GROWTH_LIMITS.borderlands },
-      { cls: 'civilized', c1028: C1028_DEFAULT_GROWTH_LIMITS.civilized, acks: ACKS_II_DEFAULT_GROWTH_LIMITS.civilized },
-    ];
-
-    for (const c of cases) {
-      const dom = makeDomain(`dom-${c.cls}`, c.cls, c.cls);
-      const territories = assignTerritoryPieces([], dom.id, [
-        { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-      ]);
-      const hex = makeHex(0, 0, { civilized: c.cls === 'civilized' });
-
-      const capC1028 = computeHexCarryingCapacity({
-        coord: { q: 0, r: 0 },
-        resolution: 6,
-        hexRecord: hex,
-        hexLayers: emptyLayers,
+describe('carrying capacity', () => {
+  it('computes both rule presets by classification and scales capacity by area', () => {
+    expect(Object.isFrozen(DEFAULT_DEMOGRAPHIC_RULES)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_DEMOGRAPHIC_RULES.growthLimitsPer6Mi)).toBe(true);
+    const standard = createDefaultDemographicRules();
+    const acks = { ...standard, growthLimitsPer6Mi: { ...ACKS_II_DEFAULT_GROWTH_LIMITS } };
+    const base = { ...geometry, coord: { q: 0, r: 0 }, hexLayers: createEmptyMultiscaleLayers() };
+    for (const classification of ['outlands', 'borderlands', 'civilized'] as const) {
+      const dom = makeDomain('dom-' + classification, classification, { classification });
+      const claim = {
+        ...base,
+        resolution: 6 as const,
         domains: [dom],
-        territories,
-        baseConfig: BASE_GRID,
-        calibration: CALIBRATION,
-        rules: c1028Rules,
+        territories: assignTerritoryPieces([], dom.id, [cell(6)]),
+        hexRecord: makeHex(0, 0, { civilized: classification === 'civilized' }),
+      };
+      for (const [rules, limits] of [
+        [standard, C1028_DEFAULT_GROWTH_LIMITS],
+        [acks, ACKS_II_DEFAULT_GROWTH_LIMITS],
+      ] as const) {
+        const max = limits[classification];
+        expect
+          .soft(computeHexCarryingCapacity({ ...claim, rules }), classification)
+          .toMatchObject({
+            classification,
+            classificationSource: 'domain',
+            computedMaxRuralFamilies: max,
+            effectiveMaxRuralFamilies: max,
+          });
+      }
+    }
+    for (const [resolution, area, capacity] of [
+      [6, 1, 1400],
+      [3, 0.25, 350],
+      [1, 1 / 36, 38.89],
+    ] as const) {
+      const cap = computeHexCarryingCapacity({
+        ...base,
+        resolution,
+        hexRecord: makeHex(0, 0, { civilized: true }),
+        domains: [],
+        territories: [],
+        rules: standard,
       });
-      expect(capC1028.classification).toBe(c.cls);
-      expect(capC1028.classificationSource).toBe('domain');
-      expect(capC1028.computedMaxRuralFamilies).toBe(c.c1028);
-      expect(capC1028.effectiveMaxRuralFamilies).toBe(c.c1028);
-
-      const capAcks = computeHexCarryingCapacity({
-        coord: { q: 0, r: 0 },
-        resolution: 6,
-        hexRecord: hex,
-        hexLayers: emptyLayers,
-        domains: [dom],
-        territories,
-        baseConfig: BASE_GRID,
-        calibration: CALIBRATION,
-        rules: acksRules,
-      });
-      expect(capAcks.computedMaxRuralFamilies).toBe(c.acks);
-      expect(capAcks.effectiveMaxRuralFamilies).toBe(c.acks);
+      expect.soft(cap.areaScaleFactor, resolution + ' mi').toBeCloseTo(area, 10);
+      expect.soft(cap.computedMaxRuralFamilies, resolution + ' mi').toBe(capacity);
     }
   });
 
-  it('scales area accurately for 6-mi (1), 3-mi (1/4), and 1-mi (1/36) resolutions', () => {
-    const emptyLayers = createEmptyMultiscaleLayers();
-    const rules = createDefaultDemographicRules();
-    const hex = makeHex(0, 0, { civilized: true });
-
-    const cap6 = computeHexCarryingCapacity({
-      coord: { q: 0, r: 0 },
-      resolution: 6,
-      hexRecord: hex,
-      hexLayers: emptyLayers,
-      domains: [],
-      territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      rules,
-    });
-    const cap3 = computeHexCarryingCapacity({
-      coord: { q: 0, r: 0 },
-      resolution: 3,
-      hexRecord: hex,
-      hexLayers: emptyLayers,
-      domains: [],
-      territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      rules,
-    });
-    const cap1 = computeHexCarryingCapacity({
-      coord: { q: 0, r: 0 },
-      resolution: 1,
-      hexRecord: hex,
-      hexLayers: emptyLayers,
-      domains: [],
-      territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
-      rules,
-    });
-
-    expect(cap6.areaScaleFactor).toBe(1);
-    expect(cap6.computedMaxRuralFamilies).toBe(1400);
-
-    expect(cap3.areaScaleFactor).toBe(0.25);
-    expect(cap3.computedMaxRuralFamilies).toBe(350);
-
-    expect(cap1.areaScaleFactor).toBeCloseTo(1 / 36, 10);
-    expect(cap1.computedMaxRuralFamilies).toBe(Math.round((1400 / 36) * 100) / 100);
-  });
-
-  it('applies littoral water bonus (+1 hex-limit per adjacent water hex) only when enabled', () => {
+  it('counts distinct littoral neighbors on land', () => {
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi['0,0'] = makeHex(0, 0, { civilized: true, terrain: 'farmland' });
     // Mark 2 adjacent axial neighbors as water
@@ -224,39 +116,34 @@ describe('Carrying Capacity & Littoral Bonus', () => {
     layers.hexes6mi['-1,0'] = makeHex(-1, 0, { terrain: 'plains' });
 
     expect(getAxialNeighbors({ q: 0, r: 0 })).toHaveLength(6);
-    expect(
-      countAdjacentFishableWaterHexes({ q: 0, r: 0 }, 6, layers, BASE_GRID, CALIBRATION),
-    ).toBe(2);
+    expect(countAdjacentFishableWaterHexes({ q: 0, r: 0 }, 6, layers, ...arratGrid)).toBe(2);
 
     const rulesOff = createDefaultDemographicRules(); // enableLittoralWaterBonus = false
     const capOff = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexRecord: layers.hexes6mi['0,0'],
       hexLayers: layers,
       domains: [],
       territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules: rulesOff,
     });
-    expect(capOff.adjacentWaterHexCount).toBe(2);
-    expect(capOff.littoralBonusHexUnits).toBe(0);
-    expect(capOff.computedMaxRuralFamilies).toBe(1400);
+    expect(capOff).toMatchObject({
+      adjacentWaterHexCount: 2,
+      littoralBonusHexUnits: 0,
+      computedMaxRuralFamilies: 1400,
+    });
 
-    const rulesOn: DemographicRulesConfig = {
-      ...rulesOff,
-      enableLittoralWaterBonus: true,
-    };
+    const rulesOn: DemographicRulesConfig = { ...rulesOff, enableLittoralWaterBonus: true };
     const capOn = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexRecord: layers.hexes6mi['0,0'],
       hexLayers: layers,
       domains: [],
       territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules: rulesOn,
     });
     expect(capOn.adjacentWaterHexCount).toBe(2);
@@ -264,7 +151,7 @@ describe('Carrying Capacity & Littoral Bonus', () => {
     expect(capOn.computedMaxRuralFamilies).toBe(1400 * 3); // 1 + 2 adjacent water hexes
   });
 
-  it('applies major river multiplier, minerFamilies deduction, water hex = 0, and GM override preserving computed cap', () => {
+  it('accounts for rivers, miners, water and local overrides', () => {
     const emptyLayers = createEmptyMultiscaleLayers();
     const baseRules = createDefaultDemographicRules();
 
@@ -272,40 +159,34 @@ describe('Carrying Capacity & Littoral Bonus', () => {
     const riverHex = makeHex(0, 0, {
       civilized: true,
       hasRiver: true,
-      demographics: {
-        ...createDefaultHexDemographics(500),
-        minerFamilies: 100,
-      },
+      demographics: { ...createDefaultHexDemographics(500), minerFamilies: 100 },
     });
 
     const capDefaultRiver = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexRecord: riverHex,
       hexLayers: emptyLayers,
       domains: [],
       territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules: baseRules,
     });
-    expect(capDefaultRiver.riverMultiplier).toBe(1);
-    expect(capDefaultRiver.minerFamiliesDeducted).toBe(100);
-    expect(capDefaultRiver.computedMaxRuralFamilies).toBe(1300);
+    expect(capDefaultRiver).toMatchObject({
+      riverMultiplier: 1,
+      minerFamiliesDeducted: 100,
+      computedMaxRuralFamilies: 1300,
+    });
 
-    const customRiverRules: DemographicRulesConfig = {
-      ...baseRules,
-      majorRiverCapMultiplier: 1.5,
-    };
+    const customRiverRules: DemographicRulesConfig = { ...baseRules, majorRiverCapMultiplier: 1.5 };
     const capCustomRiver = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexRecord: riverHex,
       hexLayers: emptyLayers,
       domains: [],
       territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules: customRiverRules,
     });
     expect(capCustomRiver.riverMultiplier).toBe(1.5);
@@ -314,20 +195,16 @@ describe('Carrying Capacity & Littoral Bonus', () => {
     // Miners exceeding cap clamps computed cap to 0
     const heavyMineHex = makeHex(1, 0, {
       civilized: false,
-      demographics: {
-        ...createDefaultHexDemographics(0),
-        minerFamilies: 500,
-      },
+      demographics: { ...createDefaultHexDemographics(0), minerFamilies: 500 },
     });
     const capClamped = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 1, r: 0 },
       resolution: 6,
       hexRecord: heavyMineHex,
       hexLayers: emptyLayers,
       domains: [],
       territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules: baseRules,
     });
     expect(capClamped.computedMaxRuralFamilies).toBe(0);
@@ -335,52 +212,45 @@ describe('Carrying Capacity & Littoral Bonus', () => {
     // Water hex has computed cap = 0, but GM maxRuralFamiliesOverride still works and preserves computed = 0
     const waterHex = makeHex(2, 0, {
       terrain: 'water',
-      demographics: {
-        ...createDefaultHexDemographics(0),
-        maxRuralFamiliesOverride: 250,
-      },
+      demographics: { ...createDefaultHexDemographics(0), maxRuralFamiliesOverride: 250 },
     });
     const capWater = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 2, r: 0 },
       resolution: 6,
       hexRecord: waterHex,
       hexLayers: emptyLayers,
       domains: [],
       territories: [],
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules: baseRules,
     });
-    expect(capWater.isWaterHex).toBe(true);
-    expect(capWater.computedMaxRuralFamilies).toBe(0);
-    expect(capWater.isOverridden).toBe(true);
-    expect(capWater.effectiveMaxRuralFamilies).toBe(250);
+    expect(capWater).toMatchObject({
+      isWaterHex: true,
+      computedMaxRuralFamilies: 0,
+      isOverridden: true,
+      effectiveMaxRuralFamilies: 250,
+    });
   });
 
-  it('respects classification priority (hex_override > domain > civilized_default) and averages differing half-owner classifications', () => {
+  it('prefers explicit classification over ownership and terrain', () => {
     const emptyLayers = createEmptyMultiscaleLayers();
     const rules = createDefaultDemographicRules();
-    const domCiv = makeDomain('d-civ', 'Civ', 'civilized');
-    const domOut = makeDomain('d-out', 'Out', 'outlands');
+    const domCiv = makeDomain('d-civ', 'Civ');
+    const domOut = makeDomain('d-out', 'Out', { classification: 'outlands' });
 
     let territories: DomainTerritoryPiece[] = [];
-    territories = assignTerritoryPieces(territories, domCiv.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'negative' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domOut.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'positive' } },
-    ]);
+    territories = assignTerritoryPieces(territories, domCiv.id, [cell(6, 0, 0, westHalf)]);
+    territories = assignTerritoryPieces(territories, domOut.id, [cell(6, 0, 0, eastHalf)]);
 
     const hexNoOverride = makeHex(0, 0, { civilized: false });
     const capHalfAvg = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexRecord: hexNoOverride,
       hexLayers: emptyLayers,
       domains: [domCiv, domOut],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules,
     });
     expect(capHalfAvg.classificationSource).toBe('domain');
@@ -390,144 +260,188 @@ describe('Carrying Capacity & Littoral Bonus', () => {
 
     // Explicit hex classificationOverride beats domain
     const hexWithOverride = makeHex(0, 0, {
-      demographics: {
-        ...createDefaultHexDemographics(0),
-        classificationOverride: 'borderlands',
-      },
+      demographics: { ...createDefaultHexDemographics(0), classificationOverride: 'borderlands' },
     });
     const capOverride = computeHexCarryingCapacity({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexRecord: hexWithOverride,
       hexLayers: emptyLayers,
       domains: [domCiv, domOut],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules,
     });
-    expect(capOverride.classificationSource).toBe('hex_override');
-    expect(capOverride.classification).toBe('borderlands');
-    expect(capOverride.computedMaxRuralFamilies).toBe(700);
+    expect(capOverride).toMatchObject({
+      classificationSource: 'hex_override',
+      classification: 'borderlands',
+      computedMaxRuralFamilies: 700,
+    });
+  });
+
+  it('replaces land capacity with water at finer scales', () => {
+    const dom = makeDomain('d-civ', 'Heartland');
+    const territories = assignTerritoryPieces([], dom.id, [cell(6)]);
+
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi['0,0'] = makeHex(0, 0, { civilized: true, terrain: 'farmland' });
+    // Centered 3-mi hex edited to Water (0 capacity) with no demographics or 3-mi territory
+    layers.hexes3mi['0,0'] = makeHex(0, 0, { terrain: 'water' });
+
+    const fineInsp = inspectHexDemographics({
+      ...geometry,
+      coord: { q: 0, r: 0 },
+      resolution: 3,
+      hexLayers: layers,
+      domains: [dom],
+      territories,
+      rules: DEMO_RULES,
+    });
+    expect(fineInsp.cap.effectiveMaxRuralFamilies).toBe(0);
+
+    const domSummary = computeDomainDemographics([dom], territories, [], layers, ...arratGrid, DEMO_RULES).get(
+      dom.id,
+    )!;
+    const regional = computeRegionalDemographicsSummary([dom], territories, [], layers, ...arratGrid, DEMO_RULES);
+
+    expect(domSummary.ruralCarryingCapacity).toBeCloseTo(1050, 6);
+    expect(regional.ruralCarryingCapacity).toBeCloseTo(1050, 6);
+  });
+
+  it('limits a fine classification to its claimed side', () => {
+    const domCiv = makeDomain('d-civ', 'Heartland');
+    const domOut = makeDomain('d-out', 'Wild Marches', { classification: 'outlands' });
+
+    let territories: DomainTerritoryPiece[] = [];
+    territories = assignTerritoryPieces(territories, domCiv.id, [cell(6)]);
+    territories = assignTerritoryPieces(territories, domOut.id, [cell(3, 0, 0, westHalf)]);
+
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi['0,0'] = makeHex(0, 0, { civilized: true, terrain: 'farmland' });
+
+    const summaries = computeDomainDemographics(
+      [domCiv, domOut],
+      territories,
+      [],
+      layers,
+      ...arratGrid,
+      DEMO_RULES,
+    );
+    const regional = computeRegionalDemographicsSummary(
+      [domCiv, domOut],
+      territories,
+      [],
+      layers,
+      ...arratGrid,
+      DEMO_RULES,
+    );
+
+    // Outlands owns 1/8 of 6-mi hex -> 340 / 8 = 42.5
+    expect(summaries.get(domOut.id)!.ruralCarryingCapacity).toBeCloseTo(42.5, 6);
+    // Civilized still owns 7/8 of 6-mi hex -> 1,400 * 7 / 8 = 1,225
+    expect(summaries.get(domCiv.id)!.ruralCarryingCapacity).toBeCloseTo(1225, 6);
+    expect(regional.ruralCarryingCapacity).toBeCloseTo(1267.5, 6);
+
+    // Fine inspector on the lone half-claimed 3-mi hex averages both halves: 42.5 + 175 = 217.5
+    const fineInsp = inspectHexDemographics({
+      ...geometry,
+      coord: { q: 0, r: 0 },
+      resolution: 3,
+      hexLayers: layers,
+      domains: [domCiv, domOut],
+      territories,
+      rules: DEMO_RULES,
+    });
+    expect(fineInsp.cap.effectiveMaxRuralFamilies).toBeCloseTo(217.5, 6);
+  });
+
+  it('checks each customized half against its own cap', () => {
+    const domA = fiscalDomain({ id: 'dom-a', name: 'Barony A', classification: 'civilized' });
+    let territories = assignTerritoryPieces([], domA.id, [cell(6, 0, 0, westHalf)]);
+    territories = assignTerritoryPieces(territories, domA.id, [cell(6, 0, 0, eastHalf)]);
+
+    const layers = createEmptyMultiscaleLayers();
+    const baseDemo = createDefaultHexDemographics(900);
+    const halves = splitWholeDemographicsToHalves(baseDemo.whole, 'vertical', 'round');
+    layers.hexes6mi['0,0'] = makeHex(0, 0, {
+      terrain: 'farmland',
+      civilized: true,
+      demographics: {
+        ...baseDemo,
+        halfOverrides: {
+          axis: 'vertical',
+          negative: { ...halves.negative, ruralFamilies: 100 }, // under 700 cap
+          positive: { ...halves.positive, ruralFamilies: 850 }, // over 700 cap!
+        },
+      },
+    });
+
+    const summary = computeDomainDemographics([domA], territories, [], layers, ...arratGrid, DEMO_RULES).get(
+      domA.id,
+    )!;
+    expect(summary.warnings.some((w) => w.includes('exceeds half-hex cap'))).toBe(true);
   });
 });
 
-// ---------------------------------------------------------------------------
-// 2. Freedom Morale & Deterministic Serfdom Normalization (RULES.md §3.7)
-// ---------------------------------------------------------------------------
-
-describe('Serfdom Normalization & Freedom Morale Boundaries', () => {
-  it('handles N = 0 cleanly with null averageFreedom and moraleModifier (never NaN)', () => {
-    const res = computeFreedomMorale({
-      full_serf: 0,
-      two_thirds_serf: 0,
-      one_third_serf: 0,
-      freeholder: 0,
+describe('household composition', () => {
+  it('scores freedom at the exact integer thresholds and handles empty estates', () => {
+    const res = computeFreedomMorale(serfdom({}));
+    expect(res).toMatchObject({
+      totalFamilies: 0,
+      weightedNumerator: 0,
+      weightedDenominator: 0,
+      averageFreedom: null,
+      moraleModifier: null,
     });
-    expect(res.totalFamilies).toBe(0);
-    expect(res.weightedNumerator).toBe(0);
-    expect(res.weightedDenominator).toBe(0);
-    expect(res.averageFreedom).toBeNull();
-    expect(res.moraleModifier).toBeNull();
     expect(Number.isNaN(res.averageFreedom)).toBe(false);
-  });
-
-  it('enforces exact integer morale boundaries at W = N-1 (+0), W = N (+1), W = 2N-1 (+1), W = 2N (+2)', () => {
     // N = 100
     // W = 99 (= N - 1): 1 full_serf (0) + 99 two_thirds_serf (1) => W = 99 < 100 => +0
-    const mBelowOneThird = computeFreedomMorale({
-      full_serf: 1,
-      two_thirds_serf: 99,
-      one_third_serf: 0,
-      freeholder: 0,
-    });
-    expect(mBelowOneThird.weightedNumerator).toBe(99);
-    expect(mBelowOneThird.weightedDenominator).toBe(300);
-    expect(mBelowOneThird.moraleModifier).toBe(0);
+    const mBelowOneThird = computeFreedomMorale(serfdom({ full_serf: 1, two_thirds_serf: 99 }));
+    expect(mBelowOneThird).toMatchObject({ weightedNumerator: 99, weightedDenominator: 300, moraleModifier: 0 });
 
     // W = 100 (= N): 100 two_thirds_serf => W = 100 => exact 1/3 => +1
-    const mAtOneThird = computeFreedomMorale({
-      full_serf: 0,
-      two_thirds_serf: 100,
-      one_third_serf: 0,
-      freeholder: 0,
-    });
+    const mAtOneThird = computeFreedomMorale(serfdom({ two_thirds_serf: 100 }));
     expect(mAtOneThird.weightedNumerator).toBe(100);
     expect(mAtOneThird.moraleModifier).toBe(1);
 
     // W = 199 (= 2N - 1): 1 two_thirds_serf (1) + 99 one_third_serf (2) => W = 199 < 200 => +1
-    const mBelowTwoThirds = computeFreedomMorale({
-      full_serf: 0,
-      two_thirds_serf: 1,
-      one_third_serf: 99,
-      freeholder: 0,
-    });
+    const mBelowTwoThirds = computeFreedomMorale(serfdom({ two_thirds_serf: 1, one_third_serf: 99 }));
     expect(mBelowTwoThirds.weightedNumerator).toBe(199);
     expect(mBelowTwoThirds.moraleModifier).toBe(1);
 
     // W = 200 (= 2N): 100 one_third_serf => W = 200 => exact 2/3 => +2
-    const mAtTwoThirds = computeFreedomMorale({
-      full_serf: 0,
-      two_thirds_serf: 0,
-      one_third_serf: 100,
-      freeholder: 0,
-    });
+    const mAtTwoThirds = computeFreedomMorale(serfdom({ one_third_serf: 100 }));
     expect(mAtTwoThirds.weightedNumerator).toBe(200);
     expect(mAtTwoThirds.moraleModifier).toBe(2);
 
     // Test exact 1/3 and 2/3 with fractional polygon-weighted counts (e.g. scaled by 1/36)
-    const fracOneThird = computeFreedomMorale(
-      scaleSerfdomCounts(
-        { full_serf: 0, two_thirds_serf: 100, one_third_serf: 0, freeholder: 0 },
-        1 / 36,
-      ),
-    );
+    const fracOneThird = computeFreedomMorale(scaleSerfdomCounts(serfdom({ two_thirds_serf: 100 }), 1 / 36));
     expect(fracOneThird.moraleModifier).toBe(1);
 
-    const fracTwoThirds = computeFreedomMorale(
-      scaleSerfdomCounts(
-        { full_serf: 0, two_thirds_serf: 0, one_third_serf: 100, freeholder: 0 },
-        1 / 36,
-      ),
-    );
+    const fracTwoThirds = computeFreedomMorale(scaleSerfdomCounts(serfdom({ one_third_serf: 100 }), 1 / 36));
     expect(fracTwoThirds.moraleModifier).toBe(2);
   });
 
-  it('normalizes serfdom counts deterministically using Hamilton apportionment and SERFDOM_CATEGORIES tie-break', () => {
+  it('preserves integer totals under proportional rounding', () => {
     // Empty/zero input defaults to all full_serf
-    expect(normalizeSerfdomCounts(null, 50)).toEqual({
-      full_serf: 50,
-      two_thirds_serf: 0,
-      one_third_serf: 0,
-      freeholder: 0,
-    });
-    expect(normalizeSerfdomCounts({ full_serf: -10, freeholder: Number.NaN }, 25)).toEqual({
-      full_serf: 25,
-      two_thirds_serf: 0,
-      one_third_serf: 0,
-      freeholder: 0,
-    });
+    expect(normalizeSerfdomCounts(null, 50)).toEqual(serfdom({ full_serf: 50 }));
+    expect(normalizeSerfdomCounts({ full_serf: -10, freeholder: Number.NaN }, 25)).toEqual(
+      serfdom({ full_serf: 25 }),
+    );
 
     // Equal 4-way split of 10 -> [2.5, 2.5, 2.5, 2.5] -> tie-break by SERFDOM_CATEGORIES order => [3, 3, 2, 2]
     const eq10 = serfdomCountsFromShares(
       { full_serf: 1, two_thirds_serf: 1, one_third_serf: 1, freeholder: 1 },
       10,
     );
-    expect(eq10).toEqual({
-      full_serf: 3,
-      two_thirds_serf: 3,
-      one_third_serf: 2,
-      freeholder: 2,
-    });
+    expect(eq10).toEqual({ full_serf: 3, two_thirds_serf: 3, one_third_serf: 2, freeholder: 2 });
 
     // Sum invariant across arbitrary weights
     const scaled = normalizeSerfdomCounts(
       { full_serf: 3, two_thirds_serf: 7, one_third_serf: 11, freeholder: 5 },
       100,
     );
-    expect(
-      scaled.full_serf + scaled.two_thirds_serf + scaled.one_third_serf + scaled.freeholder,
-    ).toBe(100);
+    expect(scaled.full_serf + scaled.two_thirds_serf + scaled.one_third_serf + scaled.freeholder).toBe(100);
 
     // Component addition
     expect(addSerfdomCounts(eq10, scaled)).toEqual({
@@ -537,14 +451,8 @@ describe('Serfdom Normalization & Freedom Morale Boundaries', () => {
       freeholder: eq10.freeholder + scaled.freeholder,
     });
   });
-});
 
-// ---------------------------------------------------------------------------
-// 3. Church / Ecclesiastical Estates (RULES.md §3.7)
-// ---------------------------------------------------------------------------
-
-describe('Church Estates & Secular Revenue vs Pooled Morale Views', () => {
-  it('supports percent vs families mode, rounding modes, IEEE-754 stability, and clamping', () => {
+  it('converts between percentages and church counts with each rounding policy', () => {
     // IEEE-754 boundary cases: 100 * 0.14 = 14.000000000000002, 100 * 0.29 = 28.999999999999996
     expect(applyRoundingMode((100 * 14) / 100, 'ceil')).toBe(14);
     expect(applyRoundingMode((100 * 29) / 100, 'floor')).toBe(29);
@@ -582,62 +490,39 @@ describe('Church Estates & Secular Revenue vs Pooled Morale Views', () => {
     expect(clampedLow.secularFamilies).toBe(80);
   });
 
-  it('maintains independent church serfdom, pooled morale view, and secular-revenue freeholder view with zero double counting', () => {
+  it('separates the church ledger from secular morale', () => {
     // 100 rural families: 60 secular (all full serfs), 40 church (all freeholders)
     const profile: RuralDemographicProfile = {
       ruralFamilies: 100,
       churchMode: 'families',
       churchSharePct: 40,
       churchFamilies: 40,
-      secularSerfdom: { full_serf: 60, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
-      churchSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 40 },
+      secularSerfdom: serfdom({ full_serf: 60 }),
+      churchSerfdom: serfdom({ freeholder: 40 }),
       raceComposition: normalizeRaceComposition(null),
     };
 
     const split = resolveChurchSplit(profile);
-    expect(split.ruralFamilies).toBe(100);
-    expect(split.secularFamilies).toBe(60);
-    expect(split.churchFamilies).toBe(40);
+    expect(split).toMatchObject({ ruralFamilies: 100, secularFamilies: 60, churchFamilies: 40 });
     expect(split.effectiveChurchSharePct).toBeCloseTo(40, 8);
 
     // Pooled serfdom includes church peasants' actual statuses (60 full, 40 free => W = 120 / 300 = 0.4 => +1 morale)
-    expect(split.pooledSerfdom).toEqual({
-      full_serf: 60,
-      two_thirds_serf: 0,
-      one_third_serf: 0,
-      freeholder: 40,
-    });
+    expect(split.pooledSerfdom).toEqual(serfdom({ full_serf: 60, freeholder: 40 }));
     expect(computeFreedomMorale(split.pooledSerfdom).moraleModifier).toBe(1);
 
     // Now test when church peasants are FULL SERFS on church estates!
     // Secular: 60 full serfs; Church: 40 full serfs.
     // Pooled morale uses actual status => 100 full serfs (+0 morale).
     // Secular revenue view treats 40 church families as functional freeholders => 60 full_serf + 40 freeholder = 100 (NO double count!).
-    const churchSerfsProfile: RuralDemographicProfile = {
-      ...profile,
-      churchSerfdom: { full_serf: 40, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
-    };
+    const churchSerfsProfile: RuralDemographicProfile = { ...profile, churchSerfdom: serfdom({ full_serf: 40 }) };
     const split2 = resolveChurchSplit(churchSerfsProfile);
-    expect(split2.pooledSerfdom).toEqual({
-      full_serf: 100,
-      two_thirds_serf: 0,
-      one_third_serf: 0,
-      freeholder: 0,
-    });
+    expect(split2.pooledSerfdom).toEqual(serfdom({ full_serf: 100 }));
     expect(computeFreedomMorale(split2.pooledSerfdom).moraleModifier).toBe(0);
-    expect(split2.secularRevenueView.secularLordSerfdom).toEqual({
-      full_serf: 60,
-      two_thirds_serf: 0,
-      one_third_serf: 0,
-      freeholder: 0,
-    });
+    expect(split2.secularRevenueView.secularLordSerfdom).toEqual(serfdom({ full_serf: 60 }));
     expect(split2.secularRevenueView.churchAsSecularFreeholders).toBe(40);
-    expect(split2.secularRevenueView.effectiveSecularTaxSerfdom).toEqual({
-      full_serf: 60,
-      two_thirds_serf: 0,
-      one_third_serf: 0,
-      freeholder: 40,
-    });
+    expect(split2.secularRevenueView.effectiveSecularTaxSerfdom).toEqual(
+      serfdom({ full_serf: 60, freeholder: 40 }),
+    );
     const revSum =
       split2.secularRevenueView.effectiveSecularTaxSerfdom.full_serf +
       split2.secularRevenueView.effectiveSecularTaxSerfdom.two_thirds_serf +
@@ -645,20 +530,13 @@ describe('Church Estates & Secular Revenue vs Pooled Morale Views', () => {
       split2.secularRevenueView.effectiveSecularTaxSerfdom.freeholder;
     expect(revSum).toBe(100);
   });
-});
 
-// ---------------------------------------------------------------------------
-// 4. Racial / Ancestry Composition (RULES.md §3.6)
-// ---------------------------------------------------------------------------
+  it('normalizes incomplete race shares and combines duplicates', () => {
+    expect(isDefaultHumanRaceComposition({ humans: 100 - 1e-9, elves: 1e-9, dwarves: 0, halflings: 0 })).toBe(
+      true,
+    );
 
-describe('Racial Composition Normalization, Weighted Merge & Round-Trip', () => {
-  it('defaults null/empty/negative inputs to 100% Human and dedupes/cleans custom races', () => {
-    expect(normalizeRaceComposition(null)).toEqual({
-      humans: 100,
-      elves: 0,
-      dwarves: 0,
-      halflings: 0,
-    });
+    expect(normalizeRaceComposition(null)).toEqual({ humans: 100, elves: 0, dwarves: 0, halflings: 0 });
     expect(normalizeRaceComposition({ humans: -5, elves: Number.NaN })).toEqual({
       humans: 100,
       elves: 0,
@@ -677,9 +555,7 @@ describe('Racial Composition Normalization, Weighted Merge & Round-Trip', () => 
         { id: 'orcs', label: 'Orcs', pct: 0 },
       ],
     });
-    expect(cleaned.humans).toBe(60);
-    expect(cleaned.elves).toBe(20);
-    expect(cleaned.halflings).toBe(0);
+    expect(cleaned).toMatchObject({ humans: 60, elves: 20, halflings: 0 });
     expect(cleaned.other).toHaveLength(1);
     expect(cleaned.other![0]).toEqual({ id: 'gnomes', label: 'Gnomes', pct: 20 });
     expect(getNonHumanSharePct(cleaned)).toBeCloseTo(40, 8);
@@ -687,7 +563,7 @@ describe('Racial Composition Normalization, Weighted Merge & Round-Trip', () => 
     expect(formatRaceMixShort(null)).toBe('100% Humans');
   });
 
-  it('merges weighted compositions and round-trips exact counts', () => {
+  it('preserves counts in weighted race mixtures', () => {
     const compA: RaceComposition = { humans: 100, elves: 0, dwarves: 0, halflings: 0 };
     const compB: RaceComposition = { humans: 0, elves: 50, dwarves: 50, halflings: 0 };
 
@@ -701,44 +577,22 @@ describe('Racial Composition Normalization, Weighted Merge & Round-Trip', () => 
     expect(merged.halflings).toBe(0);
 
     const counts = raceCountsFromComposition(merged, 400);
-    expect(counts).toEqual({
-      humans: 300,
-      elves: 50,
-      dwarves: 50,
-      halflings: 0,
-      other: [],
-    });
+    expect(counts).toEqual({ humans: 300, elves: 50, dwarves: 50, halflings: 0, other: [] });
 
     const roundTrip = raceCompositionFromCounts(counts);
     expect(roundTrip.humans).toBeCloseTo(75, 8);
     expect(roundTrip.elves).toBeCloseTo(12.5, 8);
     expect(roundTrip.dwarves).toBeCloseTo(12.5, 8);
   });
-});
 
-// ---------------------------------------------------------------------------
-// 5. Half-Hex Splits, Per-Half Overrides, Warnings & Lossless Coalescing
-// ---------------------------------------------------------------------------
-
-describe('Half-Hex Demographics: 50/50 Split, Overrides, Cap Warnings & Lossless Merge', () => {
-  it('splits odd rural, odd church, and odd serfdom counts losslessly across halves and coalesces back identically', () => {
+  it('splits and rejoins odd household counts losslessly', () => {
     const whole: RuralDemographicProfile = {
       ruralFamilies: 101,
       churchMode: 'families',
       churchSharePct: (21 / 101) * 100,
       churchFamilies: 21,
-      secularSerfdom: {
-        full_serf: 33,
-        two_thirds_serf: 19,
-        one_third_serf: 15,
-        freeholder: 13,
-      }, // sums to 80
-      churchSerfdom: {
-        full_serf: 5,
-        two_thirds_serf: 7,
-        one_third_serf: 3,
-        freeholder: 6,
-      }, // sums to 21
+      secularSerfdom: { full_serf: 33, two_thirds_serf: 19, one_third_serf: 15, freeholder: 13 }, // sums to 80
+      churchSerfdom: { full_serf: 5, two_thirds_serf: 7, one_third_serf: 3, freeholder: 6 }, // sums to 21
       raceComposition: { humans: 70, elves: 20, dwarves: 10, halflings: 0 },
     };
 
@@ -765,19 +619,17 @@ describe('Half-Hex Demographics: 50/50 Split, Overrides, Cap Warnings & Lossless
     expect(merged.raceComposition.elves).toBeCloseTo(20, 6);
     expect(merged.raceComposition.dwarves).toBeCloseTo(10, 6);
   });
+});
 
+describe('spatial accounting', () => {
   it('splits uncustomized half-hexes 50/50 between two domains and respects independent customized halves + warnings', () => {
     const rules = createDefaultDemographicRules();
-    const domWest = makeDomain('d-west', 'West Barony', 'civilized');
-    const domEast = makeDomain('d-east', 'East Barony', 'civilized');
+    const domWest = makeDomain('d-west', 'West Barony');
+    const domEast = makeDomain('d-east', 'East Barony');
 
     let territories: DomainTerritoryPiece[] = [];
-    territories = assignTerritoryPieces(territories, domWest.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'negative' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domEast.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'positive' } },
-    ]);
+    territories = assignTerritoryPieces(territories, domWest.id, [cell(6, 0, 0, westHalf)]);
+    territories = assignTerritoryPieces(territories, domEast.id, [cell(6, 0, 0, eastHalf)]);
 
     // 1. Default 50/50 uncustomized half-hex
     const layers50 = createEmptyMultiscaleLayers();
@@ -791,8 +643,7 @@ describe('Half-Hex Demographics: 50/50 Split, Overrides, Cap Warnings & Lossless
       territories,
       [],
       layers50,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
     expect(summary50.get(domWest.id)!.ruralFamilies).toBeCloseTo(500, 6);
@@ -813,16 +664,16 @@ describe('Half-Hex Demographics: 50/50 Split, Overrides, Cap Warnings & Lossless
             ...createDefaultRuralProfile(800),
             churchMode: 'percent',
             churchSharePct: 10,
-            secularSerfdom: { full_serf: 720, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
-            churchSerfdom: { full_serf: 80, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
+            secularSerfdom: serfdom({ full_serf: 720 }),
+            churchSerfdom: serfdom({ full_serf: 80 }),
             raceComposition: { humans: 100, elves: 0, dwarves: 0, halflings: 0 },
           },
           positive: {
             ...createDefaultRuralProfile(200),
             churchMode: 'percent',
             churchSharePct: 0,
-            secularSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 200 },
-            churchSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
+            secularSerfdom: serfdom({ freeholder: 200 }),
+            churchSerfdom: serfdom({}),
             raceComposition: { humans: 0, elves: 100, dwarves: 0, halflings: 0 },
           },
         },
@@ -830,13 +681,12 @@ describe('Half-Hex Demographics: 50/50 Split, Overrides, Cap Warnings & Lossless
     });
 
     const inspectSingleExcess = inspectHexDemographics({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexLayers: layersCustom,
       domains: [domWest, domEast],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules,
     });
     expect(inspectSingleExcess.isHalfCustomized).toBe(true);
@@ -852,8 +702,7 @@ describe('Half-Hex Demographics: 50/50 Split, Overrides, Cap Warnings & Lossless
       territories,
       [],
       layersCustom,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
     expect(summaryCustom.get(domWest.id)!.ruralFamilies).toBeCloseTo(800, 6);
@@ -877,13 +726,12 @@ describe('Half-Hex Demographics: 50/50 Split, Overrides, Cap Warnings & Lossless
       750,
     );
     const inspectCombinedExcess = inspectHexDemographics({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexLayers: layersCustom,
       domains: [domWest, domEast],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules,
     });
     expect(inspectCombinedExcess.halves!.negative.exceedsHalfCap).toBe(true);
@@ -892,25 +740,15 @@ describe('Half-Hex Demographics: 50/50 Split, Overrides, Cap Warnings & Lossless
     expect(inspectCombinedExcess.exceedsHexCap).toBe(true);
     expect(inspectCombinedExcess.warnings.length).toBe(3);
   });
-});
 
-// ---------------------------------------------------------------------------
-// 6. Multiscale Exact Conservation & Inclusion-Exclusion
-// ---------------------------------------------------------------------------
-
-describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling', () => {
-  it('conserves exact 1/36 + 35/36 rural population when a 1-mi enclave has NO 1-mi rural override', () => {
+  it('charges one thirty-sixth of the parent to a 1-mile enclave until it has its own profile', () => {
     const rules = createDefaultDemographicRules();
-    const domMain = makeDomain('d-main', 'Main Barony', 'civilized');
-    const domEnclave = makeDomain('d-enc', 'Enclave Estate', 'civilized');
+    const domMain = makeDomain('d-main', 'Main Barony');
+    const domEnclave = makeDomain('d-enc', 'Enclave Estate');
 
     let territories: DomainTerritoryPiece[] = [];
-    territories = assignTerritoryPieces(territories, domMain.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domEnclave.id, [
-      { resolution: 1, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
+    territories = assignTerritoryPieces(territories, domMain.id, [cell(6)]);
+    territories = assignTerritoryPieces(territories, domEnclave.id, [cell(1)]);
 
     const layers: MultiscaleHexLayers = createEmptyMultiscaleLayers();
     layers.hexes6mi['0,0'] = makeHex(0, 0, {
@@ -921,21 +759,20 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
           ...createDefaultRuralProfile(360),
           churchMode: 'percent',
           churchSharePct: 10, // 36 church, 324 secular
-          secularSerfdom: { full_serf: 0, two_thirds_serf: 324, one_third_serf: 0, freeholder: 0 },
-          churchSerfdom: { full_serf: 0, two_thirds_serf: 36, one_third_serf: 0, freeholder: 0 },
+          secularSerfdom: serfdom({ two_thirds_serf: 324 }),
+          churchSerfdom: serfdom({ two_thirds_serf: 36 }),
         },
       },
     });
 
     // Inherited 1-mi inspection gets exact 1/36 = 10 rural families without duplication
     const inspect1mi = inspectHexDemographics({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 1,
       hexLayers: layers,
       domains: [domMain, domEnclave],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules,
     });
     expect(inspect1mi.totalRuralFamilies).toBeCloseTo(10, 6);
@@ -947,8 +784,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
       territories,
       [],
       layers,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
     const regional = computeRegionalDemographicsSummary(
@@ -956,8 +792,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
       territories,
       [],
       layers,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
 
@@ -977,26 +812,6 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
       regional.ruralCarryingCapacity,
       6,
     );
-  });
-
-  it('carves 1/36 of 6-mi base and adds 100% of 1-mi rural override with zero duplication', () => {
-    const rules = createDefaultDemographicRules();
-    const domMain = makeDomain('d-main', 'Main Barony', 'civilized');
-    const domEnclave = makeDomain('d-enc', 'Mining Enclave', 'civilized');
-
-    let territories: DomainTerritoryPiece[] = [];
-    territories = assignTerritoryPieces(territories, domMain.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domEnclave.id, [
-      { resolution: 1, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-
-    const layers = createEmptyMultiscaleLayers();
-    layers.hexes6mi['0,0'] = makeHex(0, 0, {
-      civilized: true,
-      demographics: createDefaultHexDemographics(360),
-    });
     // Explicit 1-mi rural demographic override with 50 freeholder dwarf families
     layers.hexes1mi['0,0'] = makeHex(0, 0, {
       civilized: true,
@@ -1004,75 +819,60 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
         ...createDefaultHexDemographics(50),
         whole: {
           ...createDefaultRuralProfile(50),
-          secularSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 50 },
+          secularSerfdom: serfdom({ freeholder: 50 }),
           raceComposition: { humans: 0, elves: 0, dwarves: 100, halflings: 0 },
         },
       },
     });
 
-    const summaries = computeDomainDemographics(
+    const overridden = computeDomainDemographics(
       [domMain, domEnclave],
       territories,
       [],
       layers,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
-    const regional = computeRegionalDemographicsSummary(
+    const updated = computeRegionalDemographicsSummary(
       [domMain, domEnclave],
       territories,
       [],
       layers,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
 
-    expect(summaries.get(domMain.id)!.ruralFamilies).toBeCloseTo(350, 6);
-    expect(summaries.get(domEnclave.id)!.ruralFamilies).toBeCloseTo(50, 6);
-    expect(summaries.get(domEnclave.id)!.ruralRaceComposition.dwarves).toBeCloseTo(100, 6);
-    expect(regional.ruralFamilies).toBeCloseTo(400, 6);
+    expect(overridden.get(domMain.id)!.ruralFamilies).toBeCloseTo(350, 6);
+    expect(overridden.get(domEnclave.id)!.ruralFamilies).toBeCloseTo(50, 6);
+    expect(overridden.get(domEnclave.id)!.ruralRaceComposition.dwarves).toBeCloseTo(100, 6);
+    expect(updated.ruralFamilies).toBeCloseTo(400, 6);
 
     // Same total (400) when the 1-mi rural override sits inside a single 6-mi domain (no 1-mi territory piece)
-    const singleDomainTerritories = assignTerritoryPieces([], domMain.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
+    const singleDomainTerritories = assignTerritoryPieces([], domMain.id, [cell(6)]);
     const singleSummaries = computeDomainDemographics(
       [domMain],
       singleDomainTerritories,
       [],
       layers,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
     expect(singleSummaries.get(domMain.id)!.ruralFamilies).toBeCloseTo(400, 6);
-    expect(singleSummaries.get(domMain.id)!.ruralRaceComposition.dwarves).toBeCloseTo(
-      (50 / 400) * 100,
-      5,
-    );
+    expect(singleSummaries.get(domMain.id)!.ruralRaceComposition.dwarves).toBeCloseTo((50 / 400) * 100, 5);
   });
 
-  it('handles simultaneous 6-mi, 3-mi, and 1-mi overlap via exact inclusion-exclusion with zero double-subtraction', () => {
+  it('subtracts nested 3-mile and 1-mile claims exactly once', () => {
     const rules = createDefaultDemographicRules();
-    const dom6 = makeDomain('d-6', 'County', 'civilized');
-    const dom3 = makeDomain('d-3', 'Sub-Barony', 'civilized');
-    const dom1 = makeDomain('d-1', 'Free Estate', 'civilized');
+    const dom6 = makeDomain('d-6', 'County');
+    const dom3 = makeDomain('d-3', 'Sub-Barony');
+    const dom1 = makeDomain('d-1', 'Free Estate');
 
     // Place 6-mi at (0,0), 3-mi at (0,0) (inside 6-mi), and 1-mi at (0,0) (inside BOTH 3-mi & 6-mi)
     // PLUS a second 1-mi at (1,1) which straddles the edge of 3-mi (0,0) inside 6-mi (0,0)!
     let territories: DomainTerritoryPiece[] = [];
-    territories = assignTerritoryPieces(territories, dom6.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, dom3.id, [
-      { resolution: 3, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, dom1.id, [
-      { resolution: 1, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-      { resolution: 1, coord: { q: 1, r: 1 }, part: { kind: 'full' } },
-    ]);
+    territories = assignTerritoryPieces(territories, dom6.id, [cell(6)]);
+    territories = assignTerritoryPieces(territories, dom3.id, [cell(3)]);
+    territories = assignTerritoryPieces(territories, dom1.id, [cell(1), cell(1, 1, 1)]);
 
     // Case A: Only 6-mi demographics (360 fam) -> sum across all 3 domains MUST equal exactly 360!
     const layersOnly6 = createEmptyMultiscaleLayers();
@@ -1081,29 +881,18 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
       demographics: createDefaultHexDemographics(360),
     });
 
-    const sumA = computeDomainDemographics(
-      [dom6, dom3, dom1],
-      territories,
-      [],
-      layersOnly6,
-      BASE_GRID,
-      CALIBRATION,
-      rules,
-    );
+    const sumA = computeDomainDemographics([dom6, dom3, dom1], territories, [], layersOnly6, ...arratGrid, rules);
     const regA = computeRegionalDemographicsSummary(
       [dom6, dom3, dom1],
       territories,
       [],
       layersOnly6,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
 
     const totalDomainsA =
-      sumA.get(dom6.id)!.ruralFamilies +
-      sumA.get(dom3.id)!.ruralFamilies +
-      sumA.get(dom1.id)!.ruralFamilies;
+      sumA.get(dom6.id)!.ruralFamilies + sumA.get(dom3.id)!.ruralFamilies + sumA.get(dom1.id)!.ruralFamilies;
     expect(totalDomainsA).toBeCloseTo(360, 6);
     expect(regA.ruralFamilies).toBeCloseTo(360, 6);
     expect(sumA.get(dom1.id)!.ruralFamilies).toBeCloseTo(20, 6); // 2 full 1-mi hexes inside 6-mi (0,0) = 2/36 * 360 = 20
@@ -1126,23 +915,16 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     // Pure nested territories for crisp analytic expectations:
     // 6-mi: 3/4 * 360 = 270; 3-mi: 8/9 * 90 = 80; 1-mi: 25 => exact total = 375!
     let nestedTerritories: DomainTerritoryPiece[] = [];
-    nestedTerritories = assignTerritoryPieces(nestedTerritories, dom6.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    nestedTerritories = assignTerritoryPieces(nestedTerritories, dom3.id, [
-      { resolution: 3, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    nestedTerritories = assignTerritoryPieces(nestedTerritories, dom1.id, [
-      { resolution: 1, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
+    nestedTerritories = assignTerritoryPieces(nestedTerritories, dom6.id, [cell(6)]);
+    nestedTerritories = assignTerritoryPieces(nestedTerritories, dom3.id, [cell(3)]);
+    nestedTerritories = assignTerritoryPieces(nestedTerritories, dom1.id, [cell(1)]);
 
     const sumB = computeDomainDemographics(
       [dom6, dom3, dom1],
       nestedTerritories,
       [],
       layersAll3,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
     const regB = computeRegionalDemographicsSummary(
@@ -1150,8 +932,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
       nestedTerritories,
       [],
       layersAll3,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
 
@@ -1160,27 +941,21 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     expect(sumB.get(dom1.id)!.ruralFamilies).toBeCloseTo(25, 6);
     expect(regB.ruralFamilies).toBeCloseTo(375, 6);
     expect(
-      sumB.get(dom6.id)!.ruralFamilies +
-        sumB.get(dom3.id)!.ruralFamilies +
-        sumB.get(dom1.id)!.ruralFamilies,
+      sumB.get(dom6.id)!.ruralFamilies + sumB.get(dom3.id)!.ruralFamilies + sumB.get(dom1.id)!.ruralFamilies,
     ).toBeCloseTo(regB.ruralFamilies, 6);
   });
 
-  it('keeps urban and rural accounting explicit and matches regional vs sum-of-domains consistency', () => {
+  it('reconciles urban and rural subtotals with the region', () => {
     const rules = createDefaultDemographicRules();
-    const domA = makeDomain('d-a', 'Barony A', 'civilized');
-    const domB = makeDomain('d-b', 'Barony B', 'borderlands');
+    const domA = makeDomain('d-a', 'Barony A');
+    const domB = makeDomain('d-b', 'Barony B', { classification: 'borderlands' });
 
     let territories: DomainTerritoryPiece[] = [];
-    territories = assignTerritoryPieces(territories, domA.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domB.id, [
-      { resolution: 6, coord: { q: 1, r: 0 }, part: { kind: 'full' } },
-    ]);
+    territories = assignTerritoryPieces(territories, domA.id, [cell(6)]);
+    territories = assignTerritoryPieces(territories, domB.id, [cell(6, 1)]);
 
     const layers = createEmptyMultiscaleLayers();
-    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHex(0, 0, {
+    layers.hexes6mi['0,0'] = makeHex(0, 0, {
       civilized: true,
       demographics: {
         ...createDefaultHexDemographics(600),
@@ -1188,13 +963,13 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
           ...createDefaultRuralProfile(600),
           churchMode: 'percent',
           churchSharePct: 10,
-          secularSerfdom: { full_serf: 240, two_thirds_serf: 300, one_third_serf: 0, freeholder: 0 },
-          churchSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 60, freeholder: 0 },
+          secularSerfdom: serfdom({ full_serf: 240, two_thirds_serf: 300 }),
+          churchSerfdom: serfdom({ one_third_serf: 60 }),
           raceComposition: { humans: 80, elves: 20, dwarves: 0, halflings: 0 },
         },
       },
     });
-    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = makeHex(1, 0, {
+    layers.hexes6mi['1,0'] = makeHex(1, 0, {
       civilized: false,
       demographics: {
         ...createDefaultHexDemographics(400),
@@ -1203,8 +978,8 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
           churchMode: 'families',
           churchSharePct: 12.5,
           churchFamilies: 50,
-          secularSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 350 },
-          churchSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 50 },
+          secularSerfdom: serfdom({ freeholder: 350 }),
+          churchSerfdom: serfdom({ freeholder: 50 }),
           raceComposition: { humans: 100, elves: 0, dwarves: 0, halflings: 0 },
         },
       },
@@ -1228,8 +1003,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
       territories,
       settlements,
       layers,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
     const regional = computeRegionalDemographicsSummary(
@@ -1237,24 +1011,23 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
       territories,
       settlements,
       layers,
-      BASE_GRID,
-      CALIBRATION,
+      ...arratGrid,
       rules,
     );
 
     const sA = summaries.get(domA.id)!;
     const sB = summaries.get(domB.id)!;
 
-    expect(sA.ruralFamilies).toBe(600);
-    expect(sA.urbanFamilies).toBe(200);
-    expect(sA.totalFamilies).toBe(800);
-    expect(sA.estimatedRuralPersons).toBe(3000);
-    expect(sA.estimatedUrbanPersons).toBe(1000);
-    expect(sA.estimatedTotalPersons).toBe(4000);
+    expect(sA).toMatchObject({
+      ruralFamilies: 600,
+      urbanFamilies: 200,
+      totalFamilies: 800,
+      estimatedRuralPersons: 3000,
+      estimatedUrbanPersons: 1000,
+      estimatedTotalPersons: 4000,
+    });
 
-    expect(sB.ruralFamilies).toBe(400);
-    expect(sB.urbanFamilies).toBe(100);
-    expect(sB.totalFamilies).toBe(500);
+    expect(sB).toMatchObject({ ruralFamilies: 400, urbanFamilies: 100, totalFamilies: 500 });
 
     // Regional vs sum-of-domains exact consistency
     expect(regional.ruralFamilies).toBeCloseTo(sA.ruralFamilies + sB.ruralFamilies, 6);
@@ -1262,10 +1035,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     expect(regional.totalFamilies).toBeCloseTo(sA.totalFamilies + sB.totalFamilies, 6);
     expect(regional.estimatedTotalPersons).toBe(sA.estimatedTotalPersons + sB.estimatedTotalPersons);
     expect(regional.churchFamilies).toBeCloseTo(sA.churchFamilies + sB.churchFamilies, 6);
-    expect(regional.ruralCarryingCapacity).toBeCloseTo(
-      sA.ruralCarryingCapacity + sB.ruralCarryingCapacity,
-      6,
-    );
+    expect(regional.ruralCarryingCapacity).toBeCloseTo(sA.ruralCarryingCapacity + sB.ruralCarryingCapacity, 6);
 
     // Check total racial mix consistency:
     // Rural A: 480 H, 120 E; Urban A: 100 H, 100 D; Rural B: 400 H; Urban B: 100 H
@@ -1275,7 +1045,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     expect(regional.totalRaceComposition.dwarves).toBeCloseTo((100 / 1300) * 100, 6);
   });
 
-  it('samples O(1) overlay demographics cleanly across whole, half-split, inherited, and unedited hexes', () => {
+  it('samples whole, split and inherited cells for the overlay', () => {
     const rules = createDefaultDemographicRules();
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi['0,0'] = makeHex(0, 0, {
@@ -1286,8 +1056,8 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
           ...createDefaultRuralProfile(700),
           churchMode: 'percent',
           churchSharePct: 20,
-          secularSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 560, freeholder: 0 },
-          churchSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 140, freeholder: 0 },
+          secularSerfdom: serfdom({ one_third_serf: 560 }),
+          churchSerfdom: serfdom({ one_third_serf: 140 }),
         },
       },
     });
@@ -1301,16 +1071,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
 
     // Unedited hex -> null
     expect(
-      evaluateHexOverlayDemographicsFast(
-        { q: 5, r: 5 },
-        6,
-        layers,
-        [],
-        [],
-        BASE_GRID,
-        CALIBRATION,
-        rules,
-      ),
+      evaluateHexOverlayDemographicsFast({ q: 5, r: 5 }, 6, layers, [], [], BASE_GRID, CALIBRATION, rules),
     ).toBeNull();
 
     // Direct 6-mi whole hex
@@ -1365,18 +1126,14 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     expect(sample1Inherited!.whole.churchSharePct).toBeCloseTo(20, 6);
   });
 
-  it('inherits parent demographics consistently when a 1-mi hex overrides only terrain/flags (demographics undefined)', () => {
+  it('retains inherited families under a terrain-only edit', () => {
     const rules = createDefaultDemographicRules();
-    const domMain = makeDomain('d-main', 'Main Barony', 'civilized');
-    const domEnc = makeDomain('d-enc', 'Forest Enclave', 'civilized');
+    const domMain = makeDomain('d-main', 'Main Barony');
+    const domEnc = makeDomain('d-enc', 'Forest Enclave');
 
     let territories: DomainTerritoryPiece[] = [];
-    territories = assignTerritoryPieces(territories, domMain.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domEnc.id, [
-      { resolution: 1, coord: { q: 0, r: 0 }, part: { kind: 'full' } },
-    ]);
+    territories = assignTerritoryPieces(territories, domMain.id, [cell(6)]);
+    territories = assignTerritoryPieces(territories, domEnc.id, [cell(1)]);
 
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi['0,0'] = makeHex(0, 0, {
@@ -1385,20 +1142,15 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
       demographics: createDefaultHexDemographics(360),
     });
     // Terrain-only / domain-flag 1-mi override with NO demographics field
-    layers.hexes1mi['0,0'] = makeHex(0, 0, {
-      civilized: true,
-      terrain: 'forest',
-      domainsEnabledOverride: true,
-    });
+    layers.hexes1mi['0,0'] = makeHex(0, 0, { civilized: true, terrain: 'forest', domainsEnabledOverride: true });
 
     const inspect1 = inspectHexDemographics({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 1,
       hexLayers: layers,
       domains: [domMain, domEnc],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules,
     });
     expect(inspect1.totalRuralFamilies).toBeCloseTo(10, 6); // 1/36 of 360
@@ -1416,31 +1168,19 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     expect(overlay1).not.toBeNull();
     expect(overlay1!.whole.ruralFamilies).toBeCloseTo(10, 6);
 
-    const summaries = computeDomainDemographics(
-      [domMain, domEnc],
-      territories,
-      [],
-      layers,
-      BASE_GRID,
-      CALIBRATION,
-      rules,
-    );
+    const summaries = computeDomainDemographics([domMain, domEnc], territories, [], layers, ...arratGrid, rules);
     expect(summaries.get(domEnc.id)!.ruralFamilies).toBeCloseTo(10, 6);
     expect(summaries.get(domMain.id)!.ruralFamilies).toBeCloseTo(350, 6);
   });
 
-  it('uses each half-owner domain classification for halfMaxRuralFamilies and warnings on mixed-classification split hexes', () => {
+  it('uses the local classification for each half', () => {
     const rules = createDefaultDemographicRules();
-    const domCiv = makeDomain('d-civ', 'Civilized West', 'civilized'); // half cap = 700
-    const domOut = makeDomain('d-out', 'Outlands East', 'outlands'); // half cap = 170
+    const domCiv = makeDomain('d-civ', 'Civilized West'); // half cap = 700
+    const domOut = makeDomain('d-out', 'Outlands East', { classification: 'outlands' }); // half cap = 170
 
     let territories: DomainTerritoryPiece[] = [];
-    territories = assignTerritoryPieces(territories, domCiv.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'negative' } },
-    ]);
-    territories = assignTerritoryPieces(territories, domOut.id, [
-      { resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'half', axis: 'vertical', side: 'positive' } },
-    ]);
+    territories = assignTerritoryPieces(territories, domCiv.id, [cell(6, 0, 0, westHalf)]);
+    territories = assignTerritoryPieces(territories, domOut.id, [cell(6, 0, 0, eastHalf)]);
 
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi['0,0'] = makeHex(0, 0, {
@@ -1456,13 +1196,12 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     });
 
     const insp = inspectHexDemographics({
+      ...geometry,
       coord: { q: 0, r: 0 },
       resolution: 6,
       hexLayers: layers,
       domains: [domCiv, domOut],
       territories,
-      baseConfig: BASE_GRID,
-      calibration: CALIBRATION,
       rules,
     });
     expect(insp.halves).not.toBeNull();
@@ -1471,15 +1210,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     expect(insp.halves!.positive.halfMaxRuralFamilies).toBe(170);
     expect(insp.halves!.positive.exceedsHalfCap).toBe(true);
 
-    const summaries = computeDomainDemographics(
-      [domCiv, domOut],
-      territories,
-      [],
-      layers,
-      BASE_GRID,
-      CALIBRATION,
-      rules,
-    );
+    const summaries = computeDomainDemographics([domCiv, domOut], territories, [], layers, ...arratGrid, rules);
     expect(summaries.get(domCiv.id)!.ruralCarryingCapacity).toBeCloseTo(700, 6);
     expect(summaries.get(domCiv.id)!.exceedsCap).toBe(false);
     expect(summaries.get(domCiv.id)!.warnings).toHaveLength(0);
@@ -1502,7 +1233,7 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     expect(overlay?.halfSplit?.positive.maxRuralFamilies).toBe(170);
   });
 
-  it('samples inherited 1-mi cells inside a 6-mi halfOverrides hex using exact half-plane density (areaScale * 2)', () => {
+  it('clips a 1-mile sample to its parent profiles', () => {
     const rules = createDefaultDemographicRules();
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi['0,0'] = makeHex(0, 0, {
@@ -1513,11 +1244,11 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
           axis: 'vertical',
           negative: {
             ...createDefaultRuralProfile(720), // West half: 720 fam => 720 / 18 = 40 fam per 1-mi hex
-            secularSerfdom: { full_serf: 720, two_thirds_serf: 0, one_third_serf: 0, freeholder: 0 },
+            secularSerfdom: serfdom({ full_serf: 720 }),
           },
           positive: {
             ...createDefaultRuralProfile(180), // East half: 180 fam => 180 / 18 = 10 fam per 1-mi hex
-            secularSerfdom: { full_serf: 0, two_thirds_serf: 0, one_third_serf: 0, freeholder: 180 },
+            secularSerfdom: serfdom({ freeholder: 180 }),
           },
         },
       },
@@ -1551,5 +1282,76 @@ describe('Multiscale Exact Conservation (6-mi / 3-mi / 1-mi) & Overlay Sampling'
     expect(eastSample).not.toBeNull();
     expect(eastSample!.whole.ruralFamilies).toBeCloseTo(10, 6);
     expect(eastSample!.whole.moraleModifier).toBe(2);
+  });
+
+  it('domain and regional demographic totals and estimated persons include miner households once while keeping peasant cap & morale intact', () => {
+    const dom = makeDomain('d-mine', 'Iron Barony');
+    const territories = assignTerritoryPieces([], dom.id, [cell(6)]);
+
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi['0,0'] = makeHex(0, 0, {
+      civilized: true,
+      terrain: 'hills',
+      demographics: { ...createDefaultHexDemographics(100), minerFamilies: 20 },
+    });
+
+    const domDemo = computeDomainDemographics([dom], territories, [], layers, ...arratGrid, DEMO_RULES).get(
+      dom.id,
+    )!;
+    const regional = computeRegionalDemographicsSummary([dom], territories, [], layers, ...arratGrid, DEMO_RULES);
+    const ledger = computeDomainEconomies(simulationWorld(layers, [dom], territories, DEMO_RULES)).get(dom.id)!;
+
+    expect(domDemo).toMatchObject({ ruralFamilies: 100, minerFamilies: 20, totalFamilies: 120 });
+    expect(domDemo.estimatedTotalPersons).toBe(120 * DEMO_RULES.personsPerFamily);
+    // Agricultural cap deducted miners 1:1 -> 1,400 - 20 = 1,380; serfdom morale counts only the 100 peasants
+    expect(domDemo.ruralCarryingCapacity).toBe(1380);
+    expect(domDemo.freedomMorale.totalFamilies).toBe(100);
+    expect(domDemo.totalFamilies).toBe(ledger.totalFamilies);
+
+    expect(regional).toMatchObject({ ruralFamilies: 100, minerFamilies: 20, totalFamilies: 120 });
+    expect(regional.estimatedTotalPersons).toBe(120 * DEMO_RULES.personsPerFamily);
+  });
+
+  it('inspectHexDemographics Case 2 matches sampleInheritedDemographicsForHex and indexed domain calculations match totals', () => {
+    const dom = fiscalDomain({ id: 'dom-1', name: 'County', color: '#55aa77' });
+    const layers = createEmptyMultiscaleLayers();
+    const demo = createDefaultHexDemographics(360);
+    demo.whole.churchSharePct = 25;
+    layers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: 'farmland', civilized: true, demographics: demo });
+    const territories = assignTerritoryPieces([], dom.id, [cell(6)]);
+
+    const coord3 = { q: 0, r: 0 };
+    const inspection = inspectHexDemographics({
+      ...geometry,
+      coord: coord3,
+      resolution: 3,
+      hexLayers: layers,
+      domains: [dom],
+      territories,
+      rules: DEMO_RULES,
+    });
+    const sampled = sampleInheritedDemographicsForHex(
+      coord3,
+      3,
+      layers,
+      BASE_GRID,
+      CALIBRATION,
+      DEMO_RULES.churchRoundingMode,
+    );
+    expect(sampled).not.toBeNull();
+    expect(inspection.totalRuralFamilies).toBeCloseTo(sampled!.ruralFamilies, 6);
+
+    const demoSummaries = computeDomainDemographics([dom], territories, [], layers, ...arratGrid, DEMO_RULES);
+    expect(demoSummaries.get(dom.id)!.ruralFamilies).toBeCloseTo(360, 4);
+
+    const economies = computeDomainEconomies({
+      ...simulationWorld(layers, [dom], territories, DEMO_RULES),
+      rulers: [],
+      mines: [],
+    });
+    const ledger = economies.get(dom.id)!;
+    expect(ledger.secularRuralFamilies).toBeCloseTo(270, 4);
+    expect(ledger.churchRuralFamilies).toBeCloseTo(90, 4);
+    expect(ledger.ruralLandRevenueGp).toBeGreaterThan(0);
   });
 });
