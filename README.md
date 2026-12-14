@@ -79,13 +79,23 @@ Then open `http://127.0.0.1:4173` in your browser.
 
 ---
 
+## Map workspace
+
+Choose **Territory**, **Realms**, **Domains**, **Settlements**, **Population** or **Review** in any order. Each task offers map tools and remembers its overlay for this session. Review starts with the overlay you were viewing. Changing tasks returns the map to Select, keeps the camera and selection, and leaves the current editor open. Only **Generative** and **Campaign** change how edits are recorded.
+
+- **Browser** opens the editor buttons and a searchable list. Realms starts with sovereign domains. Domains includes vassals too. Choose a name to inspect it or **Focus** to move the map.
+- **Inspector** collapses or restores the current editor with its draft. The editor’s × closes it. Click the selected count or press `I` to inspect hexes.
+- Drag the lower inside corners of the panels to resize them. At narrow widths, switch between the two panels. On small screens the open panel sits below the map.
+- **Paint land** assigns directly to the displayed domain, even on the Realms overlay. The existing unrestricted brush can reassign other domains’ land. **Brush** only changes the selection.
+- The bottom bar controls the overlay, resolution, grid, calibration and zoom. **Settings** opens the current Map Setup and campaign settings panel.
+
 ## Loading Your Campaign Map Image
 
 Original map files are read-only and never modified or committed to Git. You can load a map in three ways:
 
 1. **Automatic load on startup (recommended):** Copy or place your map image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.avif`, or `.svg`) inside the local `references/` directory in the repository root. Everything inside `references/` is excluded by `.gitignore`. If multiple images are placed in `references/`, a selector dropdown appears in the top bar (switching between same-dimension maps such as `hexless map.webp` and `map with hexes.webp` preserves your current pan and zoom).
 2. **Drag and drop:** Drag any image file directly from your file explorer onto the map viewer window (dropping a `.json` file loads a saved campaign).
-3. **Map Setup drawer:** Click **Map Setup** in the top-right toolbar to upload single or paired (`hexless` + `hexmap`) images, auto-detect or generate the 6-mile hex grid, and configure campaign toggles (population density, quarry transport friction, human hydraulic tech, *Bergregal* preset) in one place.
+3. **Map Setup drawer:** Choose **File → Map Setup** to upload single or paired (`hexless` + `hexmap`) images, auto-detect or generate the 6-mile hex grid, and configure campaign toggles (population density, quarry transport friction, human hydraulic tech, *Bergregal* preset) in one place.
 
 If `references/` contains no image files yet, the viewer displays a built-in `2400 × 1600 px` sample cartographic sheet with pixel ruler ticks so you can test pan, zoom, grid calibration, and hex editing immediately.
 
@@ -108,7 +118,7 @@ Click **Grid** (or press `G`) to toggle the non-destructive hex overlay, **Map S
 - **Single & multi-hex selection:** Click any hex in **Select** mode (`V`) to inspect and edit it; hold `Shift` while clicking to add or remove hexes.
 - **Draw-over bulk selection:** Switch to **Brush** (`B`) and drag across the map to paint-select many hexes at once (hold `Alt` or toggle **Erase Mode** to deselect; use `Space + drag` or middle-mouse drag to pan while in brush mode).
 - **Civilization & domain eligibility:** Declaring hexes **Civilized** enables domains by default and defaults unset terrain to **Farmland** (always editable to any other terrain type). **Non-civilized** hexes disable domains by default, but can explicitly opt in to domains via **Allow domains (e.g. orc / beastmen)**.
-- **Safe persistence:** Campaign data (`schemaVersion: 11`) auto-saves in browser storage (with automatic lossless migration from `v1–v10`) and can be exported/imported as portable `.c1028.json` files directly via the top-bar **Save / Load** buttons, **Map Setup**, or the **Inspector** (`I`) drawer (or loaded by dropping a `.json` file onto the window), completely independent of original map images. Autosave starts even while the map is loading. If browser storage is blocked, the editor works in memory and shows a reminder to export before closing. If autosave fails (e.g. storage quota), a persistent red banner says so and offers **Export JSON** / **Retry**. If the stored campaign cannot be read at startup, autosave is paused so it is not overwritten (download the stored data, load a backup, or explicitly overwrite). If another tab saves the campaign, this tab pauses autosave and offers **Reload latest** or an explicit overwrite. A failed import keeps your current edits, undo history and open drafts. Loading a valid backup or clearing the campaign resets drafts and confirmation buttons.
+- **Safe persistence:** Campaign data (`schemaVersion: 11`) auto-saves in browser storage (with automatic lossless migration from `v1–v10`) and can be exported/imported as portable `.c1028.json` files directly via **File → Save campaign JSON / Load campaign JSON**, **Map Setup**, or the **Inspector** (`I`) drawer (or loaded by dropping a `.json` file onto the window), completely independent of original map images. Autosave starts even while the map is loading. If browser storage is blocked, the editor works in memory and shows a reminder to export before closing. If autosave fails (e.g. storage quota), a persistent red banner says so and offers **Export JSON** / **Retry**. If the stored campaign cannot be read at startup, autosave is paused so it is not overwritten (download the stored data, load a backup, or explicitly overwrite). If another tab saves the campaign, this tab pauses autosave and offers **Reload latest** or an explicit overwrite. A failed import keeps your current edits, undo history and open drafts. Loading a valid backup or clearing the campaign resets drafts and confirmation buttons.
 
 ---
 
@@ -122,11 +132,11 @@ Click **Grid** (or press `G`) to toggle the non-destructive hex overlay, **Map S
 | Quick 2× zoom at cursor | Double-click (`Shift + Double-click` to zoom out) |
 | Fit / Actual pixel size | `0` or `F` (Fit) · `1` (100%) |
 | Select / Brush Select mode | `V` (Select) · `B` (Brush) · `Alt + drag` in Brush to erase |
-| Toggle Grid / Inspector | `G` (Hex Grid) · `I` (Hex Inspector) |
+| Toggle Grid / Inspector / Domains | `G` (Hex Grid) · `I` (Hex Inspector) · `D` (Domains) |
 | Undo / Redo hex edits | `Ctrl+Z` (Undo) · `Ctrl+Y` or `Ctrl+Shift+Z` (Redo) |
 | Cancel tool / Clear selection | `Esc` |
 
-The bottom-left HUD displays live image pixel coordinates, hovered axial hex coordinate, current scale (`px/mi`), and edited hex count.
+The bottom bar shows image pixel and axial hex coordinates. Wider layouts show scale and campaign counts as space permits.
 
 ---
 

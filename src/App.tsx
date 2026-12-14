@@ -53,7 +53,11 @@ import {
   type EntityPlacement,
   type TerritoryStroke,
 } from './campaign/worldEdits';
-import { AppTopbar, type ActiveDrawer } from './components/AppTopbar';
+import { AppTopbar } from './components/AppTopbar';
+import { MapViewControls } from './components/MapViewControls';
+import { WorkspaceBrowser } from './components/WorkspaceBrowser';
+import { MapTools, TaskStrip } from './components/WorkspaceTools';
+import { useWorkspaceNavigation, type Task } from './components/workspaceNavigation';
 import { MapFooterHud } from './components/MapFooterHud';
 import type { ApprovedMonthlyTurnPayload } from './components/MonthlyTurnPanel';
 import {
@@ -84,7 +88,6 @@ import {
 import { detectSettlementsFromMapImage } from './geometry/settlementDetector';
 import {
   MIN_SCREEN_HEX_PX_FOR_GRID,
-  type HexOverlayMode,
   type WorldEntityRef,
 } from './map/canvasRenderer';
 import {
@@ -209,6 +212,14 @@ const DRAWER_LOADING_FALLBACK = (
   </aside>
 );
 
+function InspectorDock({ visible, children }: { visible: boolean; children: React.ReactNode }) {
+  return (
+    <div id="workspace-inspector" className="workspace-inspector" hidden={!visible}>
+      <Suspense fallback={DRAWER_LOADING_FALLBACK}>{children}</Suspense>
+    </div>
+  );
+}
+
 export function App() {
   const viewportRef = useRef<MapViewportHandle | null>(null);
   const mapFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -257,7 +268,11 @@ export function App() {
     }),
   );
 
-  const [overlayMode, setOverlayMode] = useState<HexOverlayMode>('terrain');
+  const {
+    task, switchTask, overlayMode, setOverlayMode,
+    panel, activeDrawer, sectionRequest, openDrawer: setActiveDrawer, toggleDrawer: handleToggleDrawer,
+    browserVisible, toggleBrowser, toggleInspector,
+  } = useWorkspaceNavigation();
   const [showDomainBorders, setShowDomainBorders] = useState<boolean>(true);
   const [activeDomainId, setActiveDomainId] = useState<string | null>(
     initialCampaign.domains[0]?.id ?? null,
@@ -272,7 +287,6 @@ export function App() {
   const [showFeatures, setShowFeatures] = useState<boolean>(true);
   const [showMines, setShowMines] = useState<boolean>(true);
   const [selectedEntity, setSelectedEntity] = useState<WorldEntityRef | null>(null);
-  const [activeDrawer, setActiveDrawer] = useState<ActiveDrawer>('none');
   const [interactionMode, setInteractionMode] = useState<MapInteractionMode>('select');
   const [selectedHexKeys, setSelectedHexKeys] = useState<Set<string>>(() => new Set());
   const [calibrationPoints, setCalibrationPoints] = useState<{
@@ -342,6 +356,14 @@ export function App() {
     () => domains.find((d) => d.id === activeDomainId) ?? null,
     [domains, activeDomainId],
   );
+
+  // Undo can remove the paint target without going through handleDeleteDomain.
+  useEffect(() => {
+    if (!activeDomain && (interactionMode === 'paint-domain' || interactionMode === 'erase-domain')) {
+      viewportRef.current?.cancelGesture();
+      setInteractionMode('select');
+    }
+  }, [activeDomain, interactionMode]);
 
   const domainGeometries = useMemo(
     () =>
@@ -661,8 +683,8 @@ export function App() {
 
   // Only materialize liveWorldSnapshot on render while the Timeline / Clock drawer is open (P-05)
   const liveWorldSnapshot = useMemo(
-    () => (activeDrawer === 'clock' ? buildLiveWorldSnapshot() : null),
-    [activeDrawer, buildLiveWorldSnapshot],
+    () => (panel === 'clock' ? buildLiveWorldSnapshot() : null),
+    [panel, buildLiveWorldSnapshot],
   );
 
   const buildCurrentCampaignDocument = useCallback((): CampaignDocument => {
@@ -1784,12 +1806,12 @@ export function App() {
   }, [activeResolution]);
 
   const handleToggleInspectorShortcut = useCallback(() => {
-    setActiveDrawer((curr) => (curr === 'inspector' ? 'none' : 'inspector'));
-  }, []);
+    handleToggleDrawer('inspector');
+  }, [handleToggleDrawer]);
 
   const handleToggleDomainsShortcut = useCallback(() => {
-    setActiveDrawer((curr) => (curr === 'domains' ? 'none' : 'domains'));
-  }, []);
+    handleToggleDrawer('domains');
+  }, [handleToggleDrawer]);
 
   const handleHexClick = useCallback((coord: AxialCoord, additive: boolean) => {
     const key = hexKey(coord);
@@ -1803,8 +1825,8 @@ export function App() {
       }
       return new Set([key]);
     });
-    setActiveDrawer((curr) => (curr === 'none' ? 'inspector' : curr));
-  }, []);
+    if (panel === 'none') setActiveDrawer('inspector');
+  }, [panel, setActiveDrawer]);
 
   const handleEntityClick = useCallback(
     (entity: WorldEntityRef) => {
@@ -1820,7 +1842,7 @@ export function App() {
       setSelectedHexKeys(new Set([hexKey(coord)]));
       setActiveDrawer('inspector');
     },
-    [settlements, mines, features, hexGridConfig, activeResolution, calibration],
+    [settlements, mines, features, hexGridConfig, activeResolution, calibration, setActiveDrawer],
   );
 
   const handleFocusEntity = useCallback(
@@ -1835,14 +1857,6 @@ export function App() {
       viewportRef.current?.focusImagePoint({ x: match.x, y: match.y }, 0.72);
     },
     [settlements, mines, features],
-  );
-
-  const handleSelectEntityFromDirectory = useCallback(
-    (entity: WorldEntityRef) => {
-      handleEntityClick(entity);
-      handleFocusEntity(entity);
-    },
-    [handleEntityClick, handleFocusEntity],
   );
 
   const handleEntityMove = useCallback(
@@ -1886,7 +1900,7 @@ export function App() {
         );
       }
     },
-    [settlements, mines, features, hexGridConfig, activeResolution, calibration],
+    [settlements, mines, features, hexGridConfig, activeResolution, calibration, setActiveDrawer],
   );
 
   const handlePaintHexes = useCallback(
@@ -1910,9 +1924,6 @@ export function App() {
         }
         return changed ? next : prev;
       });
-      if (action === 'add') {
-        setActiveDrawer((curr) => (curr === 'none' ? 'inspector' : curr));
-      }
     },
     [],
   );
@@ -2964,16 +2975,16 @@ export function App() {
   const handlePaintDomainTargets = useCallback(
     (targets: TerritoryTarget[], action: 'assign' | 'unassign') => {
       if (action === 'assign') {
-        if (!activeDomainId) {
+        if (!activeDomain) {
           setStatusToast('Create or select a domain before painting territory.');
           return;
         }
-        handleAssignDomainTargets(activeDomainId, targets);
+        handleAssignDomainTargets(activeDomain.id, targets);
       } else {
         handleUnassignDomainTargets(targets);
       }
     },
-    [activeDomainId, handleAssignDomainTargets, handleUnassignDomainTargets],
+    [activeDomain, handleAssignDomainTargets, handleUnassignDomainTargets],
   );
 
   const handleFocusDomain = useCallback(
@@ -2999,7 +3010,7 @@ export function App() {
         setActiveDrawer('inspector');
       }
     },
-    [domainTerritories, activeResolution],
+    [domainTerritories, activeResolution, setActiveDrawer],
   );
 
   const handleAssignSelectedHexesToDomain = useCallback(
@@ -3022,7 +3033,12 @@ export function App() {
       setActiveDomainId(focusDomainId);
     }
     setActiveDrawer('domains');
-  }, []);
+  }, [setActiveDrawer]);
+
+  const handleOpenRulersDrawer = useCallback((rulerId?: string | null) => {
+    if (rulerId) setActiveRulerId(rulerId);
+    setActiveDrawer('rulers');
+  }, [setActiveDrawer]);
 
   const handleUndo = useCallback(() => {
     domainBrushRef.current = null;
@@ -3107,6 +3123,7 @@ export function App() {
     },
     [
       interactionMode,
+      setActiveDrawer,
       handleUpdateGridConfig,
       handlePlaceEntity,
       createSettlementRecordAtPoint,
@@ -3160,19 +3177,17 @@ export function App() {
     }
   };
 
-  const handleToggleDrawer = useCallback((drawer: Exclude<ActiveDrawer, 'none'>) => {
-    setActiveDrawer((curr) => (curr === drawer ? 'none' : drawer));
-  }, []);
-
-  const handleSelectToolSelect = useCallback(() => {
-    setInteractionMode('select');
+  const handleChangeTool = useCallback((mode: MapInteractionMode) => {
+    viewportRef.current?.cancelGesture();
+    setInteractionMode(mode);
     setCalibrationPoints({ pointA: null, pointB: null });
   }, []);
 
-  const handleToggleToolBrush = useCallback(() => {
-    setInteractionMode((curr) => (curr === 'paint-select' ? 'select' : 'paint-select'));
-    setCalibrationPoints({ pointA: null, pointB: null });
-  }, []);
+  function handleSwitchTask(next: Task) {
+    if (next === task) return;
+    handleChangeTool('select');
+    switchTask(next);
+  }
 
   const handleZoomOut = useCallback(() => viewportRef.current?.zoomOut(), []);
   const handleZoomIn = useCallback(() => viewportRef.current?.zoomIn(), []);
@@ -3182,52 +3197,48 @@ export function App() {
   const isBrushActive =
     interactionMode === 'paint-select' || interactionMode === 'paint-deselect';
 
-  return (
-    <div
-      className="app-shell"
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
-      <AppTopbar
-        mapImage={mapImage}
-        localMaps={localMaps}
-        selectedLocalUrl={selectedLocalUrl}
-        onSelectLocalMap={handleSelectLocalMap}
-        mapFileInputRef={mapFileInputRef}
-        campaignFileInputRef={campaignFileInputRef}
-        onMapFileInputChange={handleMapFileInputChange}
-        onCampaignFileInputChange={handleCampaignFileInputChange}
-        campaignClock={campaignClock}
-        activeDrawer={activeDrawer}
-        onToggleDrawer={handleToggleDrawer}
-        onSwitchWorkspaceMode={handleSwitchWorkspaceMode}
-        onAdvanceDays={handleAdvanceDays}
-        onAdvanceMonths={handleAdvanceMonths}
-        activeResolution={activeResolution}
-        onSwitchResolution={handleSwitchResolution}
-        interactionMode={interactionMode}
-        onSelectToolSelect={handleSelectToolSelect}
-        onToggleToolBrush={handleToggleToolBrush}
-        overlayMode={overlayMode}
-        onChangeOverlayMode={setOverlayMode}
-        gridVisible={hexGridConfig.visible}
-        onToggleGrid={handleToggleGrid}
-        domainCount={domains.length}
-        rulerCount={rulers.length}
-        settlementCount={settlements.length}
+  const workspace = (
+    <div className="workspace">
+      <aside
+        id="campaign-browser"
+        className="campaign-browser"
+        hidden={!browserVisible}
+        aria-label="Campaign browser"
+      >
+        <WorkspaceBrowser
+          key={`${campaignSessionId}-${task}`}
+          task={task}
+          activeDrawer={activeDrawer}
+          onToggleDrawer={handleToggleDrawer}
+          domains={domains}
+          sovereignDomainIds={feudalRealmNetwork.sovereignDomainIds}
+          domainSummaries={domainSummaries}
+          rulers={rulers}
+          settlements={settlements}
+          features={features}
+          mines={mines}
+          activeDomainId={activeDomainId}
+          activeRulerId={activeRulerId}
+          selectedEntity={selectedEntity}
+          onOpenDomain={handleOpenDomainsDrawer}
+          onOpenRuler={handleOpenRulersDrawer}
+          onSelectEntity={handleEntityClick}
+          onFocusDomain={handleFocusDomain}
+          onFocusEntity={handleFocusEntity}
+        />
+      </aside>
+
+      <MapTools
+        task={task}
+        mode={interactionMode}
+        onChangeTool={handleChangeTool}
+        domainName={activeDomain?.name}
         selectedHexCount={selectedHexKeys.size}
-        isLoading={isLoading}
-        scale={scale}
-        onSaveCampaignFile={handleSaveCampaignFile}
-        onZoomOut={handleZoomOut}
-        onZoomIn={handleZoomIn}
-        onFitToView={handleFitToView}
-        onResetActualSize={handleResetActualSize}
+        onOpen={setActiveDrawer}
+        onClearSelection={handleClearSelection}
       />
 
-      <main className="workspace">
+      <main className="map-stage">
         <MapViewport
           ref={viewportRef}
           mapImage={mapImage}
@@ -3262,13 +3273,17 @@ export function App() {
           onEntityClick={handleEntityClick}
           onEntityMove={handleEntityMove}
           onPaintHexes={handlePaintHexes}
+          onSelectionStrokeEnd={() => {
+            // Docking a panel mid-stroke would move the map under the pointer.
+            if (panel === 'none' && selectedHexKeys.size) setActiveDrawer('inspector');
+          }}
           onPaintDomainTargets={handlePaintDomainTargets}
           onDomainBrushStrokeStart={handleDomainBrushStrokeStart}
           onDomainBrushStrokeEnd={handleDomainBrushStrokeEnd}
           onClearSelection={handleClearSelection}
           onMapClick={handleMapClick}
           onToggleGridShortcut={handleToggleGrid}
-          onModeShortcut={setInteractionMode}
+          onModeShortcut={handleChangeTool}
           onToggleInspectorShortcut={handleToggleInspectorShortcut}
           onToggleDomainsShortcut={handleToggleDomainsShortcut}
           onUndoShortcut={handleUndo}
@@ -3607,35 +3622,10 @@ export function App() {
             </button>
           </div>
         )}
+      </main>
 
-        <AutosaveBanner
-          key={`autosave-${campaignSessionId}`}
-          state={autosave.state}
-          onExportJson={handleSaveCampaignFile}
-          onLoadJson={() => campaignFileInputRef.current?.click()}
-          onRetry={autosave.retry}
-          onOverwriteStorage={autosave.overwriteStorage}
-          onDownloadUnreadable={handleDownloadUnreadableStorage}
-          onReloadLatest={() => window.location.reload()}
-        />
-
-        {errorMessage && (
-          <div id="error-banner" className="error-banner" role="alert">
-            <span>{errorMessage}</span>
-            <button
-              id="dismiss-error-btn"
-              type="button"
-              className="btn-dismiss"
-              aria-label="Dismiss error"
-              onClick={() => setErrorMessage(null)}
-            >
-              ×
-            </button>
-          </div>
-        )}
-
-        <Suspense key={`drawer-${campaignSessionId}`} fallback={DRAWER_LOADING_FALLBACK}>
-        {activeDrawer === 'setup' && (
+      <InspectorDock key={campaignSessionId} visible={activeDrawer !== 'none'}>
+        {panel === 'setup' && (
           <MapSetupPanel
             campaignName={campaignName}
             onChangeCampaignName={setCampaignName}
@@ -3672,7 +3662,7 @@ export function App() {
           />
         )}
 
-        {activeDrawer === 'settlements' && (
+        {panel === 'settlements' && (
           <SettlementsPanel
             activeResolution={activeResolution}
             settlements={settlements}
@@ -3693,15 +3683,12 @@ export function App() {
             onRecognizeSettlements={() => void handleRecognizeSettlements()}
             onChangeInteractionMode={setInteractionMode}
             onFocusEntity={handleFocusEntity}
-            onOpenDomain={(domId) => {
-              setActiveDomainId(domId);
-              setActiveDrawer('domains');
-            }}
+            onOpenDomain={handleOpenDomainsDrawer}
             onClose={() => setActiveDrawer('none')}
           />
         )}
 
-        {activeDrawer === 'grid' && (
+        {panel === 'grid' && (
           <GridControlsPanel
             currentMapName={mapImage.name}
             localMaps={localMaps}
@@ -3726,7 +3713,7 @@ export function App() {
           />
         )}
 
-        {activeDrawer === 'clock' && liveWorldSnapshot && (
+        {panel === 'clock' && liveWorldSnapshot && (
           <CampaignClockPanel
             clock={campaignClock}
             liveSnapshot={liveWorldSnapshot}
@@ -3743,16 +3730,13 @@ export function App() {
             onAddManualEvent={handleAddManualEvent}
             onDeleteEvent={handleDeleteEvent}
             onClearAutoEvents={handleClearAutoEvents}
-            onOpenDomain={(domId) => {
-              setActiveDomainId(domId);
-              setActiveDrawer('domains');
-            }}
+            onOpenDomain={handleOpenDomainsDrawer}
             onOpenMonthlyTurn={() => setActiveDrawer('monthly_turn')}
             onClose={() => setActiveDrawer('none')}
           />
         )}
 
-        {activeDrawer === 'monthly_turn' && (
+        {panel === 'monthly_turn' && (
           <MonthlyTurnPanel
             campaignName={campaignName}
             clock={campaignClock}
@@ -3770,15 +3754,12 @@ export function App() {
             onChangeSimulationRules={setSimulationRules}
             onSwitchWorkspaceMode={handleSwitchWorkspaceMode}
             onApplyMonthlyTurn={handleApplyMonthlyTurn}
-            onOpenDomain={(domId) => {
-              setActiveDomainId(domId);
-              setActiveDrawer('domains');
-            }}
+            onOpenDomain={handleOpenDomainsDrawer}
             onClose={() => setActiveDrawer('none')}
           />
         )}
 
-        {activeDrawer === 'rulers' && (
+        {panel === 'rulers' && (
           <RulersPanel
             rulers={rulers}
             domains={domains}
@@ -3791,16 +3772,14 @@ export function App() {
             onUpdateRuler={handleUpdateRuler}
             onDeleteRuler={handleDeleteRuler}
             onChangePoliticsRules={handleChangePoliticsRules}
-            onOpenDomain={(domId) => {
-              setActiveDomainId(domId);
-              setActiveDrawer('domains');
-            }}
+            onOpenDomain={handleOpenDomainsDrawer}
             onClose={() => setActiveDrawer('none')}
           />
         )}
 
-        {activeDrawer === 'domains' && (
+        {panel === 'domains' && (
           <DomainsPanel
+            sectionRequest={sectionRequest}
             activeResolution={activeResolution}
             overlayMode={overlayMode}
             showDomainBorders={showDomainBorders}
@@ -3843,10 +3822,7 @@ export function App() {
             onChangeInteractionMode={setInteractionMode}
             onChangeDemographicRules={handleChangeDemographicRules}
             onChangeMiningRules={handleChangeMiningRules}
-            onOpenRulersDrawer={(rulerId) => {
-              if (rulerId) setActiveRulerId(rulerId);
-              setActiveDrawer('rulers');
-            }}
+            onOpenRulersDrawer={handleOpenRulersDrawer}
             onFocusEntity={handleFocusEntity}
             onUndo={handleUndo}
             onRedo={handleRedo}
@@ -3854,7 +3830,7 @@ export function App() {
           />
         )}
 
-        {activeDrawer === 'inspector' && (
+        {panel === 'inspector' && (
           <HexInspectorPanel
             campaignName={campaignName}
             onChangeCampaignName={setCampaignName}
@@ -3910,7 +3886,7 @@ export function App() {
             onToggleShowMines={setShowMines}
             onRecognizeSettlements={() => void handleRecognizeSettlements()}
             onChangeInteractionMode={setInteractionMode}
-            onSelectEntityFromDirectory={handleSelectEntityFromDirectory}
+            onSelectEntityFromDirectory={handleEntityClick}
             onFocusEntity={handleFocusEntity}
             onClearSelection={handleClearSelection}
             onUndo={handleUndo}
@@ -3921,8 +3897,77 @@ export function App() {
             onClose={() => setActiveDrawer('none')}
           />
         )}
-        </Suspense>
+      </InspectorDock>
 
+      {errorMessage && (
+        <div id="error-banner" className="error-banner" role="alert">
+          <span>{errorMessage}</span>
+          <button
+            id="dismiss-error-btn"
+            type="button"
+            className="btn-dismiss"
+            aria-label="Dismiss error"
+            onClick={() => setErrorMessage(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div
+      className="app-shell"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      <AppTopbar
+        mapImage={mapImage}
+        localMaps={localMaps}
+        selectedLocalUrl={selectedLocalUrl}
+        onSelectLocalMap={handleSelectLocalMap}
+        mapFileInputRef={mapFileInputRef}
+        campaignFileInputRef={campaignFileInputRef}
+        onMapFileInputChange={handleMapFileInputChange}
+        onCampaignFileInputChange={handleCampaignFileInputChange}
+        campaignClock={campaignClock}
+        activeDrawer={activeDrawer}
+        onToggleDrawer={handleToggleDrawer}
+        onSwitchWorkspaceMode={handleSwitchWorkspaceMode}
+        onAdvanceDays={handleAdvanceDays}
+        onAdvanceMonths={handleAdvanceMonths}
+        isLoading={isLoading}
+        onSaveCampaignFile={handleSaveCampaignFile}
+        canUndo={worldHistory.past.length > 0}
+        canRedo={worldHistory.future.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+      />
+      <TaskStrip
+        task={task}
+        onSwitch={handleSwitchTask}
+        browserVisible={browserVisible}
+        onToggleBrowser={toggleBrowser}
+        inspectorVisible={activeDrawer !== 'none'}
+        onToggleInspector={toggleInspector}
+      />
+
+      <AutosaveBanner
+        key={`autosave-${campaignSessionId}`}
+        state={autosave.state}
+        onExportJson={handleSaveCampaignFile}
+        onLoadJson={() => campaignFileInputRef.current?.click()}
+        onRetry={autosave.retry}
+        onOverwriteStorage={autosave.overwriteStorage}
+        onDownloadUnreadable={handleDownloadUnreadableStorage}
+        onReloadLatest={() => window.location.reload()}
+      />
+
+      {workspace}
+      <div className="view-strip">
         <MapFooterHud
           cursorCoordsElRef={cursorCoordsElRef}
           cursorHexElRef={cursorHexElRef}
@@ -3935,18 +3980,34 @@ export function App() {
           editedHexTotal={layerCounts.total}
         />
 
-        {isDraggingFile && (
-          <div id="drop-overlay" className="drop-overlay" aria-hidden="true">
-            <div className="drop-overlay-card">
-              <div className="drop-overlay-title">Drop Map Image or Campaign JSON</div>
-              <div className="drop-overlay-subtitle">
-                Map images (PNG, WebP, JPG…) load read-only · Campaign files (.json) restore
-                saved hex data
-              </div>
+        <MapViewControls
+          activeDrawer={activeDrawer}
+          onToggleDrawer={handleToggleDrawer}
+          activeResolution={activeResolution}
+          onSwitchResolution={handleSwitchResolution}
+          overlayMode={overlayMode}
+          onChangeOverlayMode={setOverlayMode}
+          gridVisible={hexGridConfig.visible}
+          onToggleGrid={handleToggleGrid}
+          scale={scale}
+          onZoomOut={handleZoomOut}
+          onZoomIn={handleZoomIn}
+          onFitToView={handleFitToView}
+          onResetActualSize={handleResetActualSize}
+        />
+      </div>
+
+      {isDraggingFile && (
+        <div id="drop-overlay" className="drop-overlay" aria-hidden="true">
+          <div className="drop-overlay-card">
+            <div className="drop-overlay-title">Drop Map Image or Campaign JSON</div>
+            <div className="drop-overlay-subtitle">
+              Map images (PNG, WebP, JPG…) load read-only · Campaign files (.json) restore
+              saved hex data
             </div>
           </div>
-        )}
-      </main>
+        </div>
+      )}
     </div>
   );
 }

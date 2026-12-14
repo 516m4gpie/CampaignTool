@@ -4,31 +4,8 @@ import {
   type CampaignClockState,
   type WorkspaceMode,
 } from '../campaign/campaignClock';
-import {
-  SUPPORTED_RESOLUTIONS,
-  type HexResolutionMiles,
-} from '../campaign/hexData';
-import type { HexOverlayMode } from '../map/canvasRenderer';
 import type { LoadedMapImage, LocalReferenceMapEntry } from '../map/imageLoader';
-import type { MapInteractionMode } from './MapViewport';
-
-export type ActiveDrawer =
-  | 'none'
-  | 'inspector'
-  | 'domains'
-  | 'rulers'
-  | 'settlements'
-  | 'clock'
-  | 'monthly_turn'
-  | 'grid'
-  | 'setup';
-
-function formatZoomPercent(scale: number): string {
-  const pct = scale * 100;
-  if (pct >= 100) return `${Math.round(pct)}%`;
-  if (pct >= 10) return `${pct.toFixed(1)}%`;
-  return `${pct.toFixed(2)}%`;
-}
+import type { ActiveDrawer, Editor } from './workspaceNavigation';
 
 function sourceBadgeLabel(source: LoadedMapImage['source']): string {
   switch (source) {
@@ -52,75 +29,68 @@ export interface AppTopbarProps {
   onCampaignFileInputChange: (event: ChangeEvent<HTMLInputElement>) => void;
   campaignClock: CampaignClockState;
   activeDrawer: ActiveDrawer;
-  onToggleDrawer: (drawer: Exclude<ActiveDrawer, 'none'>) => void;
+  onToggleDrawer: (drawer: Editor) => void;
   onSwitchWorkspaceMode: (mode: WorkspaceMode) => void;
   onAdvanceDays: (days: number) => void;
   onAdvanceMonths: (months: number) => void;
-  activeResolution: HexResolutionMiles;
-  onSwitchResolution: (res: HexResolutionMiles) => void;
-  interactionMode: MapInteractionMode;
-  onSelectToolSelect: () => void;
-  onToggleToolBrush: () => void;
-  overlayMode: HexOverlayMode;
-  onChangeOverlayMode: (mode: HexOverlayMode) => void;
-  gridVisible: boolean;
-  onToggleGrid: () => void;
-  domainCount: number;
-  rulerCount: number;
-  settlementCount: number;
-  selectedHexCount: number;
   isLoading: boolean;
-  scale: number;
   onSaveCampaignFile: () => void;
-  onZoomOut: () => void;
-  onZoomIn: () => void;
-  onFitToView: () => void;
-  onResetActualSize: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 export const AppTopbar = memo(function AppTopbar({
-  mapImage,
-  localMaps,
-  selectedLocalUrl,
-  onSelectLocalMap,
-  mapFileInputRef,
-  campaignFileInputRef,
-  onMapFileInputChange,
-  onCampaignFileInputChange,
-  campaignClock,
-  activeDrawer,
-  onToggleDrawer,
-  onSwitchWorkspaceMode,
-  onAdvanceDays,
-  onAdvanceMonths,
-  activeResolution,
-  onSwitchResolution,
-  interactionMode,
-  onSelectToolSelect,
-  onToggleToolBrush,
-  overlayMode,
-  onChangeOverlayMode,
-  gridVisible,
-  onToggleGrid,
-  domainCount,
-  rulerCount,
-  settlementCount,
-  selectedHexCount,
-  isLoading,
-  scale,
-  onSaveCampaignFile,
-  onZoomOut,
-  onZoomIn,
-  onFitToView,
-  onResetActualSize,
+  mapImage, localMaps, selectedLocalUrl, onSelectLocalMap,
+  mapFileInputRef, campaignFileInputRef, onMapFileInputChange, onCampaignFileInputChange,
+  campaignClock, activeDrawer, onToggleDrawer, onSwitchWorkspaceMode,
+  onAdvanceDays, onAdvanceMonths, isLoading, onSaveCampaignFile,
+  canUndo, canRedo, onUndo, onRedo,
 }: AppTopbarProps) {
-  const isBrushActive =
-    interactionMode === 'paint-select' || interactionMode === 'paint-deselect';
-
   return (
     <header className="topbar">
       <div className="topbar-left">
         <h1 className="brand-title">C1028</h1>
+        <button className="btn" type="button" popoverTarget="file-menu">
+          File <span aria-hidden="true">▾</span>
+        </button>
+        <div id="file-menu" className="file-menu" popover="auto">
+          <button type="button" id="topbar-save-json-btn" className="btn"
+            popoverTarget="file-menu" popoverTargetAction="hide" onClick={onSaveCampaignFile}>
+            Save campaign JSON
+          </button>
+          <button type="button" id="topbar-load-json-btn" className="btn"
+            popoverTarget="file-menu" popoverTargetAction="hide"
+            onClick={() => campaignFileInputRef.current?.click()}>
+            Load campaign JSON…
+          </button>
+          <button type="button" className="btn" disabled={isLoading}
+            popoverTarget="file-menu" popoverTargetAction="hide"
+            onClick={() => mapFileInputRef.current?.click()}>
+            Open map image…
+          </button>
+          <button
+            id="open-map-setup-btn"
+            popoverTarget="file-menu"
+            popoverTargetAction="hide"
+            type="button"
+            className={`btn${activeDrawer === 'setup' ? ' btn-toggled' : ' btn-primary'}`}
+            aria-expanded={activeDrawer === 'setup'}
+            aria-controls="map-setup-panel"
+            title="Upload map(s), generate/detect hex grid, and configure campaign toggles"
+            onClick={() => onToggleDrawer('setup')}
+            disabled={isLoading}
+          >
+            {isLoading ? 'Loading…' : 'Map Setup'}
+          </button>
+        </div>
+        <div className="control-group" role="group" aria-label="Campaign history">
+          <button type="button" id="topbar-undo-btn" className="btn btn-group-item"
+            disabled={!canUndo} title="Undo campaign edit (Ctrl+Z)" onClick={onUndo}>Undo</button>
+          <button type="button" id="topbar-redo-btn" className="btn btn-group-item"
+            disabled={!canRedo} title="Redo last edit (Ctrl+Y)" onClick={onRedo}>Redo</button>
+        </div>
         <span className="topbar-divider" aria-hidden="true" />
         <div className="map-meta">
           <span
@@ -160,13 +130,13 @@ export const AppTopbar = memo(function AppTopbar({
         )}
       </div>
 
-      <nav className="topbar-controls" aria-label="Map viewer controls">
+      <nav className="topbar-controls" aria-label="Campaign controls">
         <input
           ref={mapFileInputRef}
           id="map-file-input"
           type="file"
           accept="image/*"
-          className="visually-hidden"
+          hidden
           onChange={onMapFileInputChange}
         />
         <input
@@ -174,10 +144,20 @@ export const AppTopbar = memo(function AppTopbar({
           id="campaign-file-input"
           type="file"
           accept=".json,application/json"
-          className="visually-hidden"
+          hidden
           onChange={onCampaignFileInputChange}
         />
 
+        <button
+          type="button"
+          className={`btn${activeDrawer === 'setup' ? ' btn-toggled' : ''}`}
+          aria-expanded={activeDrawer === 'setup'}
+          aria-controls="map-setup-panel"
+          title="Map setup and campaign settings"
+          onClick={() => onToggleDrawer('setup')}
+        >
+          Settings
+        </button>
         <div
           className="control-group mode-toggle-group"
           role="group"
@@ -191,7 +171,7 @@ export const AppTopbar = memo(function AppTopbar({
             title="Generative Mode: GM worldbuilding & baseline setup (edits do not log to chronicle)"
             onClick={() => onSwitchWorkspaceMode('generative')}
           >
-            Gen
+            Generative
           </button>
           <button
             id="mode-campaign-btn"
@@ -259,217 +239,6 @@ export const AppTopbar = memo(function AppTopbar({
             Clock ({formatCampaignDate(campaignClock.currentDate)})
           </button>
         )}
-
-        <div className="control-group" role="group" aria-label="Hex resolution">
-          {SUPPORTED_RESOLUTIONS.map((res) => (
-            <button
-              key={res}
-              id={`res-${res}-btn`}
-              type="button"
-              className={`btn btn-group-item${activeResolution === res ? ' btn-toggled' : ''}`}
-              aria-pressed={activeResolution === res}
-              title={`Switch hex grid view to ${res}-mile resolution (preserves all campaign data)`}
-              onClick={() => onSwitchResolution(res)}
-            >
-              {res}m
-            </button>
-          ))}
-        </div>
-
-        <div className="control-group" role="group" aria-label="Selection tools">
-          <button
-            id="tool-select-btn"
-            type="button"
-            className={`btn btn-group-item${interactionMode === 'select' ? ' btn-toggled' : ''}`}
-            title="Click to select hex, drag to pan (V)"
-            onClick={onSelectToolSelect}
-          >
-            Select
-          </button>
-          <button
-            id="tool-brush-btn"
-            type="button"
-            className={`btn btn-group-item${isBrushActive ? ' btn-toggled' : ''}`}
-            title="Draw over multiple hexes to select them (B · Hold Alt to erase · Space/Middle-drag to pan)"
-            onClick={onToggleToolBrush}
-          >
-            Brush
-          </button>
-        </div>
-
-        <select
-          id="overlay-mode-select"
-          className="local-map-select overlay-select"
-          aria-label="Map hex overlay mode"
-          value={overlayMode}
-          onChange={(e) => onChangeOverlayMode(e.target.value as HexOverlayMode)}
-        >
-          <option value="terrain">Overlay: Terrain</option>
-          <option value="political">Overlay: Political (Domains)</option>
-          <option value="political_realms">Overlay: Political (Realms)</option>
-          <option value="political_rulers">Overlay: Political (Rulers)</option>
-          <option value="political_domain_types">Overlay: Domain Types</option>
-          <option value="civilization">Overlay: Civilized</option>
-          <option value="pop_density">Overlay: Pop Density</option>
-          <option value="freedom">Overlay: Freedom / Serfdom</option>
-          <option value="church_share">Overlay: Church Share</option>
-          <option value="land_value">Overlay: Land Value</option>
-          <option value="rural_revenue">Overlay: Rural Revenue</option>
-          <option value="mines">Overlay: Mines &amp; Quarries</option>
-          <option value="none">Overlay: None</option>
-        </select>
-
-        <button
-          id="toggle-grid-btn"
-          type="button"
-          className={`btn${gridVisible ? ' btn-toggled' : ''}`}
-          aria-pressed={gridVisible}
-          title="Toggle hex grid (G)"
-          onClick={onToggleGrid}
-        >
-          Grid
-        </button>
-
-        <button
-          id="open-grid-panel-btn"
-          type="button"
-          className={`btn${activeDrawer === 'grid' ? ' btn-toggled' : ''}`}
-          aria-expanded={activeDrawer === 'grid'}
-          aria-controls="grid-controls-panel"
-          title="Configure scale calibration and hex grid alignment"
-          onClick={() => onToggleDrawer('grid')}
-        >
-          Scale
-        </button>
-
-        <button
-          id="open-domains-panel-btn"
-          type="button"
-          className={`btn${activeDrawer === 'domains' ? ' btn-toggled' : ''}`}
-          aria-expanded={activeDrawer === 'domains'}
-          aria-controls="domains-panel"
-          title="Open Domains, Vassalage & Direct Political Ownership (D)"
-          onClick={() => onToggleDrawer('domains')}
-        >
-          Domains{domainCount > 0 ? ` (${domainCount})` : ''}
-        </button>
-
-        <button
-          id="open-rulers-panel-btn"
-          type="button"
-          className={`btn${activeDrawer === 'rulers' ? ' btn-toggled' : ''}`}
-          aria-expanded={activeDrawer === 'rulers'}
-          aria-controls="rulers-panel"
-          title="Open Ruler Characters, Levels, Proficiencies & Feudal Rules"
-          onClick={() => onToggleDrawer('rulers')}
-        >
-          Rulers{rulerCount > 0 ? ` (${rulerCount})` : ''}
-        </button>
-
-        <button
-          id="open-settlements-panel-btn"
-          type="button"
-          className={`btn${activeDrawer === 'settlements' ? ' btn-toggled' : ''}`}
-          aria-expanded={activeDrawer === 'settlements'}
-          aria-controls="settlements-panel"
-          title="Open Settlements, Stronghold Values & RR p. 338 Benchmarks"
-          onClick={() => onToggleDrawer('settlements')}
-        >
-          Settlements{settlementCount > 0 ? ` (${settlementCount})` : ''}
-        </button>
-
-        <button
-          id="open-inspector-btn"
-          type="button"
-          className={`btn${activeDrawer === 'inspector' ? ' btn-toggled' : ''}`}
-          aria-expanded={activeDrawer === 'inspector'}
-          aria-controls="hex-inspector-panel"
-          title="Open Hex Inspector & Campaign Save/Load (I)"
-          onClick={() => onToggleDrawer('inspector')}
-        >
-          Inspector{selectedHexCount > 0 ? ` (${selectedHexCount})` : ''}
-        </button>
-
-        <div className="control-group" role="group" aria-label="Campaign persistence">
-          <button
-            id="topbar-save-json-btn"
-            type="button"
-            className="btn btn-group-item"
-            title="Export campaign to portable .c1028.json file"
-            onClick={onSaveCampaignFile}
-          >
-            Save
-          </button>
-          <button
-            id="topbar-load-json-btn"
-            type="button"
-            className="btn btn-group-item"
-            title="Import a saved .c1028.json campaign file"
-            onClick={() => campaignFileInputRef.current?.click()}
-          >
-            Load
-          </button>
-        </div>
-
-        <button
-          id="open-map-setup-btn"
-          type="button"
-          className={`btn${activeDrawer === 'setup' ? ' btn-toggled' : ' btn-primary'}`}
-          aria-expanded={activeDrawer === 'setup'}
-          aria-controls="map-setup-panel"
-          title="Upload map(s), generate/detect hex grid, and configure campaign toggles"
-          onClick={() => onToggleDrawer('setup')}
-          disabled={isLoading}
-        >
-          {isLoading ? 'Loading…' : 'Map Setup'}
-        </button>
-
-        <span className="topbar-divider" aria-hidden="true" />
-
-        <div className="control-group" role="group" aria-label="Zoom controls">
-          <button
-            id="zoom-out-btn"
-            type="button"
-            className="btn btn-icon"
-            title="Zoom out (-)"
-            aria-label="Zoom out"
-            onClick={onZoomOut}
-          >
-            −
-          </button>
-          <span id="zoom-level-readout" className="zoom-readout" aria-live="polite">
-            {formatZoomPercent(scale)}
-          </span>
-          <button
-            id="zoom-in-btn"
-            type="button"
-            className="btn btn-icon"
-            title="Zoom in (+)"
-            aria-label="Zoom in"
-            onClick={onZoomIn}
-          >
-            +
-          </button>
-        </div>
-
-        <button
-          id="fit-view-btn"
-          type="button"
-          className="btn"
-          title="Fit map to viewport (0 or F)"
-          onClick={onFitToView}
-        >
-          Fit
-        </button>
-        <button
-          id="actual-size-btn"
-          type="button"
-          className="btn"
-          title="Actual pixel size 100% (1)"
-          onClick={onResetActualSize}
-        >
-          100%
-        </button>
       </nav>
     </header>
   );

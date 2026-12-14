@@ -71,10 +71,12 @@ import { DemographicRulesSection } from './DemographicControls';
 import { DomainBigBrushControls } from './DomainBigBrushControls';
 import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
+import type { DomainSection } from './workspaceNavigation';
 import { MiningRulesSection } from './MiningControls';
 import { DomainSenateSection } from './SenateControls';
 
 interface DomainsPanelProps {
+  sectionRequest?: { section: DomainSection };
   activeResolution: HexResolutionMiles;
   overlayMode: HexOverlayMode;
   showDomainBorders: boolean;
@@ -130,6 +132,7 @@ interface DomainsPanelProps {
 }
 
 export const DomainsPanel = memo(function DomainsPanel({
+  sectionRequest,
   activeResolution,
   overlayMode,
   showDomainBorders,
@@ -209,6 +212,12 @@ export const DomainsPanel = memo(function DomainsPanel({
   );
 
   const activeSummary = activeDomain ? domainSummaries.get(activeDomain.id) ?? null : null;
+  // Resolve the jump after this lazy panel has actually mounted.
+  useEffect(() => {
+    if (sectionRequest) {
+      document.getElementById(`domain-${sectionRequest.section}-section`)?.scrollIntoView({ block: 'start' });
+    }
+  }, [sectionRequest]);
   const activeDemo = activeDomain ? domainDemographics.get(activeDomain.id) ?? null : null;
   const activeEconomy = activeDomain ? domainEconomies.get(activeDomain.id) ?? null : null;
 

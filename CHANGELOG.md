@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Wave A, map workspace
+
+- Add six optional worldbuilding tasks, per-task overlays, a searchable browser, and a collapsible inspector for the existing editors. Keep the camera, selections and campaign data when switching tasks.
+- Group file, history and clock actions above the map and put view controls below it. Use Focus to move to a browser result.
+- Finish selection strokes before docking the inspector, cancel active gestures on task changes and disarm the brush if undo removes its domain.
+
 ## Unreleased — Review of Waves 1–4
 
 - Protect older browser saves against stale writes and stop damaged v11 imports before malformed keys, duplicate entities or invalid coordinates can cause silent data loss.

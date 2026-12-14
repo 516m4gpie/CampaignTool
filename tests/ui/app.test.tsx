@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App';
 import { createDefaultHexRecord, createEmptyMultiscaleLayers } from '../../src/campaign/hexData';
@@ -316,6 +316,168 @@ describe('campaign sessions', () => {
       revoke: vi.fn(),
     };
   }
+
+  it('keeps the imported campaign, selection and camera intact across all six tasks', async () => {
+    let width = 800;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, width, 600),
+    );
+    const doc = campaign();
+    doc.grid.hexMiles = 3;
+    doc.campaignClock.autoLogEditsInCampaignMode = true;
+    render(<App />);
+    await load(serializeCampaignDocument(doc));
+    const canvas = input('map-canvas');
+    const overlay = input('overlay-mode-select');
+    expect(overlay.querySelectorAll('option')).toHaveLength(13);
+    expect(overlay.value).toBe('civilization');
+    fireEvent.change(overlay, { target: { value: 'terrain' } });
+    fireEvent.click(input('zoom-in-btn'));
+    const zoom = input('zoom-level-readout').textContent;
+    expect(zoom).not.toBe('100%');
+    const center = () => {
+      fireEvent.pointerMove(canvas, { clientX: width / 2, clientY: 300 });
+      return input('cursor-coords-readout').textContent;
+    };
+    const originalCenter = center();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    const panned = center();
+    expect(panned).not.toBe(originalCenter);
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300 };
+    fireEvent.click(input('tool-brush-btn'));
+    fireEvent.pointerDown(canvas, point);
+    expect(input('workspace-inspector').hidden).toBe(true);
+    await act(async () => {
+      fireEvent.pointerUp(canvas, point);
+      await vi.dynamicImportSettled();
+    });
+    expect(await waitForControl('hex-inspector-panel')).toBeTruthy();
+    // Simulate the smaller canvas after docking the inspector.
+    width = 600;
+    fireEvent(window, new Event('resize'));
+    flush();
+    const before = window.localStorage.getItem(CAMPAIGN_STORAGE_KEY);
+    expect(before).toBeTruthy();
+    for (const [task, expectedOverlay] of [
+      ['realms', 'political_realms'], ['domains', 'political'], ['settlements', 'political'],
+      ['population', 'pop_density'], ['review', 'pop_density'], ['territory', 'terrain'],
+    ] as const) {
+      fireEvent.click(input(`task-${task}`));
+      expect(overlay.value).toBe(expectedOverlay);
+      expect(input('map-canvas')).toBe(canvas);
+      expect(center()).toBe(panned);
+      expect(input('zoom-level-readout').textContent).toBe(zoom);
+      expect(input('res-3-btn').getAttribute('aria-pressed')).toBe('true');
+      expect(input('tool-select-btn').getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByText('1 selected')).toBeTruthy();
+      expect(input('topbar-undo-btn').disabled).toBe(true);
+      flush();
+      expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(before);
+    }
+  });
+
+  it('keeps drafts when collapsing panels and separates browsing from focusing and painting', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
+    const doc = campaign();
+    doc.domains.push(makeDomain('b', 'March', { liegeDomainId: 'a' }));
+    doc.settlements.push(makeSettlement('Westport', 100, 100, 50));
+    start(doc);
+    const browser = input('campaign-browser');
+    const toggleBrowser = screen.getByRole('button', { name: 'Browser' });
+    const toggleInspector = screen.getByRole('button', { name: 'Inspector' });
+    if (browser.hidden) fireEvent.click(toggleBrowser);
+    fireEvent.click(input('task-realms'));
+    expect(within(browser).queryByText('March')).toBeNull();
+    expect(within(browser).getByText('Barony')).toBeTruthy();
+    fireEvent.click(input('task-domains'));
+    fireEvent.change(within(browser).getByRole('searchbox'), { target: { value: 'mar' } });
+    expect(within(browser).queryByText('Barony')).toBeNull();
+    fireEvent.click(within(browser).getByText('March'));
+    const draft = await waitForControl('new-domain-name-input');
+    fireEvent.change(draft, { target: { value: 'Unfinished' } });
+    fireEvent.click(toggleInspector);
+    expect(input('workspace-inspector').hidden).toBe(true);
+    fireEvent.click(input('task-population'));
+    fireEvent.click(toggleInspector);
+    expect(input('new-domain-name-input').value).toBe('Unfinished');
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+    fireEvent.click(screen.getByRole('button', { name: 'Domain population' }));
+    expect(scroll.mock.instances.at(-1)).toBe(input('domain-demographics-section'));
+    fireEvent.click(input('task-review'));
+    fireEvent.click(screen.getByRole('button', { name: 'Domain ledger' }));
+    expect(scroll.mock.instances.at(-1)).toBe(input('domain-fiscal-ledger-section'));
+
+    fireEvent.click(input('task-settlements'));
+    if (browser.hidden) fireEvent.click(toggleBrowser);
+    const zoom = input('zoom-level-readout').textContent;
+    fireEvent.click(within(browser).getByText('Westport'));
+    await waitForControl('hex-inspector-panel');
+    expect(input('zoom-level-readout').textContent).toBe(zoom);
+    if (browser.hidden) fireEvent.click(toggleBrowser);
+    fireEvent.click(within(browser).getByRole('button', { name: 'Focus Westport' }));
+    expect(input('zoom-level-readout').textContent).not.toBe(zoom);
+    fireEvent.click(input('task-domains'));
+    fireEvent.click(screen.getByRole('button', { name: 'Paint land' }));
+    expect(input('mode-banner').textContent).toContain('March');
+    expect(flush().domains).toHaveLength(2);
+  });
+
+  it('ends a live domain stroke on task change and preserves its single undo step', () => {
+    const doc = campaign();
+    doc.domainTerritories = [];
+    doc.campaignClock.autoLogEditsInCampaignMode = true;
+    start(doc);
+    const canvas = input('map-canvas');
+    const point = { pointerId: 3, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
+    fireEvent.click(input('task-domains'));
+    fireEvent.click(screen.getByRole('button', { name: 'Paint land' }));
+    fireEvent.pointerDown(canvas, point);
+    const stroke = flush();
+    expect(stroke.domainTerritories).toHaveLength(1);
+    expect(stroke.campaignClock.events).toHaveLength(1);
+    fireEvent.click(input('task-settlements'));
+    fireEvent.click(screen.getByRole('button', { name: 'Place settlement' }));
+    fireEvent.pointerMove(canvas, { ...point, clientX: 350 });
+    fireEvent.pointerUp(canvas, point);
+    expect(flush()).toEqual(stroke);
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush()).toMatchObject({ domainTerritories: [], campaignClock: { events: [] } });
+    expect(input('topbar-undo-btn').disabled).toBe(true);
+    fireEvent.click(input('topbar-redo-btn'));
+    expect(flush().domainTerritories).toEqual(stroke.domainTerritories);
+  });
+
+  it('switches sides on narrow windows and disarms a removed paint target', async ({ onTestFinished }) => {
+    const initialWidth = window.innerWidth;
+    onTestFinished(() => { Object.assign(window, { innerWidth: initialWidth }); });
+    Object.assign(window, { innerWidth: 1440 });
+    start();
+    const browser = input('campaign-browser');
+    const inspector = input('workspace-inspector');
+    fireEvent.click(input('task-domains'));
+    await openDrawer('open-domains-panel-btn');
+    const name = await waitForControl('new-domain-name-input');
+    expect(browser.hidden).toBe(false);
+    expect(inspector.hidden).toBe(false);
+    fireEvent.change(name, { target: { value: 'North' } });
+    Object.assign(window, { innerWidth: 800 });
+    fireEvent(window, new Event('resize'));
+    expect(browser.hidden).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Browser' }));
+    expect(browser.hidden).toBe(false);
+    expect(inspector.hidden).toBe(true);
+    fireEvent.keyDown(window, { key: 'd' });
+    expect(browser.hidden).toBe(true);
+    expect(inspector.hidden).toBe(false);
+    expect(input('new-domain-name-input').value).toBe('North');
+    fireEvent.click(input('create-domain-btn'));
+    fireEvent.click(input('paint-domain-territory-btn'));
+    expect(input('mode-banner').textContent).toContain('North');
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(input('tool-select-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(input('mode-banner')).toBeNull();
+    expect(flush().domains.map((d) => d.name)).toEqual(['Barony']);
+  });
 
   it('logs map and inspector placements identically and undoes the corresponding entry', async () => {
     const doc = campaign();

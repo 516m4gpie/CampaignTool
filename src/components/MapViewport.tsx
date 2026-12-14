@@ -74,6 +74,7 @@ export type MapInteractionMode =
   | 'place-mine';
 
 export interface MapViewportHandle {
+  cancelGesture: () => void;
   fitToView: () => void;
   resetActualSize: () => void;
   zoomIn: () => void;
@@ -114,6 +115,7 @@ interface MapViewportProps {
   onEntityClick: (entity: WorldEntityRef) => void;
   onEntityMove: (entity: WorldEntityRef, nextImagePoint: Point) => void;
   onPaintHexes: (coords: AxialCoord[], action: 'add' | 'remove') => void;
+  onSelectionStrokeEnd?: () => void;
   onPaintDomainTargets: (targets: TerritoryTarget[], action: 'assign' | 'unassign') => void;
   onDomainBrushStrokeStart?: () => void;
   onDomainBrushStrokeEnd?: () => void;
@@ -240,6 +242,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       onEntityClick,
       onEntityMove,
       onPaintHexes,
+      onSelectionStrokeEnd,
       onPaintDomainTargets,
       onDomainBrushStrokeStart,
       onDomainBrushStrokeEnd,
@@ -536,16 +539,34 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       [applyViewport, getImageSize],
     );
 
+    const cancelGesture = useCallback(() => {
+      const origin = pointerDownOriginRef.current;
+      pointerDownOriginRef.current = null;
+      if (origin?.isDomainBrushStroke) onDomainBrushStrokeEnd?.();
+      draggingEntityRef.current = null;
+      lastPinchDistRef.current = null;
+      lastPinchMidpointRef.current = null;
+      const canvas = canvasRef.current;
+      for (const id of activePointersRef.current.keys()) {
+        if (canvas?.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+      }
+      activePointersRef.current.clear();
+      setIsPanning(false);
+      setIsDraggingEntity(false);
+      scheduleRender();
+    }, [onDomainBrushStrokeEnd, scheduleRender]);
+
     useImperativeHandle(
       ref,
       () => ({
+        cancelGesture,
         fitToView,
         resetActualSize,
         zoomIn: () => zoomByCenter(ZOOM_BUTTON_FACTOR),
         zoomOut: () => zoomByCenter(1 / ZOOM_BUTTON_FACTOR),
         focusImagePoint,
       }),
-      [fitToView, resetActualSize, zoomByCenter, focusImagePoint],
+      [cancelGesture, fitToView, resetActualSize, zoomByCenter, focusImagePoint],
     );
 
     useEffect(() => {
@@ -702,6 +723,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             nextSize,
             getImageSize(),
           );
+          onScaleChange(viewportRef.current.scale);
         }
         scheduleRender();
       };
@@ -883,6 +905,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             onToggleDomainsShortcut();
             break;
           case 'Escape':
+            // Let the browser dismiss the open File menu without also clearing a selection.
+            if (document.querySelector(':popover-open')) return;
             onEscapeShortcut();
             break;
           case 'ArrowLeft':
@@ -1272,6 +1296,9 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
       activePointersRef.current.delete(event.pointerId);
       if (origin && origin.id === event.pointerId) {
+        if (origin.isBrushStroke && origin.brushAction === 'add' && event.type === 'pointerup') {
+          onSelectionStrokeEnd?.();
+        }
         if (origin.isDomainBrushStroke) {
           onDomainBrushStrokeEnd?.();
         }
