@@ -100,6 +100,7 @@ import {
   fetchLocalReferenceMaps,
   loadImageFromFile,
   loadImageFromUrl,
+  supportsLocalReferenceMaps,
   type LoadedMapImage,
   type LocalReferenceMapEntry,
 } from './map/imageLoader';
@@ -3760,9 +3761,11 @@ export function App() {
               aria-live="polite"
             >
               <div className="floating-notice-text">
-                <strong>Sample reference sheet active.</strong> No map image was detected in{' '}
-                <code>references/</code>. Drop your map image onto this window, click{' '}
-                <em>Open Map</em>, or place it in <code>references/</code> for automatic loading.
+                <strong>Sample reference sheet active.</strong> Drop your map image here or choose{' '}
+                <em>File → Open map image…</em>.
+                {supportsLocalReferenceMaps() && (
+                  <> For automatic loading, place it in <code>references/</code>.</>
+                )}
               </div>
               <button
                 id="dismiss-sample-notice-btn"

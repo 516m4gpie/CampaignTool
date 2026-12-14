@@ -77,6 +77,19 @@ npm run preview
 
 Then open `http://127.0.0.1:4173` in your browser.
 
+### Preview the GitHub Pages build
+
+```bash
+npm run build:pages
+npm run preview:pages
+```
+
+Open `http://127.0.0.1:4174/CampaignTool/`. Both builds write to `dist/`, so rebuild when switching modes. The separate default preview ports keep autosaves apart. Using the same host, protocol and port shares the same autosave even when the URL paths differ.
+
+The static build starts with the sample sheet. Drop a map onto the window or choose **File → Open map image…**. After a reload, reopen the original image to reconnect it to your saved campaign. To move between origins, use **File → Save campaign JSON** and **File → Load campaign JSON…**. Keep the original images alongside the JSON.
+
+The Pages workflow checks pull requests. Only a successful push build or manual run on `main` can publish `dist/`. Before the first deployment, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. Keep private maps and saves out of the published files.
+
 ---
 
 ## Map workspace
@@ -118,7 +131,7 @@ For exceptional borders, use **Unrestricted assignment** in Domains. These tools
 
 Original map files are read-only and never modified or committed to Git. You can load a map in three ways:
 
-1. **Automatic load on startup (recommended):** Copy or place your map image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.avif`, or `.svg`) inside the local `references/` directory in the repository root. Everything inside `references/` is excluded by `.gitignore`. If multiple images are placed in `references/`, a selector dropdown appears in the top bar (switching between same-dimension maps such as `hexless map.webp` and `map with hexes.webp` preserves your current pan and zoom).
+1. **Automatic load on startup (local mode only):** Copy or place your map image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.avif`, or `.svg`) inside the local `references/` directory in the repository root. Everything inside `references/` is excluded by `.gitignore`. If multiple images are placed in `references/`, a selector dropdown appears in the top bar (switching between same-dimension maps such as `hexless map.webp` and `map with hexes.webp` preserves your current pan and zoom).
 2. **Drag and drop:** Drag any image file directly from your file explorer onto the map viewer window (dropping a `.json` file loads a saved campaign).
 3. **Map Setup drawer:** Choose **File → Map Setup** to upload single or paired (`hexless` + `hexmap`) images, auto-detect or generate the 6-mile hex grid, and configure campaign toggles (population density, quarry transport friction, human hydraulic tech, *Bergregal* preset) in one place.
 

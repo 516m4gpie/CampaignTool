@@ -80,6 +80,13 @@ describe('image loading', () => {
       const loaded = await loadImageFromUrl('/maps/arrat.webp', 'arrat.webp', 'local-reference');
       expect(loaded).toMatchObject({ width: 1200, height: 900, source: 'local-reference' });
 
+      const revoke = vi.spyOn(URL, 'revokeObjectURL');
+      const selected = await loadImageFromFile(new File(['image'], 'map.png', { type: 'image/png' }));
+      expect(selected).toMatchObject({ name: 'map.png', width: 1200, height: 900, source: 'file' });
+      expect(revoke).not.toHaveBeenCalled();
+      selected.revoke?.();
+      expect(revoke).toHaveBeenCalledWith(expect.stringMatching(/^blob:/));
+
       // Zero-dimension image should reject and invoke revoke()
       class ZeroImage extends SuccessImage {
         naturalWidth = 0;
@@ -128,6 +135,7 @@ describe('image loading', () => {
     } as unknown as Response);
 
     const list = await fetchLocalReferenceMaps();
+    expect(fetch).toHaveBeenCalledWith('/__local-maps/list', { cache: 'no-store' });
     expect(list).toEqual([{ name: 'hexmap.webp', url: '/__local-maps/file?name=hexmap.webp' }]);
 
     // Non-JSON content-type returns []

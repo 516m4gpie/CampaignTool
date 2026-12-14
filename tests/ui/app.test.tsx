@@ -124,6 +124,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('map gestures', () => {
@@ -1340,6 +1341,21 @@ describe('campaign sessions', () => {
     const unload = new Event('beforeunload', { cancelable: true });
     fireEvent(window, unload);
     expect(unload.defaultPrevented).toBe(true);
+  });
+
+  it('opens the sample and a selected file on Pages without requesting local maps', async () => {
+    vi.stubEnv('MODE', 'pages');
+    const map = image('chosen.png');
+    const decode = vi.spyOn(imageLoader, 'loadImageFromFile').mockResolvedValue(map);
+    render(<App />);
+    expect(input('sample-map-notice').textContent).toContain('Open map image');
+    expect(input('sample-map-notice').textContent).not.toContain('references/');
+    const file = new File([], map.name);
+    await act(async () => chooseFile('map-file-input', file));
+    expect(decode).toHaveBeenCalledWith(file);
+    expect(input('map-name-label').textContent).toBe(map.name);
+    expect(flush().mapReference).toEqual({ fileName: map.name, width: 800, height: 600 });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('flushes the newest import while map discovery is pending', async () => {

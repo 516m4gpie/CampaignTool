@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — GitHub Pages build
+
+- Add a static build and preview at `/CampaignTool/`. Keep automatic map discovery in local mode and open images directly from the device in either mode.
+- Check pull requests and restrict Pages publishing to successful builds on `main`.
+
 ## Unreleased — UI review fixes
 
 - Stop a live stroke on Undo or Redo. End painting when inspecting any marker and keep its hex in sync across moves and scale changes.

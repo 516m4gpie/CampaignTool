@@ -167,15 +167,19 @@ function localReferenceMapsPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), localReferenceMapsPlugin()],
+export default defineConfig(({ mode }) => ({
+  base: mode === 'pages' ? '/CampaignTool/' : '/',
+  // Pages serves only bundled assets. Never copy loose files into the published site.
+  publicDir: mode === 'pages' ? false : 'public',
+  plugins: [react(), mode !== 'pages' && localReferenceMapsPlugin()],
   server: {
     host: '127.0.0.1',
     port: 5173,
   },
   preview: {
     host: '127.0.0.1',
-    port: 4173,
+    // Keep the two preview origins (and their autosaves) separate.
+    port: mode === 'pages' ? 4174 : 4173,
   },
   build: {
     rollupOptions: {
@@ -219,4 +223,4 @@ export default defineConfig({
       },
     ],
   },
-});
+}));

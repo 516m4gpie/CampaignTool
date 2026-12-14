@@ -96,7 +96,12 @@ export async function loadImageFromFile(file: File): Promise<LoadedMapImage> {
   });
 }
 
+export function supportsLocalReferenceMaps(): boolean {
+  return import.meta.env.MODE !== 'pages';
+}
+
 export async function fetchLocalReferenceMaps(): Promise<LocalReferenceMapEntry[]> {
+  if (!supportsLocalReferenceMaps()) return [];
   try {
     const response = await fetch('/__local-maps/list', { cache: 'no-store' });
     if (!response.ok) {

@@ -4,10 +4,8 @@ const SAMPLE_WIDTH = 2400;
 const SAMPLE_HEIGHT = 1600;
 
 /**
- * Generates a high-resolution procedural cartographic reference sheet used only
- * when no local map image has been placed in references/ or opened by the GM.
- * It is NOT a campaign map and carries clear pixel calibration ticks for verifying
- * pan, zoom, and image-coordinate readout.
+ * Generates the reference sheet shown until a campaign map is opened.
+ * The ruler ticks help verify pan, zoom, and image-coordinate readout.
  */
 export function createSampleCartographicMap(): LoadedMapImage {
   const canvas = document.createElement('canvas');
@@ -305,7 +303,7 @@ export function createSampleCartographicMap(): LoadedMapImage {
   ctx.fillStyle = '#4c3b2a';
   ctx.font = '18px Georgia, "Times New Roman", serif';
   ctx.fillText(
-    'No local map image found in references/. Open or drop your map image to view it.',
+    'Drop a map here or choose File → Open map image…',
     boxX + boxW / 2,
     boxY + 86,
   );
