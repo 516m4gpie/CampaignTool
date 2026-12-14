@@ -1,25 +1,28 @@
 import { memo, useMemo, useState } from 'react';
 import type { WorldEntityRef } from '../map/canvasRenderer';
 import type { DomainRecord, DomainSummary } from '../politics/domains';
+import type { FeudalRealmNetwork } from '../politics/rulers';
+import { DomainTree } from './DomainTree';
 import { TASKS, type ActiveDrawer, type Editor, type Task } from './workspaceNavigation';
 
 const lists = {
-  sovereign: 'Sovereign domains',
-  domain: 'All domains',
+  sovereign: 'Realms',
+  domain: 'Domain hierarchy',
   ruler: 'Rulers',
   settlement: 'Settlements',
   feature: 'Features',
   mine: 'Mines and quarries',
 };
 type List = keyof typeof lists;
-type NamedRecord = { id: string; name: string; color?: string };
+type NamedRecord = { id: string; name: string };
 
 interface WorkspaceBrowserProps {
+  territoryControls: React.ReactNode;
   task: Task;
   activeDrawer: ActiveDrawer;
   onToggleDrawer: (drawer: Editor) => void;
   domains: readonly DomainRecord[];
-  sovereignDomainIds: readonly string[];
+  network: FeudalRealmNetwork;
   domainSummaries: ReadonlyMap<string, DomainSummary>;
   rulers: readonly NamedRecord[];
   settlements: readonly NamedRecord[];
@@ -32,39 +35,37 @@ interface WorkspaceBrowserProps {
   onOpenRuler: (id: string) => void;
   onSelectEntity: (entity: WorldEntityRef) => void;
   onFocusDomain: (id: string) => void;
+  onFocusRealm: (id: string) => void;
   onFocusEntity: (entity: WorldEntityRef) => void;
 }
 
 const PAGE_SIZE = 50;
 
 export const WorkspaceBrowser = memo(function WorkspaceBrowser({
-  task, activeDrawer, onToggleDrawer, domains, sovereignDomainIds, domainSummaries,
+  territoryControls,
+  task, activeDrawer, onToggleDrawer, domains, network, domainSummaries,
   rulers, settlements, features, mines, activeDomainId, activeRulerId, selectedEntity,
-  onOpenDomain, onOpenRuler, onSelectEntity, onFocusDomain, onFocusEntity,
+  onOpenDomain, onOpenRuler, onSelectEntity, onFocusDomain, onFocusRealm, onFocusEntity,
 }: WorkspaceBrowserProps) {
   const [list, setList] = useState<List>(TASKS[task].list);
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const sovereigns = useMemo(() => {
-    const ids = new Set(sovereignDomainIds);
-    return domains.filter((d) => ids.has(d.id));
-  }, [domains, sovereignDomainIds]);
+  const tree = list === 'sovereign' || list === 'domain';
   const records: readonly NamedRecord[] = {
-    sovereign: sovereigns, domain: domains, ruler: rulers,
+    sovereign: [], domain: [], ruler: rulers,
     settlement: settlements, feature: features, mine: mines,
   }[list];
   const matches = useMemo(() => {
     const term = query.trim().toLowerCase();
     return term ? records.filter((row) => row.name.toLowerCase().includes(term)) : records;
   }, [records, query]);
-  const kind = list === 'sovereign' ? 'domain' : list;
-  const selected = kind === 'domain' ? activeDomainId : kind === 'ruler' ? activeRulerId
+  const kind = tree ? null : list;
+  const selected = kind === 'ruler' ? activeRulerId
     : selectedEntity?.kind === kind ? selectedEntity.id : null;
 
   function open(id: string) {
-    if (kind === 'domain') onOpenDomain(id);
-    else if (kind === 'ruler') onOpenRuler(id);
-    else onSelectEntity({ kind, id });
+    if (kind === 'ruler') onOpenRuler(id);
+    else if (kind) onSelectEntity({ kind, id });
   }
 
   return (
@@ -73,6 +74,7 @@ export const WorkspaceBrowser = memo(function WorkspaceBrowser({
         <h2 className="drawer-title">Campaign browser</h2>
       </div>
       <div className="drawer-body">
+        {territoryControls}
         <nav className="editor-links" aria-label="Editors">
           {([
             ['domains', 'Domains', domains.length, 'domains-panel'],
@@ -106,37 +108,47 @@ export const WorkspaceBrowser = memo(function WorkspaceBrowser({
               setLimit(PAGE_SIZE);
             }} />
         </div>
-        <div className="browser-results">
-          {matches.length === 0 && (
-            <p className="field-hint">
-              {query.trim() ? 'No names match.' : `No ${lists[list].toLowerCase()} yet.`}
-            </p>
-          )}
-          {matches.slice(0, limit).map((record) => (
-            <div className="browser-row" key={record.id}>
-              <button type="button" className="browser-name" aria-pressed={record.id === selected}
-                onClick={() => open(record.id)}>
-                {kind === 'domain' && record.color && (
-                  <span className="domain-swatch" style={{ backgroundColor: record.color }} />
-                )}
-                <span>{record.name}</span>
-              </button>
-              {kind !== 'ruler' && (
-                <button type="button" className="btn btn-xs" aria-label={`Focus ${record.name}`}
-                  disabled={kind === 'domain' && !domainSummaries.get(record.id)?.focusPoint}
-                  onClick={() => kind === 'domain' ? onFocusDomain(record.id)
-                    : onFocusEntity({ kind, id: record.id })}>
-                  Focus
+        {tree ? (
+          <DomainTree
+            key={list}
+            domains={domains}
+            network={network}
+            summaries={domainSummaries}
+            activeId={activeDomainId}
+            query={query}
+            startCollapsed={list === 'sovereign'}
+            onSelect={onOpenDomain}
+            onFocus={onFocusDomain}
+            onFocusRealm={onFocusRealm}
+          />
+        ) : (
+          <div className="browser-results">
+            {matches.length === 0 && (
+              <p className="field-hint">
+                {query.trim() ? 'No names match.' : `No ${lists[list].toLowerCase()} yet.`}
+              </p>
+            )}
+            {matches.slice(0, limit).map((record) => (
+              <div className="browser-row" key={record.id}>
+                <button type="button" className="browser-name" aria-pressed={record.id === selected}
+                  onClick={() => open(record.id)}>
+                  <span>{record.name}</span>
                 </button>
-              )}
-            </div>
-          ))}
-          {matches.length > limit && (
-            <button type="button" className="btn btn-sm" onClick={() => setLimit(limit + PAGE_SIZE)}>
-              Show more ({matches.length - limit} remaining)
-            </button>
-          )}
-        </div>
+                {kind && kind !== 'ruler' && (
+                  <button type="button" className="btn btn-xs" aria-label={`Focus ${record.name}`}
+                    onClick={() => onFocusEntity({ kind, id: record.id })}>
+                    Focus
+                  </button>
+                )}
+              </div>
+            ))}
+            {matches.length > limit && (
+              <button type="button" className="btn btn-sm" onClick={() => setLimit(limit + PAGE_SIZE)}>
+                Show more ({matches.length - limit} remaining)
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </>
   );

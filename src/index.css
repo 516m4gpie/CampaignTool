@@ -429,6 +429,21 @@ body,
   flex-direction: column;
 }
 
+.campaign-browser .drawer-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.campaign-browser .field-label-row {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.campaign-browser .seg-btn {
+  height: auto;
+  min-height: 32px;
+}
+
 .workspace-inspector {
   grid-column: 3;
   /* Place the native resize handle on the map-facing edge. */
@@ -477,6 +492,88 @@ body,
   overflow-wrap: anywhere;
   text-align: left;
   cursor: pointer;
+}
+
+.domain-tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.domain-tree ul ul {
+  margin-left: 9px;
+  padding-left: 4px;
+  border-left: 1px solid var(--border-strong);
+}
+
+.domain-tree .browser-row {
+  gap: 3px;
+  min-width: 148px;
+}
+
+.tree-toggle,
+.tree-spacer {
+  flex: 0 0 20px;
+}
+
+.tree-toggle {
+  cursor: pointer;
+  padding: 6px 0;
+  border: none;
+  background: transparent;
+  color: var(--accent-brass-hover);
+}
+
+.domain-path {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.domain-overview,
+.transfer-panel {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.domain-overview .section-title-row,
+.transfer-panel .section-title-row {
+  flex-wrap: wrap;
+}
+
+.domain-overview table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: right;
+}
+
+.domain-overview th,
+.domain-overview td {
+  padding: 5px 3px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.domain-overview th {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.domain-overview th:first-child {
+  text-align: left;
+}
+
+.domain-overview .btn[aria-pressed="true"] {
+  color: var(--accent-brass-hover);
+  border-color: var(--accent-brass);
+}
+
+.transfer-skips {
+  margin: 0 0 6px;
+  padding-left: 16px;
+  max-height: 9em;
+  overflow-y: auto;
 }
 
 .map-tools {

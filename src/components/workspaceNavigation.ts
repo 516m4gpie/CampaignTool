@@ -13,7 +13,7 @@ export type ActiveDrawer =
   | 'setup';
 
 export type Editor = Exclude<ActiveDrawer, 'none'>;
-export type DomainSection = 'demographics' | 'fiscal-ledger';
+export type DomainSection = 'overview' | 'transfer' | 'demographics' | 'fiscal-ledger';
 
 export const TASKS = {
   territory: { label: 'Territory', overlay: 'civilization', list: 'feature' },

@@ -15,6 +15,7 @@ import {
   DOMAIN_COLOR_PALETTE,
   DOMAIN_KIND_CATALOG,
   HEX_SPLIT_AXES,
+  getDomainMapCached,
   getDomainKindDisplayLabel,
   getEffectiveDomainType,
   pickNextDomainColor,
@@ -24,6 +25,7 @@ import {
   type DomainRecord,
   type DomainSummary,
   type DomainTerritoryPiece,
+  type TerritoryTarget,
 } from '../politics/domains';
 import {
   CHARACTER_ALIGNMENTS,
@@ -66,7 +68,9 @@ import {
   getMoraleLevelMeta,
 } from '../simulation/moraleSimulation';
 import type { MultiscaleHexLayers } from '../campaign/hexData';
-import type { HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
+import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
+import { DomainOverview } from './DomainOverview';
+import { LandTransfer } from './LandTransfer';
 import { DemographicRulesSection } from './DemographicControls';
 import { DomainBigBrushControls } from './DomainBigBrushControls';
 import { DomainFiscalLedgerSection } from './EconomyControls';
@@ -101,7 +105,7 @@ interface DomainsPanelProps {
   domainBrushShape: DomainBrushShape;
   autoEnableUncivilizedDomains: boolean;
   interactionMode: MapInteractionMode;
-  selectedHexCount: number;
+  selectedCoords: readonly AxialCoord[];
   canUndo: boolean;
   canRedo: boolean;
   onSelectDomain: (id: string | null) => void;
@@ -110,10 +114,13 @@ interface DomainsPanelProps {
     kind: DomainKind;
     classification: DomainClassification;
     color: string;
+    liegeDomainId?: string;
   }) => void;
   onUpdateDomain: (id: string, patch: Partial<DomainRecord>) => void;
   onDeleteDomain: (id: string) => void;
   onFocusDomain: (id: string) => void;
+  onFocusRealm: (id: string) => void;
+  onTransferLand: (id: string, targets: TerritoryTarget[]) => void;
   onSelectDomainHexes: (id: string) => void;
   onAssignSelectedHexesToDomain: (id: string) => void;
   onApplyDomainBigBrush?: (request: DomainBigBrushRequest) => void;
@@ -157,7 +164,7 @@ export const DomainsPanel = memo(function DomainsPanel({
   domainBrushShape,
   autoEnableUncivilizedDomains,
   interactionMode,
-  selectedHexCount,
+  selectedCoords,
   canUndo,
   canRedo,
   onSelectDomain,
@@ -165,6 +172,8 @@ export const DomainsPanel = memo(function DomainsPanel({
   onUpdateDomain,
   onDeleteDomain,
   onFocusDomain,
+  onFocusRealm,
+  onTransferLand,
   onSelectDomainHexes,
   onAssignSelectedHexesToDomain,
   onApplyDomainBigBrush,
@@ -182,6 +191,8 @@ export const DomainsPanel = memo(function DomainsPanel({
   onClose,
 }: DomainsPanelProps) {
   const [newName, setNewName] = useState('');
+  const [newLiegeId, setNewLiegeId] = useState('');
+  const newNameRef = useRef<HTMLInputElement>(null);
   const [newKind, setNewKind] = useState<DomainKind>('barony');
   const [newClassification, setNewClassification] =
     useState<DomainClassification>('civilized');
@@ -206,10 +217,12 @@ export const DomainsPanel = memo(function DomainsPanel({
     setAllowTypeOverride(false);
   }, [activeDomainId]);
 
-  const activeDomain = useMemo(
-    () => domains.find((d) => d.id === activeDomainId) ?? null,
-    [domains, activeDomainId],
-  );
+  const byId = getDomainMapCached(domains);
+  const activeDomain = activeDomainId ? byId.get(activeDomainId) : undefined;
+  const liegeId = activeDomain && realmNetwork?.byDomainId.get(activeDomain.id)?.liegeDomainId;
+  const liege = liegeId ? byId.get(liegeId) : undefined;
+  const missingLiege = !!newLiegeId && !byId.has(newLiegeId);
+  const selectedHexCount = selectedCoords.length;
 
   const activeSummary = activeDomain ? domainSummaries.get(activeDomain.id) ?? null : null;
   // Resolve the jump after this lazy panel has actually mounted.
@@ -247,18 +260,31 @@ export const DomainsPanel = memo(function DomainsPanel({
   const handleCreateSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     const cleaned = newName.trim();
-    if (!cleaned) return;
+    if (!cleaned || missingLiege) return;
     onCreateDomain({
       name: cleaned,
       kind: newKind,
       classification: newClassification,
       color: newColor,
+      liegeDomainId: newLiegeId || undefined,
     });
     setNewName('');
+    setNewLiegeId('');
   };
 
   const isPainting = interactionMode === 'paint-domain';
   const isErasing = interactionMode === 'erase-domain';
+  const assignSelected = activeDomain && (
+    <button
+      id="assign-selected-hexes-domain-btn"
+      type="button"
+      className="btn btn-xs"
+      disabled={!selectedHexCount}
+      onClick={() => onAssignSelectedHexesToDomain(activeDomain.id)}
+    >
+      Assign Selected ({selectedHexCount})
+    </button>
+  );
 
   return (
     <aside
@@ -307,62 +333,81 @@ export const DomainsPanel = memo(function DomainsPanel({
       </div>
 
       <div className="drawer-body">
-        {/* Map Display Controls */}
-        <section className="control-section">
-          <div className="section-title-row">
-            <h3 className="section-heading">Political Map Modes</h3>
-            {onOpenRulersDrawer && (
-              <button
-                id="domains-open-rulers-btn"
-                type="button"
-                className="btn btn-xs"
-                onClick={() => onOpenRulersDrawer(activeDomain?.rulerId ?? null)}
-              >
-                Rulers ({rulers.length})
-              </button>
-            )}
-          </div>
-          <div className="action-row" style={{ marginBottom: 6 }}>
-            {(
-              [
-                ['political', 'Direct'],
-                ['political_realms', 'Realms'],
-                ['political_rulers', 'Rulers'],
-                ['political_domain_types', 'Types'],
-              ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                id={mode === 'political' ? 'switch-political-overlay-btn' : `switch-${mode}-btn`}
-                type="button"
-                className={`btn btn-xs${overlayMode === mode ? ' btn-toggled' : ''}`}
-                aria-pressed={overlayMode === mode}
-                onClick={() =>
-                  onChangeOverlayMode(overlayMode === mode ? 'terrain' : mode)
-                }
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <label className="checkbox-row">
-            <input
-              id="toggle-domain-borders-checkbox"
-              type="checkbox"
-              checked={showDomainBorders}
-              onChange={(e) => onToggleShowDomainBorders(e.target.checked)}
-            />
-            <span>Show domain borders &amp; labels on all map overlays</span>
-          </label>
-        </section>
+        {activeDomain && realmNetwork && (
+          <DomainOverview
+            domain={activeDomain}
+            overlay={overlayMode}
+            byId={byId}
+            network={realmNetwork}
+            demographics={domainDemographics}
+            rulers={rulers}
+            onOpenRuler={onOpenRulersDrawer}
+            onSelect={onSelectDomain}
+            onShowDirect={() => onChangeOverlayMode('political')}
+            onShowRealm={() => {
+              const root = realmNetwork.byDomainId.get(activeDomain.id)?.sovereignDomainId;
+              if (root) onSelectDomain(root);
+              onChangeOverlayMode('political_realms');
+            }}
+            onFocusRealm={onFocusRealm}
+          />
+        )}
+
+        {activeDomain && !liege && selectedHexCount > 0 && (
+          <section className="control-section">
+            {assignSelected}
+            <p className="field-hint">
+              Assign full {activeResolution}-mile hexes directly to {activeDomain.name}.
+              This can replace other owners, including vassals.
+            </p>
+          </section>
+        )}
+
+        {activeDomain && liege && hexLayers && baseConfig && calibration && (
+          <LandTransfer
+            key={JSON.stringify([activeDomain.id, liege.id, activeResolution])}
+            vassal={activeDomain}
+            liege={liege}
+            domains={domains}
+            territories={territories}
+            layers={hexLayers}
+            grid={baseConfig}
+            calibration={calibration}
+            coords={selectedCoords}
+            resolution={activeResolution}
+            onAssign={onTransferLand}
+            onBrushSelection={() => onChangeInteractionMode('paint-select')}
+          />
+        )}
 
         {/* Create Domain Form */}
         <section className="control-section">
-          <h3 className="section-heading">Create Domain</h3>
+          <div className="section-title-row">
+            <h3 className="section-heading">Create domain</h3>
+            {activeDomain && (
+              <button type="button" className="btn btn-sm" onClick={() => {
+                setNewLiegeId(activeDomain.id);
+                newNameRef.current?.focus();
+              }}>
+                New vassal
+              </button>
+            )}
+          </div>
           <form className="domain-create-form" onSubmit={handleCreateSubmit}>
+            <label className="field-stack">
+              <span className="field-label">Liege for new domain</span>
+              <select id="new-domain-liege" className="select-input"
+                value={newLiegeId} onChange={(event) => setNewLiegeId(event.target.value)}>
+                <option value="">Sovereign · no liege</option>
+                {missingLiege && <option value={newLiegeId} disabled>Liege removed · choose another</option>}
+                {domains.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+            </label>
             <div className="input-inline">
               <input
                 id="new-domain-name-input"
+                ref={newNameRef}
+                aria-label="New domain name"
                 type="text"
                 className="text-input"
                 placeholder="e.g. Barony of Arrat, Free City of Sloven Pass"
@@ -419,11 +464,60 @@ export const DomainsPanel = memo(function DomainsPanel({
               id="create-domain-btn"
               type="submit"
               className="btn btn-sm btn-primary"
-              disabled={newName.trim().length === 0}
+              disabled={newName.trim().length === 0 || missingLiege}
             >
-              + Create Domain
+              {newLiegeId ? 'Create vassal' : 'Create sovereign domain'}
             </button>
           </form>
+        </section>
+
+        {/* Map Display Controls */}
+        <section className="control-section">
+          <div className="section-title-row">
+            <h3 className="section-heading">Political Map Modes</h3>
+            {onOpenRulersDrawer && (
+              <button
+                id="domains-open-rulers-btn"
+                type="button"
+                className="btn btn-xs"
+                onClick={() => onOpenRulersDrawer(activeDomain?.rulerId ?? null)}
+              >
+                Rulers ({rulers.length})
+              </button>
+            )}
+          </div>
+          <div className="action-row" style={{ marginBottom: 6 }}>
+            {(
+              [
+                ['political', 'Direct'],
+                ['political_realms', 'Realms'],
+                ['political_rulers', 'Rulers'],
+                ['political_domain_types', 'Types'],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                id={mode === 'political' ? 'switch-political-overlay-btn' : `switch-${mode}-btn`}
+                type="button"
+                className={`btn btn-xs${overlayMode === mode ? ' btn-toggled' : ''}`}
+                aria-pressed={overlayMode === mode}
+                onClick={() =>
+                  onChangeOverlayMode(overlayMode === mode ? 'terrain' : mode)
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <label className="checkbox-row">
+            <input
+              id="toggle-domain-borders-checkbox"
+              type="checkbox"
+              checked={showDomainBorders}
+              onChange={(e) => onToggleShowDomainBorders(e.target.checked)}
+            />
+            <span>Show domain borders &amp; labels on all map overlays</span>
+          </label>
         </section>
 
         {/* Domain Directory */}
@@ -521,10 +615,13 @@ export const DomainsPanel = memo(function DomainsPanel({
             <section className="control-section domain-paint-section">
               <div className="section-title-row">
                 <h3 className="section-heading">
-                  Territory Assignment ({activeResolution}-mi Grid)
+                  Unrestricted assignment ({activeResolution}-mi)
                 </h3>
               </div>
 
+              <p className="field-hint">
+                These tools can replace other owners. Erase unclaims land, even for vassals.
+              </p>
               <div className="button-row">
                 <button
                   id="paint-domain-territory-btn"
@@ -600,15 +697,7 @@ export const DomainsPanel = memo(function DomainsPanel({
               </label>
 
               <div className="button-row">
-                <button
-                  id="assign-selected-hexes-domain-btn"
-                  type="button"
-                  className="btn btn-xs"
-                  disabled={selectedHexCount === 0}
-                  onClick={() => onAssignSelectedHexesToDomain(activeDomain.id)}
-                >
-                  Assign Selected ({selectedHexCount})
-                </button>
+                {(liege || !selectedHexCount) && assignSelected}
                 <button
                   id="select-domain-hexes-btn"
                   type="button"

@@ -6,7 +6,7 @@ import { HexDemographicsSection } from '../../src/components/DemographicControls
 import { MapViewport, type MapInteractionMode } from '../../src/components/MapViewport';
 import { SettlementEditorCard } from '../../src/components/WorldEntitiesSection';
 import * as gridDetector from '../../src/geometry/gridDetector';
-import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID } from '../../src/geometry/hexGrid';
+import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../../src/geometry/hexGrid';
 import * as imageLoader from '../../src/map/imageLoader';
 import { type LoadedMapImage } from '../../src/map/imageLoader';
 import {
@@ -15,7 +15,7 @@ import {
   loadCampaignStartup,
   serializeCampaignDocument,
 } from '../../src/persistence/campaignFile';
-import { asymmetricHoldings, makeDomain, makeSettlement } from '../fixtures';
+import { asymmetricHoldings, eastHalf, makeDomain, makeSettlement, westHalf } from '../fixtures';
 import { assignTerritoryPieces } from '../../src/politics/domains';
 import { computeRegionalDemographicsSummary } from '../../src/simulation/demographics';
 import { createDefaultHexDemographics, createDefaultRuralProfile } from '../../src/simulation/demographicTypes';
@@ -380,6 +380,7 @@ describe('campaign sessions', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
     const doc = campaign();
     doc.domains.push(makeDomain('b', 'March', { liegeDomainId: 'a' }));
+    doc.domains.push(makeDomain('c', 'Unrelated'));
     doc.settlements.push(makeSettlement('Westport', 100, 100, 50));
     start(doc);
     const browser = input('campaign-browser');
@@ -391,7 +392,8 @@ describe('campaign sessions', () => {
     expect(within(browser).getByText('Barony')).toBeTruthy();
     fireEvent.click(input('task-domains'));
     fireEvent.change(within(browser).getByRole('searchbox'), { target: { value: 'mar' } });
-    expect(within(browser).queryByText('Barony')).toBeNull();
+    expect(within(browser).getByText('Barony')).toBeTruthy();
+    expect(within(browser).queryByText('Unrelated')).toBeNull();
     fireEvent.click(within(browser).getByText('March'));
     const draft = await waitForControl('new-domain-name-input');
     fireEvent.change(draft, { target: { value: 'Unfinished' } });
@@ -417,9 +419,153 @@ describe('campaign sessions', () => {
     fireEvent.click(within(browser).getByRole('button', { name: 'Focus Westport' }));
     expect(input('zoom-level-readout').textContent).not.toBe(zoom);
     fireEvent.click(input('task-domains'));
-    fireEvent.click(screen.getByRole('button', { name: 'Paint land' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select for transfer' }));
+    expect((await waitForControl('domain-transfer-section')).textContent).toContain('Barony → March');
+    expect(input('tool-brush-btn').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(input('paint-domain-territory-btn'));
     expect(input('mode-banner').textContent).toContain('March');
-    expect(flush().domains).toHaveLength(2);
+    expect(flush().domains).toHaveLength(3);
+  });
+
+  it('brushes a mixed selection before applying status, eligibility and terrain without clearing claims', () => {
+    const doc = campaign();
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'a', [
+      { coord: { q: 1, r: 0 }, resolution: 6, part: { kind: 'full' } },
+    ]);
+    doc.hexes6mi['1,0'] = {
+      ...createDefaultHexRecord({ q: 1, r: 0 }), domainsEnabledOverride: false, hasRiver: true,
+    };
+    start(doc);
+    const browser = input('campaign-browser');
+    if (browser.hidden) fireEvent.click(screen.getByRole('button', { name: 'Browser' }));
+    fireEvent.click(input('tool-brush-btn'));
+    const canvas = input('map-canvas');
+    for (const q of [0, 1]) {
+      const { x, y } = hexToImagePoint({ q, r: 0 }, ARRAT_DEFAULT_HEX_GRID, ARRAT_DEFAULT_CALIBRATION);
+      const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: x, clientY: y };
+      fireEvent.pointerDown(canvas, point);
+      fireEvent.pointerUp(canvas, point);
+    }
+    expect(input('topbar-undo-btn').disabled).toBe(true);
+    expect(browser.textContent).toContain('2 selected · 6 mi · 1 civilized');
+    expect(input('hex-river-checkbox').indeterminate).toBe(true);
+    expect(input('hex-domains-select').value).toBe('mixed');
+    fireEvent.click(input('bulk-declare-civilized-btn'));
+    expect(input('hex-domains-badge').textContent).toContain('1/2');
+    expect(flush().hexes6mi['1,0']).toMatchObject({ civilized: true, terrain: 'farmland' });
+    fireEvent.change(input('hex-domains-select'), { target: { value: 'allow' } });
+    fireEvent.click(input('bulk-mark-uncivilized-btn'));
+    expect(input('hex-domains-badge').textContent).toBe('Enabled');
+    fireEvent.change(input('hex-terrain-select'), { target: { value: '' } });
+    fireEvent.change(input('hex-domains-select'), { target: { value: 'disallow' } });
+    expect(input('hex-domains-badge').textContent).toBe('Disabled');
+    const edited = flush();
+    expect(edited.domainTerritories).toEqual(doc.domainTerritories);
+    for (const rec of Object.values(edited.hexes6mi)) {
+      expect(rec).toMatchObject({ civilized: false, domainsEnabledOverride: false, terrain: null });
+    }
+  });
+
+  it('builds a realm from an empty campaign and subdivides the selected hex without repainting', async () => {
+    start(createInitialCampaignDocument({ campaignName: 'Empty' }));
+    const browser = input('campaign-browser');
+    const toggle = screen.getByRole('button', { name: 'Browser' });
+    if (browser.hidden) fireEvent.click(toggle);
+    const canvas = input('map-canvas');
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
+    fireEvent.click(input('tool-brush-btn'));
+    fireEvent.pointerDown(canvas, point);
+    fireEvent.pointerUp(canvas, point);
+    fireEvent.click(input('hex-civilized-btn'));
+    fireEvent.click(input('task-realms'));
+    fireEvent.click(screen.getByRole('button', { name: 'Manage domains' }));
+    const name = await waitForControl('new-domain-name-input');
+    fireEvent.change(name, { target: { value: 'Kingdom' } });
+    fireEvent.click(input('create-domain-btn'));
+    fireEvent.click(input('assign-selected-hexes-domain-btn'));
+    const root = flush().domains[0]!;
+    expect(root.liegeDomainId ?? null).toBeNull();
+    expect(flush().domainTerritories).toMatchObject([{ domainId: root.id, part: { kind: 'full' } }]);
+    fireEvent.click(screen.getByRole('button', { name: 'New vassal' }));
+    fireEvent.change(name, { target: { value: 'Westmarch' } });
+    fireEvent.click(input('create-domain-btn'));
+    const piece = within(input('domain-transfer-section')).getByRole('combobox');
+    const west = within(piece).getByRole('option', { name: 'West (left)' }) as HTMLOptionElement;
+    fireEvent.change(piece, { target: { value: west.value } });
+    fireEvent.click(input('apply-transfer-btn'));
+    const saved = flush();
+    const child = saved.domains.find((d) => d.liegeDomainId === root.id)!;
+    expect(saved.domainTerritories).toHaveLength(2);
+    expect(saved.domainTerritories.find((p) => p.domainId === child.id)?.part).toEqual(westHalf);
+    expect(saved.domainTerritories.find((p) => p.domainId === root.id)?.part).toEqual(eastHalf);
+    fireEvent.change(piece, { target: { value: '0' } });
+    expect(input('apply-transfer-btn').disabled).toBe(true);
+    expect(input('domain-transfer-section').textContent).toContain('Other owner · Westmarch');
+    expect(input('assign-selected-hexes-domain-btn').disabled).toBe(false);
+    if (browser.hidden) fireEvent.click(toggle);
+    expect(browser.textContent).toContain('Kingdom › Westmarch');
+    const expand = within(browser).getByRole('button', { name: 'Vassals of Kingdom' });
+    fireEvent.click(expand);
+    expect(within(browser).queryByText('Westmarch')).toBeNull();
+    fireEvent.click(expand);
+    expect(within(browser).getByText('Westmarch')).toBeTruthy();
+  });
+
+  it('creates nested vassals, moves only direct land, and returns it to the immediate liege', async () => {
+    const doc = campaign();
+    doc.campaignClock.autoLogEditsInCampaignMode = true;
+    start(doc);
+    fireEvent.click(input('task-domains'));
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+    await openDrawer('open-domains-panel-btn');
+    await waitForControl('new-domain-name-input');
+
+    function createVassal(name: string, parent: string) {
+      fireEvent.click(screen.getByRole('button', { name: 'New vassal' }));
+      expect(input('new-domain-liege').value).toBe(parent);
+      fireEvent.change(input('new-domain-name-input'), { target: { value: name } });
+      fireEvent.click(input('create-domain-btn'));
+      const child = flush().domains.find((d) => d.name === name)!;
+      expect(child).toMatchObject({ name, liegeDomainId: parent });
+      expect(input('transfer-counts').textContent).toBe('1 selected · 1 eligible · 0 skipped');
+      return child.id;
+    }
+
+    const march = createVassal('March', 'a');
+    const created = flush();
+    expect(created.domainTerritories).toEqual(doc.domainTerritories);
+    expect(created.campaignClock.events).toHaveLength(1);
+    fireEvent.click(input('apply-transfer-btn'));
+    expect(flush().campaignClock.events).toHaveLength(2);
+    expect(flush().domainTerritories.map((p) => p.domainId)).toEqual([march]);
+    expect(input('apply-transfer-btn').disabled).toBe(true);
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush()).toEqual({ ...created, updatedAt: expect.any(String) });
+    fireEvent.click(screen.getByRole('button', { name: 'New vassal' }));
+    fireEvent.change(input('new-domain-name-input'), { target: { value: 'Keep' } });
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush().domains).toHaveLength(1);
+    expect(input('domain-transfer-section')).toBeNull();
+    expect(input('create-domain-btn').disabled).toBe(true);
+    fireEvent.click(input('topbar-redo-btn'));
+    fireEvent.click(input('topbar-redo-btn'));
+    expect(flush().domainTerritories[0]?.domainId).toBe(march);
+    expect(input('create-domain-btn').disabled).toBe(false);
+
+    const keep = createVassal('Keep', march);
+    fireEvent.click(input('apply-transfer-btn'));
+    expect(flush().domainTerritories.map((p) => p.domainId)).toEqual([keep]);
+    fireEvent.click(screen.getByRole('button', { name: 'Return to liege' }));
+    expect(input('domain-transfer-section').textContent).toContain('Keep → March');
+    fireEvent.click(input('apply-transfer-btn'));
+    expect(flush().domainTerritories.map((p) => p.domainId)).toEqual([march]);
+    fireEvent.click(screen.getByRole('button', { name: 'Show sovereign realm' }));
+    const table = screen.getByRole('table', { name: 'Direct and inclusive holdings' });
+    const totals = (row: number) => Array.from(table.querySelectorAll('tbody tr')[row]!.querySelectorAll('td'), (td) => td.textContent);
+    expect(totals(0)).toEqual(['0', '1']);
+    expect(totals(1)).toEqual(['0', '100']);
+    expect(input('domain-transfer-section')).toBeNull();
   });
 
   it('ends a live domain stroke on task change and preserves its single undo step', () => {

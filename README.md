@@ -83,11 +83,20 @@ Then open `http://127.0.0.1:4173` in your browser.
 
 Choose **Territory**, **Realms**, **Domains**, **Settlements**, **Population** or **Review** in any order. Each task offers map tools and remembers its overlay for this session. Review starts with the overlay you were viewing. Changing tasks returns the map to Select, keeps the camera and selection, and leaves the current editor open. Only **Generative** and **Campaign** change how edits are recorded.
 
-- **Browser** opens the editor buttons and a searchable list. Realms starts with sovereign domains. Domains includes vassals too. Choose a name to inspect it or **Focus** to move the map.
+- **Browser** opens the editors and a searchable hierarchy. Realms starts with sovereign domains collapsed. Domains shows the full tree. Search keeps each match’s lieges visible. Choose a name to inspect it or **Focus** to move the map.
 - **Inspector** collapses or restores the current editor with its draft. The editor’s × closes it. Click the selected count or press `I` to inspect hexes.
 - Drag the lower inside corners of the panels to resize them. At narrow widths, switch between the two panels. On small screens the open panel sits below the map.
-- **Paint land** assigns directly to the displayed domain, even on the Realms overlay. The existing unrestricted brush can reassign other domains’ land. **Brush** only changes the selection.
+- **Brush** only changes the selection. **Paint land** assigns directly to the displayed sovereign, even on the Realms overlay. Vassals get **Select for transfer** in the toolbar.
 - The bottom bar controls the overlay, resolution, grid, calibration and zoom. **Settings** opens the current Map Setup and campaign settings panel.
+
+### From territory to vassals
+
+1. In **Territory**, select or brush hexes. Set **Civilized** to enable domains by default and fill unset terrain with farmland. Domain eligibility can override either civilization status. Changing status keeps existing claims. These controls appear in the hex inspector when the browser is hidden.
+2. In **Realms**, open **Manage domains**, leave the liege blank and create a sovereign. Use **Assign Selected** for the initial footprint. This can replace existing ownership. **Show direct lands** and **Show sovereign realm** switch between direct holdings and the union of a sovereign’s holdings and its vassals’ lands.
+3. Choose a parent and click **New vassal**. Check the liege, name, kind, classification and color, then create the vassal. Keep the current selection or brush another. Choose full hexes or one half in each selected hex and check the preview. Creation and transfer are separate undo steps.
+4. **From liege** transfers only the immediate liege’s direct land. **Return to liege** reverses the direction. The preview skips disabled hexes, unclaimed or mixed land, finer claims, and incompatible split axes. Select a matching half or finer resolution to resolve conflicts.
+
+For exceptional borders, use **Unrestricted assignment** in Domains. These tools can overwrite other owners. **Erase Territory** removes claims without assigning them to a liege.
 
 ## Loading Your Campaign Map Image
 

@@ -40,13 +40,14 @@ interface MapToolsProps {
   mode: MapInteractionMode;
   onChangeTool: (mode: MapInteractionMode) => void;
   domainName?: string;
+  hasLiege: boolean;
   selectedHexCount: number;
   onOpen: (editor: Editor, section?: DomainSection) => void;
   onClearSelection: () => void;
 }
 
 export function MapTools({
-  task, mode, onChangeTool, domainName, selectedHexCount, onOpen, onClearSelection,
+  task, mode, onChangeTool, domainName, hasLiege, selectedHexCount, onOpen, onClearSelection,
 }: MapToolsProps) {
   const brushing = mode === 'paint-select' || mode === 'paint-deselect';
   function tool(id: MapInteractionMode, label: string, disabled = false) {
@@ -84,10 +85,17 @@ export function MapTools({
       )}
       {(task === 'realms' || task === 'domains') && (
         <>
-          <button type="button" className="btn" onClick={() => onOpen('domains')}>
+          <button type="button" className="btn" onClick={() => onOpen('domains', 'overview')}>
             Manage domains
           </button>
-          {tool('paint-domain', 'Paint land', !domainName)}
+          {hasLiege ? (
+            <button type="button" className="btn" onClick={() => {
+              onChangeTool('paint-select');
+              onOpen('domains', 'transfer');
+            }}>
+              Select for transfer
+            </button>
+          ) : tool('paint-domain', 'Paint land', !domainName)}
         </>
       )}
       {task === 'settlements' && (
@@ -110,7 +118,8 @@ export function MapTools({
       )}
       {task !== 'territory' && task !== 'settlements' && (
         <span className="map-target" title={domainName}>
-          {task === 'realms' || task === 'domains' ? 'Paint target' : 'Domain'} · {domainName ?? 'None'}
+          {(task === 'realms' || task === 'domains') && (!hasLiege || mode === 'paint-domain')
+            ? 'Paint target' : 'Domain'} · {domainName ?? 'None'}
         </span>
       )}
       <button type="button" className="btn btn-secondary selection-count"

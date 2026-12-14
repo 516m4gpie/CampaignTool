@@ -10,6 +10,7 @@ import {
   parseHexKey,
   pushHistoryState,
   redoHistoryState,
+  summarizeHexRecords,
   undoHistoryState,
   updateHexRecords,
   withUpdatedLayerForResolution,
@@ -56,6 +57,7 @@ import {
 import { AppTopbar } from './components/AppTopbar';
 import { MapViewControls } from './components/MapViewControls';
 import { WorkspaceBrowser } from './components/WorkspaceBrowser';
+import { TerritoryControls } from './components/TerritoryControls';
 import { MapTools, TaskStrip } from './components/WorkspaceTools';
 import { useWorkspaceNavigation, type Task } from './components/workspaceNavigation';
 import { MapFooterHud } from './components/MapFooterHud';
@@ -274,7 +276,7 @@ export function App() {
     browserVisible, toggleBrowser, toggleInspector,
   } = useWorkspaceNavigation();
   const [showDomainBorders, setShowDomainBorders] = useState<boolean>(true);
-  const [activeDomainId, setActiveDomainId] = useState<string | null>(
+  const [selectedDomainId, setActiveDomainId] = useState<string | null>(
     initialCampaign.domains[0]?.id ?? null,
   );
   const [activeRulerId, setActiveRulerId] = useState<string | null>(
@@ -353,9 +355,10 @@ export function App() {
   );
 
   const activeDomain = useMemo(
-    () => domains.find((d) => d.id === activeDomainId) ?? null,
-    [domains, activeDomainId],
+    () => domains.find((d) => d.id === selectedDomainId) ?? null,
+    [domains, selectedDomainId],
   );
+  const activeDomainId = activeDomain?.id ?? null;
 
   // Undo can remove the paint target without going through handleDeleteDomain.
   useEffect(() => {
@@ -645,6 +648,19 @@ export function App() {
     }
     return coords;
   }, [selectedHexKeys]);
+
+  const territoryInBrowser = task === 'territory' && browserVisible;
+  const inspectSelection = territoryInBrowser || panel === 'inspector';
+  const selectedViews = useMemo(
+    () => inspectSelection ? selectedCoords.map((coord) =>
+      resolveHexAtResolution(coord, activeResolution, hexLayers, hexGridConfig, calibration),
+    ) : [],
+    [inspectSelection, selectedCoords, activeResolution, hexLayers, hexGridConfig, calibration],
+  );
+  const selectionSummary = useMemo(
+    () => summarizeHexRecords(selectedViews.map((view) => view.record)),
+    [selectedViews],
+  );
 
   const buildLiveWorldSnapshot = useCallback(
     () =>
@@ -1825,8 +1841,8 @@ export function App() {
       }
       return new Set([key]);
     });
-    if (panel === 'none') setActiveDrawer('inspector');
-  }, [panel, setActiveDrawer]);
+    if (panel === 'none' && !territoryInBrowser) setActiveDrawer('inspector');
+  }, [panel, setActiveDrawer, territoryInBrowser]);
 
   const handleEntityClick = useCallback(
     (entity: WorldEntityRef) => {
@@ -2425,13 +2441,20 @@ export function App() {
       kind: DomainKind;
       classification: DomainClassification;
       color: string;
+      liegeDomainId?: string;
     }) => {
+      const parentId = input.liegeDomainId;
+      if (parentId && !worldPresentRef.current.domains.some((d) => d.id === parentId)) {
+        setErrorMessage('The selected liege no longer exists. Choose a domain and try again.');
+        return;
+      }
       const created: DomainRecord = {
         id: createStableId('dom'),
         name: input.name.trim() || 'New Domain',
         kind: input.kind,
         customKindLabel: '',
         classification: input.classification,
+        liegeDomainId: parentId ?? null,
         color: input.color,
         seatSettlementId: null,
         fiscal: createDefaultDomainFiscalSettings(),
@@ -2444,16 +2467,19 @@ export function App() {
           domains: [...prev.present.domains, created],
           campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
             category: 'politics',
-            title: `Domain created: ${created.name}`,
+            title: `${parentId ? 'Vassal' : 'Domain'} created: ${created.name}`,
             domainId: created.id,
           }),
         }),
       );
+      viewportRef.current?.cancelGesture();
+      setInteractionMode('select');
       setActiveDomainId(created.id);
+      setActiveDrawer('domains', parentId ? 'transfer' : 'overview');
       setShowDomainBorders(true);
       setStatusToast(`Created domain "${created.name}".`);
     },
-    [],
+    [setActiveDrawer],
   );
 
   const handleUpdateDomain = useCallback(
@@ -2996,6 +3022,16 @@ export function App() {
     [domainSummaries],
   );
 
+  const handleFocusRealm = useCallback((rootId: string) => {
+    const realms = overlayMode === 'political_realms' ? displayDomainGeometries
+      : projectPoliticalMapGeometries({
+          mode: 'political_realms', baseGeometries: domainGeometries,
+          domains, rulers, realmNetwork: feudalRealmNetwork,
+        });
+    const point = realms.find((group) => group.domain.id === rootId)?.labelPoint;
+    if (point) viewportRef.current?.focusImagePoint(point, 0.55);
+  }, [overlayMode, displayDomainGeometries, domainGeometries, domains, rulers, feudalRealmNetwork]);
+
   const handleSelectDomainHexes = useCallback(
     (id: string) => {
       const keys = new Set<string>();
@@ -3028,12 +3064,16 @@ export function App() {
     [selectedCoords, activeResolution, handleAssignDomainTargets],
   );
 
-  const handleOpenDomainsDrawer = useCallback((focusDomainId?: string) => {
-    if (focusDomainId) {
-      setActiveDomainId(focusDomainId);
-    }
-    setActiveDrawer('domains');
-  }, [setActiveDrawer]);
+  const handleSelectDomain = useCallback((id: string | null) => {
+    viewportRef.current?.cancelGesture();
+    setInteractionMode((mode) => mode === 'paint-domain' || mode === 'erase-domain' ? 'select' : mode);
+    setActiveDomainId(id);
+  }, []);
+
+  const handleOpenDomainsDrawer = useCallback((id?: string) => {
+    if (id) handleSelectDomain(id);
+    setActiveDrawer('domains', 'overview');
+  }, [setActiveDrawer, handleSelectDomain]);
 
   const handleOpenRulersDrawer = useCallback((rulerId?: string | null) => {
     if (rulerId) setActiveRulerId(rulerId);
@@ -3183,6 +3223,13 @@ export function App() {
     setCalibrationPoints({ pointA: null, pointB: null });
   }, []);
 
+  const handleTransferLand = useCallback((domainId: string, targets: TerritoryTarget[]) => {
+    handleChangeTool('select');
+    handleAssignDomainTargets(domainId, targets);
+    const name = domains.find((d) => d.id === domainId)?.name;
+    setStatusToast(`Transferred ${targets.length} piece${targets.length === 1 ? '' : 's'} to ${name}.`);
+  }, [domains, handleAssignDomainTargets, handleChangeTool]);
+
   function handleSwitchTask(next: Task) {
     if (next === task) return;
     handleChangeTool('select');
@@ -3197,6 +3244,15 @@ export function App() {
   const isBrushActive =
     interactionMode === 'paint-select' || interactionMode === 'paint-deselect';
 
+  const territoryControls = (
+    <TerritoryControls
+      activeResolution={activeResolution}
+      singleHex={selectedViews.length === 1 ? selectedViews[0]!.record : null}
+      summary={selectionSummary}
+      onUpdateSelectedHexes={handleUpdateSelectedHexes}
+    />
+  );
+
   const workspace = (
     <div className="workspace">
       <aside
@@ -3208,10 +3264,11 @@ export function App() {
         <WorkspaceBrowser
           key={`${campaignSessionId}-${task}`}
           task={task}
+          territoryControls={territoryInBrowser && territoryControls}
           activeDrawer={activeDrawer}
           onToggleDrawer={handleToggleDrawer}
           domains={domains}
-          sovereignDomainIds={feudalRealmNetwork.sovereignDomainIds}
+          network={feudalRealmNetwork}
           domainSummaries={domainSummaries}
           rulers={rulers}
           settlements={settlements}
@@ -3224,6 +3281,7 @@ export function App() {
           onOpenRuler={handleOpenRulersDrawer}
           onSelectEntity={handleEntityClick}
           onFocusDomain={handleFocusDomain}
+          onFocusRealm={handleFocusRealm}
           onFocusEntity={handleFocusEntity}
         />
       </aside>
@@ -3233,6 +3291,7 @@ export function App() {
         mode={interactionMode}
         onChangeTool={handleChangeTool}
         domainName={activeDomain?.name}
+        hasLiege={!!activeDomain && !!feudalRealmNetwork.byDomainId.get(activeDomain.id)?.liegeDomainId}
         selectedHexCount={selectedHexKeys.size}
         onOpen={setActiveDrawer}
         onClearSelection={handleClearSelection}
@@ -3275,7 +3334,7 @@ export function App() {
           onPaintHexes={handlePaintHexes}
           onSelectionStrokeEnd={() => {
             // Docking a panel mid-stroke would move the map under the pointer.
-            if (panel === 'none' && selectedHexKeys.size) setActiveDrawer('inspector');
+            if (panel === 'none' && !territoryInBrowser && selectedHexKeys.size) setActiveDrawer('inspector');
           }}
           onPaintDomainTargets={handlePaintDomainTargets}
           onDomainBrushStrokeStart={handleDomainBrushStrokeStart}
@@ -3804,22 +3863,24 @@ export function App() {
             domainBrushShape={domainBrushShape}
             autoEnableUncivilizedDomains={autoEnableUncivilizedDomains}
             interactionMode={interactionMode}
-            selectedHexCount={selectedCoords.length}
+            selectedCoords={selectedCoords}
             canUndo={worldHistory.past.length > 0}
             canRedo={worldHistory.future.length > 0}
-            onSelectDomain={setActiveDomainId}
+            onSelectDomain={handleSelectDomain}
             onCreateDomain={handleCreateDomain}
             onUpdateDomain={handleUpdateDomain}
             onDeleteDomain={handleDeleteDomain}
             onFocusDomain={handleFocusDomain}
+            onFocusRealm={handleFocusRealm}
             onSelectDomainHexes={handleSelectDomainHexes}
+            onTransferLand={handleTransferLand}
             onAssignSelectedHexesToDomain={handleAssignSelectedHexesToDomain}
             onApplyDomainBigBrush={handleApplyDomainBigBrush}
             onChangeDomainBrushShape={setDomainBrushShape}
             onToggleAutoEnableUncivilized={setAutoEnableUncivilizedDomains}
             onToggleShowDomainBorders={setShowDomainBorders}
             onChangeOverlayMode={setOverlayMode}
-            onChangeInteractionMode={setInteractionMode}
+            onChangeInteractionMode={handleChangeTool}
             onChangeDemographicRules={handleChangeDemographicRules}
             onChangeMiningRules={handleChangeMiningRules}
             onOpenRulersDrawer={handleOpenRulersDrawer}
@@ -3857,6 +3918,9 @@ export function App() {
             calibration={calibration}
             imageSize={mapImageSize}
             selectedCoords={selectedCoords}
+            resolvedViews={selectedViews}
+            summary={selectionSummary}
+            territoryControls={!territoryInBrowser && territoryControls}
             canUndo={worldHistory.past.length > 0}
             canRedo={worldHistory.future.length > 0}
             onUpdateSelectedHexes={handleUpdateSelectedHexes}

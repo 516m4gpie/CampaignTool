@@ -95,6 +95,7 @@ export function findIntersectingHexes(
   targetResolution: HexResolutionMiles,
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
+  minSourceFraction = MIN_SIGNIFICANT_FRACTION,
 ): HexOverlap[] {
   const sourceCfg = gridConfigForResolution(baseConfig, sourceResolution);
   const targetCfg = gridConfigForResolution(baseConfig, targetResolution);
@@ -132,7 +133,7 @@ export function findIntersectingHexes(
         const targetVerts = getHexVertices({ q, r }, targetCfg, calibration);
         const area = polygonIntersectionArea(sourceVerts, targetVerts);
         const sourceFraction = area / sourceArea;
-        if (sourceFraction > MIN_SIGNIFICANT_FRACTION) {
+        if (sourceFraction > minSourceFraction) {
           overlaps.push({
             coord: { q: q === 0 ? 0 : q, r: r === 0 ? 0 : r },
             key: hexKey({ q, r }),
@@ -158,7 +159,7 @@ export function findIntersectingHexes(
         const targetVerts = getHexVertices({ q, r }, targetCfg, calibration);
         const area = polygonIntersectionArea(sourceVerts, targetVerts);
         const sourceFraction = area / sourceArea;
-        if (sourceFraction > MIN_SIGNIFICANT_FRACTION) {
+        if (sourceFraction > minSourceFraction) {
           overlaps.push({
             coord: { q: q === 0 ? 0 : q, r: r === 0 ? 0 : r },
             key: hexKey({ q, r }),

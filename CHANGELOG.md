@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Wave B, territory and political hierarchy
+
+- Edit civilization, eligibility, terrain and water from Territory. Brush selects land for review before applying changes.
+- Browse and search the feudal hierarchy, including landless domains. Compare direct and inclusive area, family counts and rural capacity.
+- Create a vassal under a selected liege. Preview full or half-hex transfers in either direction and skip conflicting claims. Keep unrestricted painting and erasing available.
+
 ## Unreleased — Wave A, map workspace
 
 - Add six optional worldbuilding tasks, per-task overlays, a searchable browser, and a collapsible inspector for the existing editors. Keep the camera, selections and campaign data when switching tasks.
