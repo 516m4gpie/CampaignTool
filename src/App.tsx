@@ -283,7 +283,7 @@ export function App() {
 
   const {
     task, switchTask, overlayMode, setOverlayMode,
-    panel, activeDrawer, sectionRequest, openDrawer: setActiveDrawer, toggleDrawer: handleToggleDrawer,
+    panel, activeDrawer, sectionRequest, clearSectionRequest, openDrawer: setActiveDrawer, toggleDrawer: handleToggleDrawer,
     browserVisible, toggleBrowser, toggleInspector,
   } = useWorkspaceNavigation();
   const [showDomainBorders, setShowDomainBorders] = useState<boolean>(true);
@@ -299,7 +299,7 @@ export function App() {
   const [showSettlements, setShowSettlements] = useState<boolean>(true);
   const [showFeatures, setShowFeatures] = useState<boolean>(true);
   const [showMines, setShowMines] = useState<boolean>(true);
-  const [selectedEntity, setSelectedEntity] = useState<WorldEntityRef | null>(null);
+  const [selectedMarkerRef, setSelectedEntity] = useState<WorldEntityRef | null>(null);
   const [interactionMode, setInteractionMode] = useState<MapInteractionMode>('select');
   const [selectedHexKeys, setSelectedHexKeys] = useState<Set<string>>(() => new Set());
   const [calibrationPoints, setCalibrationPoints] = useState<{
@@ -686,6 +686,22 @@ export function App() {
   const gridTooDenseToDraw =
     hexGridConfig.visible && activeScreenHexPx < MIN_SCREEN_HEX_PX_FOR_GRID;
 
+  const findMarker = useCallback((entity: WorldEntityRef) => {
+    if (entity.kind === 'settlement') return settlements.find((s) => s.id === entity.id);
+    if (entity.kind === 'mine') return mines.find((m) => m.id === entity.id);
+    return features.find((f) => f.id === entity.id);
+  }, [settlements, mines, features]);
+
+  // Moving a marker through history or changing scale can change its containing hex.
+  // Keep the hex for local edits in sync, even when the inspector is collapsed.
+  const selectedMarker = useMemo(() => selectedMarkerRef && findMarker(selectedMarkerRef), [selectedMarkerRef, findMarker]);
+  const selectedEntity = selectedMarker ? selectedMarkerRef : null;
+  const markerKey = selectedMarker
+    ? hexKey(getEntityHexCoord(selectedMarker, hexGridConfig, activeResolution, calibration)) : null;
+  useLayoutEffect(() => {
+    if (markerKey && !selectedHexKeys.has(markerKey)) setSelectedHexKeys(new Set([markerKey]));
+  }, [markerKey, selectedHexKeys]);
+
   const selectedCoords = useMemo<AxialCoord[]>(() => {
     const coords: AxialCoord[] = [];
     for (const key of selectedHexKeys) {
@@ -852,6 +868,8 @@ export function App() {
   }, [invalidateGridDetection]);
 
   const beginCampaignSession = useCallback((reference: CampaignMapReference | null) => {
+    viewportRef.current?.cancelGesture();
+    clearSectionRequest();
     requests.current.map++;
     setIsLoading(false);
     setAutoMapRequest(reference);
@@ -860,7 +878,7 @@ export function App() {
     domainBrushRef.current = null;
     setSettlementScope({ kind: 'all' });
     setCampaignSessionId((id) => id + 1);
-  }, [invalidateDetections]);
+  }, [clearSectionRequest, invalidateDetections]);
 
   // A file, a manual selection and an automatic match all compete for the
   // same raster. Only the newest request owns the loading indicator and URL.
@@ -1674,9 +1692,14 @@ export function App() {
   };
 
   const handleSwitchResolution = useCallback((nextRes: HexResolutionMiles) => {
+    if (nextRes === activeResolution) return;
+    viewportRef.current?.cancelGesture();
     setActiveResolution(nextRes);
-    setSelectedHexKeys(new Set());
-  }, []);
+    if (!selectedEntity) {
+      setSelectedEntity(null);
+      setSelectedHexKeys(new Set());
+    }
+  }, [activeResolution, selectedEntity]);
 
   const handleUpdateGridConfig = useCallback((patch: Partial<HexGridConfig>) => {
     if ('orientation' in patch || 'originX' in patch || 'originY' in patch) {
@@ -1891,39 +1914,33 @@ export function App() {
     if (panel === 'none' && !territoryInBrowser) setActiveDrawer('inspector');
   }, [panel, setActiveDrawer, territoryInBrowser]);
 
+  const handleChangeTool = useCallback((mode: MapInteractionMode) => {
+    viewportRef.current?.cancelGesture();
+    setInteractionMode(mode);
+    setCalibrationPoints({ pointA: null, pointB: null });
+  }, []);
+
+  const inspectMarker = useCallback((entity: WorldEntityRef, coord: AxialCoord) => {
+    handleChangeTool('select');
+    setSelectedEntity(entity);
+    setSelectedHexKeys(new Set([hexKey(coord)]));
+    setActiveDrawer('inspector');
+  }, [handleChangeTool, setActiveDrawer]);
+
   const handleEntityClick = useCallback(
     (entity: WorldEntityRef) => {
-      const match =
-        entity.kind === 'settlement'
-          ? settlements.find((s) => s.id === entity.id)
-          : entity.kind === 'mine'
-            ? mines.find((m) => m.id === entity.id)
-            : features.find((f) => f.id === entity.id);
-      if (!match) return;
-      const coord = getEntityHexCoord(match, hexGridConfig, activeResolution, calibration);
-      if (entity.kind === 'settlement') {
-        viewportRef.current?.cancelGesture();
-        setInteractionMode('select');
-      }
-      setSelectedEntity(entity);
-      setSelectedHexKeys(new Set([hexKey(coord)]));
-      setActiveDrawer('inspector');
+      const match = findMarker(entity);
+      if (match) inspectMarker(entity, getEntityHexCoord(match, hexGridConfig, activeResolution, calibration));
     },
-    [settlements, mines, features, hexGridConfig, activeResolution, calibration, setActiveDrawer],
+    [findMarker, inspectMarker, hexGridConfig, activeResolution, calibration],
   );
 
   const handleFocusEntity = useCallback(
     (entity: WorldEntityRef) => {
-      const match =
-        entity.kind === 'settlement'
-          ? settlements.find((s) => s.id === entity.id)
-          : entity.kind === 'mine'
-            ? mines.find((m) => m.id === entity.id)
-            : features.find((f) => f.id === entity.id);
-      if (!match) return;
-      viewportRef.current?.focusImagePoint({ x: match.x, y: match.y }, 0.72);
+      const match = findMarker(entity);
+      if (match) viewportRef.current?.focusImagePoint({ x: match.x, y: match.y }, 0.72);
     },
-    [settlements, mines, features],
+    [findMarker],
   );
 
   const handleEntityMove = useCallback(
@@ -1937,12 +1954,7 @@ export function App() {
         calibration,
       );
 
-      const currentEntity =
-        entity.kind === 'settlement'
-          ? settlements.find((s) => s.id === entity.id)
-          : entity.kind === 'mine'
-            ? mines.find((m) => m.id === entity.id)
-            : features.find((f) => f.id === entity.id);
+      const currentEntity = findMarker(entity);
       if (!currentEntity) return;
 
       const movedName = currentEntity.name;
@@ -1958,16 +1970,14 @@ export function App() {
       });
 
       const nextCoordKey = hexKey(nextCoord);
-      setSelectedEntity(entity);
-      setSelectedHexKeys(new Set([nextCoordKey]));
-      setActiveDrawer('inspector');
+      inspectMarker(entity, nextCoord);
       if (movedName && prevCoordKey !== nextCoordKey) {
         setStatusToast(
           `Moved "${movedName}" to ${activeResolution}-mi Hex ${formatHexCoord(nextCoord)}.`,
         );
       }
     },
-    [settlements, mines, features, hexGridConfig, activeResolution, calibration, setActiveDrawer],
+    [findMarker, inspectMarker, hexGridConfig, activeResolution, calibration],
   );
 
   const handlePaintHexes = useCallback(
@@ -2056,9 +2066,9 @@ export function App() {
       if (placement.kind === 'settlement') setShowSettlements(true);
       else if (placement.kind === 'mine') setShowMines(true);
       else setShowFeatures(true);
-      setSelectedEntity({ kind: placement.kind, id: placement.record.id });
+      inspectMarker({ kind: placement.kind, id: placement.record.id }, coord);
     },
-    [activeResolution],
+    [activeResolution, inspectMarker],
   );
 
   const createSettlementRecordAtPoint = useCallback(
@@ -2397,12 +2407,14 @@ export function App() {
 
       setShowFeatures(true);
       const onlyNew = preparedNew.length === 1 ? preparedNew[0] : undefined;
-      if (onlyNew) {
-        setSelectedEntity({ kind: 'feature', id: onlyNew.id });
+      // Region and bulk generation must not take over a selection with a single result.
+      if (onlyNew && selectedHexKeys.size === 1) {
+        const coord = getEntityHexCoord(onlyNew, hexGridConfig, activeResolution, calibration);
+        if (selectedHexKeys.has(hexKey(coord))) inspectMarker({ kind: 'feature', id: onlyNew.id }, coord);
       }
       setStatusToast(description);
     },
-    [],
+    [selectedHexKeys, hexGridConfig, activeResolution, calibration, inspectMarker],
   );
 
   const handleUpdateFeature = useCallback(
@@ -3137,15 +3149,17 @@ export function App() {
 
   const handleOpenRulersDrawer = useCallback((rulerId?: string | null) => {
     if (rulerId) setActiveRulerId(rulerId);
-    setActiveDrawer('rulers');
+    setActiveDrawer('rulers', rulerId ? 'ruler-attributes-section' : undefined);
   }, [setActiveDrawer]);
 
   const handleUndo = useCallback(() => {
+    viewportRef.current?.cancelGesture();
     domainBrushRef.current = null;
     setWorldHistory((prev) => undoHistoryState(prev));
   }, []);
 
   const handleRedo = useCallback(() => {
+    viewportRef.current?.cancelGesture();
     domainBrushRef.current = null;
     setWorldHistory((prev) => redoHistoryState(prev));
   }, []);
@@ -3176,9 +3190,6 @@ export function App() {
         const created = createSettlementRecordAtPoint(imagePoint, 'New Settlement');
         const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
         handlePlaceEntity({ kind: 'settlement', record: created }, coord);
-        setSelectedHexKeys(new Set([hexKey(coord)]));
-        setActiveDrawer('inspector');
-        setInteractionMode('select');
         setStatusToast(
           `Placed settlement at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`,
         );
@@ -3200,9 +3211,6 @@ export function App() {
         };
         const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
         handlePlaceEntity({ kind: 'feature', record: created }, coord);
-        setSelectedHexKeys(new Set([hexKey(coord)]));
-        setActiveDrawer('inspector');
-        setInteractionMode('select');
         setStatusToast(
           `Placed geographical feature at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`,
         );
@@ -3213,9 +3221,6 @@ export function App() {
         const created = createMineRecordAtPoint(imagePoint, 'iron');
         const coord = getEntityHexCoord(created, hexGridConfig, activeResolution, calibration);
         handlePlaceEntity({ kind: 'mine', record: created }, coord);
-        setSelectedHexKeys(new Set([hexKey(coord)]));
-        setActiveDrawer('inspector');
-        setInteractionMode('select');
         setStatusToast(
           `Placed ${created.name} at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`,
         );
@@ -3223,7 +3228,6 @@ export function App() {
     },
     [
       interactionMode,
-      setActiveDrawer,
       handleUpdateGridConfig,
       handlePlaceEntity,
       createSettlementRecordAtPoint,
@@ -3276,12 +3280,6 @@ export function App() {
       void handleOpenMap(file);
     }
   };
-
-  const handleChangeTool = useCallback((mode: MapInteractionMode) => {
-    viewportRef.current?.cancelGesture();
-    setInteractionMode(mode);
-    setCalibrationPoints({ pointA: null, pointB: null });
-  }, []);
 
   const handleTransferLand = useCallback((domainId: string, targets: TerritoryTarget[]) => {
     handleChangeTool('select');

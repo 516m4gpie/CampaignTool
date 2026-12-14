@@ -81,10 +81,11 @@ Then open `http://127.0.0.1:4173` in your browser.
 
 ## Map workspace
 
-Choose **Territory**, **Realms**, **Domains**, **Settlements**, **Population** or **Review** in any order. Each task offers map tools and remembers its overlay for this session. Review starts with the overlay you were viewing. Changing tasks returns the map to Select, keeps the camera and selection, and leaves the current editor open. Only **Generative** and **Campaign** change how edits are recorded.
+Choose **Territory**, **Realms**, **Domains**, **Settlements**, **Population** or **Review** in any order. Each task offers map tools and remembers its overlay for this session. Review follows the map you just viewed until you choose an overlay in Review. Changing tasks returns the map to Select, keeps the camera and selection, and leaves the current editor open. Only **Generative** and **Campaign** change how edits are recorded.
 
 - **Browser** opens the editors and a searchable hierarchy. Realms starts with sovereign domains collapsed. Domains shows the full tree. Search keeps each match’s lieges visible. Choose a name to inspect it or **Focus** to move the map.
 - **Inspector** collapses or restores the current editor with its draft. The editor’s × closes it. Click the selected count or press `I` to inspect hexes.
+- Inspecting a settlement, mine or feature returns the map to **Select**. The inspector follows that marker across Undo, Redo and scale changes. A plain hex selection clears when you change scale.
 - Drag the lower inside corners of the panels to resize them. At narrow widths, switch between the two panels. On small screens the open panel sits below the map.
 - **Brush** only changes the selection. **Paint land** assigns directly to the displayed sovereign, even on the Realms overlay. Vassals get **Select for transfer** in the toolbar.
 - The bottom bar controls the overlay, resolution, grid, calibration and zoom. **Settings** opens demographic, mining and feudal rules. Use **File** for campaign backups, imports and map images. **File → Map Setup** includes the campaign name, quick presets and confirmed reset.

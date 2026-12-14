@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — UI review fixes
+
+- Stop a live stroke on Undo or Redo. End painting when inspecting any marker and keep its hex in sync across moves and scale changes.
+- Keep Review on the current overlay until the Judge picks one. Open the seat selector and ruler details directly, and clear pending section shortcuts when loading another campaign.
+
 ## Unreleased — Wave D, population and review
 
 - Compare direct holdings with totals including vassals. Open the direct Big Brush, preview changes and return to a draft after hiding it.

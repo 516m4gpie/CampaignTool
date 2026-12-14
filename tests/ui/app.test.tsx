@@ -377,6 +377,21 @@ describe('campaign sessions', () => {
     }
   });
 
+  it('reviews the latest map overlay until the Judge picks a Review overlay', () => {
+    start();
+    const overlay = input('overlay-mode-select');
+    fireEvent.click(input('task-review'));
+    expect(overlay.value).toBe('civilization');
+    fireEvent.click(input('task-population'));
+    fireEvent.click(input('task-review'));
+    expect(overlay.value).toBe('pop_density');
+    fireEvent.change(overlay, { target: { value: 'rural_revenue' } });
+    fireEvent.click(input('task-domains'));
+    fireEvent.click(input('task-review'));
+    expect(overlay.value).toBe('rural_revenue');
+    expect(input('topbar-undo-btn').disabled).toBe(true);
+  });
+
   it('keeps drafts when collapsing panels and separates browsing from focusing and painting', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
     const doc = campaign();
@@ -594,6 +609,48 @@ describe('campaign sessions', () => {
     expect(flush().domainTerritories).toEqual(stroke.domainTerritories);
   });
 
+  it('ends a live stroke on undo so pointer movement cannot repaint it or erase redo', () => {
+    const doc = campaign();
+    doc.domainTerritories = [];
+    start(doc);
+    fireEvent.click(input('task-domains'));
+    fireEvent.click(screen.getByRole('button', { name: 'Paint land' }));
+    const canvas = input('map-canvas');
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
+    fireEvent.pointerDown(canvas, point);
+    expect(flush().domainTerritories).toHaveLength(1);
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(flush().domainTerritories).toEqual([]);
+    fireEvent.pointerMove(canvas, { ...point, clientX: 63 });
+    fireEvent.pointerUp(canvas, point);
+    expect(flush().domainTerritories).toEqual([]);
+    expect(input('topbar-redo-btn').disabled).toBe(false);
+  });
+
+  it('keeps the marker inspector on the correct hex across move history and scale changes', async () => {
+    const doc = campaign();
+    doc.settlements = [makeSettlement('Port', 54, 122, 50)];
+    start(doc);
+    const canvas = input('map-canvas');
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
+    const moved = { ...point, clientX: 450, clientY: 320 };
+    fireEvent.pointerDown(canvas, point);
+    fireEvent.pointerMove(canvas, moved);
+    fireEvent.pointerUp(canvas, moved);
+    await waitForControl('stl-name-Port');
+    expect(flush().settlements[0]?.x).toBe(450);
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush().settlements[0]?.x).toBe(54);
+    expect(input('inspector-heading').textContent).toBe('Port');
+    fireEvent.click(input('topbar-redo-btn'));
+    expect(input('stl-name-Port')).toBeTruthy();
+    for (const scale of [6, 3, 1]) {
+      fireEvent.click(input(`res-${scale}-btn`));
+      expect(input('inspector-heading').textContent).toBe('Port');
+      expect(input('stl-name-Port')).toBeTruthy();
+    }
+  });
+
   it('switches sides on narrow windows and disarms a removed paint target', async ({ onTestFinished }) => {
     const initialWidth = window.innerWidth;
     onTestFinished(() => { Object.assign(window, { innerWidth: initialWidth }); });
@@ -799,6 +856,9 @@ describe('campaign sessions', () => {
     expect(input('big-brush-rural-input').value).toBe('50');
     expect(input('apply-domain-big-brush-btn').disabled).toBe(true);
     expect(input('planning-summary').textContent).toContain('Sovereign realm · Barony · 150 families');
+    fireEvent.click(input('toggle-domain-big-brush-btn'));
+    await load(serializeCampaignDocument(campaign('Other world')));
+    expect(input('toggle-domain-big-brush-btn').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('reviews the selected domain and opens its ledger, ruler and campaign without making edits', async () => {
@@ -819,6 +879,14 @@ describe('campaign sessions', () => {
     fireEvent.click(summaryButton('Open ledger'));
     expect((await waitForControl('ledger-net-income')).textContent).toBe(`${income} gp/mo`);
     expect(document.activeElement?.id).toBe('domain-fiscal-ledger-section');
+    fireEvent.click(summaryButton('Seat'));
+    const seat = input('edit-domain-seat-select');
+    expect(seat.closest('details')?.open).toBe(true);
+    expect(document.activeElement).toBe(seat);
+    expect(seat.tabIndex).toBe(0);
+    fireEvent.click(within(input('domain-overview-section')).getByRole('button', { name: 'Second' }));
+    await waitForControl('ruler-attributes-section');
+    expect(document.activeElement?.id).toBe('ruler-attributes-section');
     fireEvent.click(summaryButton('Authority'));
     expect((await waitForControl('ruler-name-input')).value).toBe('Second');
     expect(document.activeElement?.id).toBe('ruler-authority-section');
@@ -867,6 +935,29 @@ describe('campaign sessions', () => {
     expect(document.activeElement?.id).toBe('hex-mines-section');
     fireEvent.click(nav.getByRole('button', { name: 'Features' }));
     expect(input('new-feature-name').value).toBe('Forgotten bridge');
+  });
+
+  it('disarms paint when browsing a feature and focuses a new mine after a local shortcut', async () => {
+    start();
+    const canvas = input('map-canvas');
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
+    fireEvent.click(screen.getByRole('button', { name: 'Place feature' }));
+    fireEvent.pointerDown(canvas, point);
+    fireEvent.pointerUp(canvas, point);
+    await waitForControl('hex-features-section');
+    const feature = flush().features[0]!;
+    fireEvent.click(input('task-domains'));
+    fireEvent.click(screen.getByRole('button', { name: 'Paint land' }));
+    const browser = input('campaign-browser');
+    if (browser.hidden) fireEvent.click(screen.getByRole('button', { name: 'Browser' }));
+    fireEvent.change(within(browser).getByLabelText('Browse by type'), { target: { value: 'feature' } });
+    fireEvent.click(within(browser).getByText(feature.name));
+    expect(input('tool-select-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(document.activeElement?.getAttribute('data-feature-id')).toBe(feature.id);
+    fireEvent.click(input('task-population'));
+    fireEvent.click(screen.getByRole('button', { name: 'Local population' }));
+    fireEvent.click(input('add-hex-mine-btn'));
+    expect(document.activeElement?.getAttribute('data-mine-id')).toBe(flush().mines[0]!.id);
   });
 
   it('logs map and inspector placements identically and undoes the corresponding entry', async () => {

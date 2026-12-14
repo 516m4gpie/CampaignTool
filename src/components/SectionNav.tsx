@@ -20,7 +20,9 @@ export function navigateStrip(event: KeyboardEvent<HTMLElement>) {
 
 export function focusSection(target: HTMLElement | null) {
   if (!target) return;
-  target.tabIndex = -1;
+  const details = target.closest('details');
+  if (details) details.open = true;
+  if (target.tabIndex < 0) target.tabIndex = -1;
   target.focus({ preventScroll: true });
   target.scrollIntoView({ block: 'start', inline: 'nearest' });
 }

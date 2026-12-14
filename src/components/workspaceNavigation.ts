@@ -18,11 +18,11 @@ export type EditorSection =
   | 'domain-overview-section' | 'domain-create-section' | 'domain-transfer-section'
   | 'domain-demographics-section' | 'domain-fiscal-ledger-section'
   | 'domain-allegiance-section' | 'domain-ruler-section'
-  | 'domain-morale-section' | 'domain-settlements-section'
+  | 'domain-morale-section' | 'edit-domain-seat-select'
   | 'domain-big-brush-panel' | 'big-brush-composition'
   | 'hex-demographics-section' | 'hex-land-value-section' | 'hex-mines-section'
   | 'hex-features-section' | 'features-overview-section' | 'mines-overview-section'
-  | 'regional-demographics-section' | 'ruler-authority-section'
+  | 'regional-demographics-section' | 'ruler-authority-section' | 'ruler-attributes-section'
   | 'clock-section' | 'chronicle-section' | 'turn-rules-section';
 export interface SectionRequest { section: EditorSection }
 
@@ -48,6 +48,7 @@ export function useWorkspaceNavigation() {
   const [browserOpen, setBrowserOpen] = useState(!compact);
   const [panel, setPanel] = useState<ActiveDrawer>('none');
   const [sectionRequest, setSectionRequest] = useState<SectionRequest>();
+  const clearSectionRequest = useCallback(() => setSectionRequest(undefined), []);
   const [collapsed, setCollapsed] = useState(false);
   const activeDrawer = collapsed ? 'none' : panel;
   const browserVisible = browserOpen && (!compact || activeDrawer === 'none');
@@ -73,23 +74,22 @@ export function useWorkspaceNavigation() {
   }
 
   const [task, setTask] = useState<Task>('territory');
+  const [reviewDefault, setReviewDefault] = useState<HexOverlayMode>('terrain');
   const [overlays, setOverlays] = useState<Partial<Record<Task, HexOverlayMode>>>({});
-  const overlayMode = overlays[task] ?? TASKS[task].overlay ?? 'terrain';
+  const overlayMode = overlays[task] ?? TASKS[task].overlay ?? reviewDefault;
   const setOverlayMode = useCallback((mode: HexOverlayMode) => {
     setOverlays((prev) => ({ ...prev, [task]: mode }));
   }, [task]);
 
   function switchTask(next: Task) {
-    // Review follows the map being reviewed until the Judge picks an override.
-    if (next === 'review' && !overlays.review) {
-      setOverlays((prev) => ({ ...prev, review: overlayMode }));
-    }
+    // Inheriting the current overlay is not an explicit Review preference.
+    if (next === 'review') setReviewDefault(overlayMode);
     setTask(next);
   }
 
   return {
     task, switchTask, overlayMode, setOverlayMode,
-    panel, activeDrawer, sectionRequest, openDrawer, toggleDrawer,
+    panel, activeDrawer, sectionRequest, clearSectionRequest, openDrawer, toggleDrawer,
     browserVisible, toggleBrowser, toggleInspector,
   };
 }

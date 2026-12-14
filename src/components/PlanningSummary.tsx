@@ -96,7 +96,7 @@ export function PlanningSummary({
                 </dl>
                 <div className="action-row">
                   {link('Morale', 'domains', 'domain-morale-section')}
-                  {link('Seat', 'domains', 'domain-settlements-section')}
+                  {link('Seat', 'domains', 'edit-domain-seat-select')}
                   <button type="button" className="btn btn-xs" onClick={() => onRoster(domain.id)}>Strongholds</button>
                   {ruler ? <button type="button" className="btn btn-xs" onClick={onRulerLimits}>Authority</button>
                     : link('Assign ruler', 'domains', 'domain-ruler-section')}
