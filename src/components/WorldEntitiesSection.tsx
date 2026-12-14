@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useInspectorDraft } from './inspectorDrafts';
 import {
   FEATURE_CATEGORY_BY_ID,
   FEATURE_CATEGORY_CATALOG,
@@ -440,7 +441,7 @@ export function SettlementEditorCard({
   onDelete,
   onFocus,
 }: SettlementCardProps) {
-  const [tagDraft, setTagDraft] = useState('');
+  const [tagDraft, setTagDraft] = useInspectorDraft(`settlementTags:${settlement.id}`, '');
   const typeMeta = SETTLEMENT_TYPE_BY_ID[settlement.settlementType];
   const suggestedType = classifySettlementByFamilies(settlement.urbanFamilies);
   const effectiveOwningDomain =
@@ -1123,34 +1124,22 @@ function FeatureEditorCard({
 }
 
 // ---------------------------------------------------------------------------
-// Single-Hex Settlements & Geographical Features Section
+// Single-Hex Geographical Features Section
 // ---------------------------------------------------------------------------
 
-export interface HexSettlementsAndFeaturesSectionProps {
+export interface HexFeaturesSectionProps {
   imageSize?: Size;
   coord: AxialCoord;
   activeResolution?: HexResolutionMiles;
   hexLayers?: MultiscaleHexLayers;
-  allSettlements?: readonly SettlementRecord[];
   allFeatures?: readonly GeoFeatureRecord[];
-  hexSettlements: readonly SettlementRecord[];
   hexFeatures: readonly GeoFeatureRecord[];
   customFeatureTemplates: readonly CustomFeatureTemplate[];
   domains?: readonly DomainRecord[];
   domainTerritories?: readonly DomainTerritoryPiece[];
   hexGridConfig?: HexGridConfig;
   calibration?: ScaleCalibration;
-  demographicRules?: DemographicRulesConfig;
-  resolveSettlementDomain?: (settlement: SettlementRecord) => DomainRecord | null;
-  resolveSettlementDomainName?: (settlement: SettlementRecord) => string | null;
   selectedEntity: WorldEntityRef | null;
-  onToggleSettlementPresence: (coord: AxialCoord, present: boolean) => void;
-  onAddSettlementOnHex: (coord: AxialCoord) => void;
-  onUpdateSettlement: (id: string, patch: Partial<SettlementRecord>) => void;
-  onRedistributeSettlementUrbanWithinDomain?: (
-    request: SettlementUrbanRedistributionRequest,
-  ) => void;
-  onDeleteSettlement: (id: string) => void;
   onAddFeatureOnHex: (
     coord: AxialCoord,
     category: FeatureCategory,
@@ -1164,35 +1153,25 @@ export interface HexSettlementsAndFeaturesSectionProps {
   onFocusEntity: (entity: WorldEntityRef) => void;
 }
 
-export function HexSettlementsAndFeaturesSection({
+export function HexFeaturesSection({
   imageSize,
   coord,
   activeResolution = 6,
   hexLayers,
-  allSettlements,
   allFeatures,
-  hexSettlements,
   hexFeatures,
   customFeatureTemplates,
   domains = [],
   domainTerritories = [],
   hexGridConfig,
   calibration,
-  demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
-  resolveSettlementDomain,
-  resolveSettlementDomainName,
   selectedEntity,
-  onToggleSettlementPresence,
-  onAddSettlementOnHex,
-  onUpdateSettlement,
-  onRedistributeSettlementUrbanWithinDomain,
-  onDeleteSettlement,
   onAddFeatureOnHex,
   onAddGeneratedFeatures,
   onUpdateFeature,
   onDeleteFeature,
   onFocusEntity,
-}: HexSettlementsAndFeaturesSectionProps) {
+}: HexFeaturesSectionProps) {
   const [newFeatCategory, setNewFeatCategory] = useState<FeatureCategory>('valuable');
   const [rawFeatSubtypeId, setNewFeatSubtypeId] = useState<string>('valuable:ruin');
   const [newFeatName, setNewFeatName] = useState<string>('');
@@ -1207,7 +1186,6 @@ export function HexSettlementsAndFeaturesSection({
         : (customFeatureTemplates[0]?.id ?? 'custom:ad_hoc')
       : rawFeatSubtypeId;
 
-  const hasSettlement = hexSettlements.length > 0;
   const canGenerateRandom = Boolean(
     hexLayers && hexGridConfig && calibration && onAddGeneratedFeatures,
   );
@@ -1238,63 +1216,6 @@ export function HexSettlementsAndFeaturesSection({
 
   return (
     <>
-      {/* Settlements on this Hex */}
-      <section id="hex-settlements-section" className="drawer-section">
-        <div className="field-label-row">
-          <h3 className="section-heading">Settlements on This Hex</h3>
-          {hexSettlements.length > 0 && (
-            <span className="domain-pill domain-pill--enabled">
-              {hexSettlements.length}
-            </span>
-          )}
-        </div>
-
-        <label className="toggle-row" htmlFor="hex-has-settlement-checkbox">
-          <span>Settlement present on this hex</span>
-          <input
-            id="hex-has-settlement-checkbox"
-            type="checkbox"
-            checked={hasSettlement}
-            onChange={(e) => onToggleSettlementPresence(coord, e.target.checked)}
-          />
-        </label>
-
-        {hasSettlement && (
-          <div className="entity-card-stack">
-            {hexSettlements.map((stl) => (
-              <SettlementEditorCard
-                key={stl.id}
-                settlement={stl}
-                isHighlighted={
-                  selectedEntity?.kind === 'settlement' && selectedEntity.id === stl.id
-                }
-                domains={domains}
-                domainTerritories={domainTerritories}
-                allSettlements={allSettlements}
-                hexGridConfig={hexGridConfig}
-                calibration={calibration}
-                demographicRules={demographicRules}
-                owningDomain={resolveSettlementDomain?.(stl) ?? null}
-                derivedDomainName={resolveSettlementDomainName?.(stl) ?? null}
-                onUpdate={onUpdateSettlement}
-                onRedistributeUrbanWithinDomain={onRedistributeSettlementUrbanWithinDomain}
-                onDelete={onDeleteSettlement}
-                onFocus={(s) => onFocusEntity({ kind: 'settlement', id: s.id })}
-              />
-            ))}
-
-            <button
-              id="add-another-settlement-btn"
-              type="button"
-              className="btn btn-full btn-xs"
-              onClick={() => onAddSettlementOnHex(coord)}
-            >
-              + Add Another Settlement on This Hex
-            </button>
-          </div>
-        )}
-      </section>
-
       {/* Geographical Features on this Hex (distinct from Hex Terrain Type!) */}
       <section id="hex-features-section" className="drawer-section">
         <div className="field-label-row">

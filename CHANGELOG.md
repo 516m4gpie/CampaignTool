@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Wave C, settlement inspection and campaign settings
+
+- Share settlement scope between the browser, roster, population totals and stronghold benchmarks. Include all, unclaimed, direct and sovereign realm views.
+- Open the selected town from the map, roster or domain. Show jurisdiction overrides, underlying territory and seats. Keep map focus explicit and preserve new-domain and settlement tag drafts during navigation.
+- Group the full demographic, mining and feudal rule editors under Settings. Keep JSON and map actions under File.
+
 ## Unreleased — Wave B, territory and political hierarchy
 
 - Edit civilization, eligibility, terrain and water from Territory. Brush selects land for review before applying changes.

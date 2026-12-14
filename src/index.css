@@ -500,6 +500,37 @@ body,
   padding: 0;
 }
 
+.browser-settlement,
+.settlement-inspector {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+
+.browser-settlement > span {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.browser-settlement .action-row:empty {
+  display: none;
+}
+
+.settlement-inspector .action-row .btn {
+  white-space: normal;
+  height: auto;
+}
+
+.settlement-scope {
+  min-width: 0;
+}
+
+.settlement-scope .seg-btn {
+  min-height: 32px;
+  height: auto;
+}
+
 .domain-tree ul ul {
   margin-left: 9px;
   padding-left: 4px;
@@ -768,6 +799,7 @@ body,
 
 .drawer-title {
   margin: 0;
+  overflow-wrap: anywhere;
   font-family: var(--font-serif);
   font-size: 14.5px;
   font-weight: 700;

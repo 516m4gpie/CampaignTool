@@ -5,10 +5,10 @@ import {
   parseTagInput,
   type HexResolutionMiles,
 } from '../campaign/hexData';
-import {
-  getEffectiveMarketClass,
-  type SettlementRecord,
-} from '../campaign/worldEntities';
+import type { SettlementRecord } from '../campaign/worldEntities';
+import type { SettlementScope } from './SettlementScope';
+import { DomainSettlements } from './DomainSettlements';
+import { useInspectorDraft } from './inspectorDrafts';
 import type { HexOverlayMode, WorldEntityRef } from '../map/canvasRenderer';
 import {
   DOMAIN_CLASSIFICATION_CATALOG,
@@ -71,12 +71,10 @@ import type { MultiscaleHexLayers } from '../campaign/hexData';
 import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
 import { DomainOverview } from './DomainOverview';
 import { LandTransfer } from './LandTransfer';
-import { DemographicRulesSection } from './DemographicControls';
 import { DomainBigBrushControls } from './DomainBigBrushControls';
 import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
 import type { DomainSection } from './workspaceNavigation';
-import { MiningRulesSection } from './MiningControls';
 import { DomainSenateSection } from './SenateControls';
 
 interface DomainsPanelProps {
@@ -129,9 +127,10 @@ interface DomainsPanelProps {
   onToggleShowDomainBorders: (show: boolean) => void;
   onChangeOverlayMode: (mode: HexOverlayMode) => void;
   onChangeInteractionMode: (mode: MapInteractionMode) => void;
-  onChangeDemographicRules: (next: DemographicRulesConfig) => void;
-  onChangeMiningRules?: (next: MiningRulesConfig) => void;
   onOpenRulersDrawer?: (rulerId?: string | null) => void;
+  onOpenRoster: (scope: SettlementScope) => void;
+  onInspect: (ref: WorldEntityRef) => void;
+  onSetSeat: (domainId: string, seatId: string | null) => void;
   onFocusEntity: (entity: WorldEntityRef) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -182,21 +181,22 @@ export const DomainsPanel = memo(function DomainsPanel({
   onToggleShowDomainBorders,
   onChangeOverlayMode,
   onChangeInteractionMode,
-  onChangeDemographicRules,
-  onChangeMiningRules,
   onOpenRulersDrawer,
   onFocusEntity,
+  onOpenRoster,
+  onInspect,
+  onSetSeat,
   onUndo,
   onRedo,
   onClose,
 }: DomainsPanelProps) {
-  const [newName, setNewName] = useState('');
-  const [newLiegeId, setNewLiegeId] = useState('');
+  const [newName, setNewName] = useInspectorDraft('domainName', '');
+  const [newLiegeId, setNewLiegeId] = useInspectorDraft('domainLiege', '');
   const newNameRef = useRef<HTMLInputElement>(null);
-  const [newKind, setNewKind] = useState<DomainKind>('barony');
+  const [newKind, setNewKind] = useInspectorDraft('domainKind', 'barony');
   const [newClassification, setNewClassification] =
-    useState<DomainClassification>('civilized');
-  const [newColor, setNewColor] = useState<string>(() => pickNextDomainColor(domains));
+    useInspectorDraft('domainClassification', 'civilized');
+  const [newColor, setNewColor] = useInspectorDraft('domainColor', () => pickNextDomainColor(domains));
   const [searchQuery, setSearchQuery] = useState('');
   const [tagDraft, setTagDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -209,7 +209,7 @@ export const DomainsPanel = memo(function DomainsPanel({
       prevDomainCountRef.current = domains.length;
       setNewColor(pickNextDomainColor(domains));
     }
-  }, [domains]);
+  }, [domains, setNewColor]);
 
   useEffect(() => {
     setConfirmDeleteId(null);
@@ -233,11 +233,6 @@ export const DomainsPanel = memo(function DomainsPanel({
   }, [sectionRequest]);
   const activeDemo = activeDomain ? domainDemographics.get(activeDomain.id) ?? null : null;
   const activeEconomy = activeDomain ? domainEconomies.get(activeDomain.id) ?? null : null;
-
-  const settlementById = useMemo(
-    () => new Map(settlements.map((s) => [s.id, s])),
-    [settlements],
-  );
 
   const filteredDomains = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -377,6 +372,19 @@ export const DomainsPanel = memo(function DomainsPanel({
             resolution={activeResolution}
             onAssign={onTransferLand}
             onBrushSelection={() => onChangeInteractionMode('paint-select')}
+          />
+        )}
+
+        {activeDomain && activeSummary && (
+          <DomainSettlements
+            key={activeDomain.id}
+            domain={activeDomain}
+            summary={activeSummary}
+            settlements={settlements}
+            onSetSeat={onSetSeat}
+            onRoster={onOpenRoster}
+            onInspect={onInspect}
+            onFocus={onFocusEntity}
           />
         )}
 
@@ -754,32 +762,6 @@ export const DomainsPanel = memo(function DomainsPanel({
                   <dd>{activeSummary.directFeatureCount}</dd>
                 </div>
               </dl>
-
-              {activeSummary.directSettlementIds.length > 0 && (
-                <div className="mini-entity-list">
-                  {activeSummary.directSettlementIds.map((stlId) => {
-                    const stl = settlementById.get(stlId);
-                    if (!stl) return null;
-                    return (
-                      <button
-                        key={stl.id}
-                        type="button"
-                        className="mini-entity-pill"
-                        onClick={() => onFocusEntity({ kind: 'settlement', id: stl.id })}
-                        title="Focus settlement on map"
-                      >
-                        <span>
-                          {stl.name} [{getEffectiveMarketClass(stl)}]
-                        </span>
-                        <span className="muted-inline">
-                          {stl.urbanFamilies.toLocaleString()} fam
-                          {stl.domainIdOverride === activeDomain.id ? ' · override' : ''}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </section>
 
             {/* Stage 8: Aggregated Demographics, Serfdom, Church & Races */}
@@ -1063,27 +1045,6 @@ export const DomainsPanel = memo(function DomainsPanel({
                   />
                 </div>
               </div>
-
-              <label className="field-stack">
-                <span className="field-label">Capital / Seat Settlement</span>
-                <select
-                  id="edit-domain-seat-select"
-                  className="select-input"
-                  value={activeDomain.seatSettlementId ?? ''}
-                  onChange={(e) =>
-                    onUpdateDomain(activeDomain.id, {
-                      seatSettlementId: e.target.value || null,
-                    })
-                  }
-                >
-                  <option value="">None / Unassigned</option>
-                  {settlements.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({s.urbanFamilies.toLocaleString()} fam)
-                    </option>
-                  ))}
-                </select>
-              </label>
 
               {/* Stage 7: ACKS II Domain Type (RR pp. 353–355) & Synced Dwarven Flag */}
               {(() => {
@@ -1775,18 +1736,6 @@ export const DomainsPanel = memo(function DomainsPanel({
               </div>
             </section>
           </>
-        )}
-
-        <DemographicRulesSection
-          rules={demographicRules}
-          onChangeRules={onChangeDemographicRules}
-        />
-
-        {onChangeMiningRules && (
-          <MiningRulesSection
-            rules={miningRules}
-            onChange={onChangeMiningRules}
-          />
         )}
       </div>
     </aside>

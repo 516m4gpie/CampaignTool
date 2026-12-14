@@ -150,11 +150,11 @@ export const AppTopbar = memo(function AppTopbar({
 
         <button
           type="button"
-          className={`btn${activeDrawer === 'setup' ? ' btn-toggled' : ''}`}
-          aria-expanded={activeDrawer === 'setup'}
-          aria-controls="map-setup-panel"
-          title="Map setup and campaign settings"
-          onClick={() => onToggleDrawer('setup')}
+          className={`btn${activeDrawer === 'settings' ? ' btn-toggled' : ''}`}
+          aria-expanded={activeDrawer === 'settings'}
+          aria-controls="campaign-settings-panel"
+          title="Campaign rules"
+          onClick={() => onToggleDrawer('settings')}
         >
           Settings
         </button>

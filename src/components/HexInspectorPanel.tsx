@@ -1,3 +1,5 @@
+import { HexSettlementsSection } from './SettlementInspector';
+import type { SettlementInfo } from './SettlementScope';
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
   TERRAIN_BY_ID,
@@ -27,7 +29,6 @@ import type { HexHalfSide, HexSplitAxis } from '../geometry/polygonIntersection'
 import type { WorldEntityRef } from '../map/canvasRenderer';
 import {
   HEX_SPLIT_AXES,
-  findDirectDomainAtPoint,
   formatHexPartLabel,
   inspectHexOwnership,
   type DomainRecord,
@@ -46,7 +47,6 @@ import {
   type MiningRulesConfig,
 } from '../simulation/miningTypes';
 import {
-  DemographicRulesSection,
   HexDemographicsSection,
 } from './DemographicControls';
 import { HexLandValueSection } from './EconomyControls';
@@ -54,21 +54,20 @@ import { BulkOutlandsFeatureGenerator } from './FeatureGeneratorControls';
 import {
   HexMinesSection,
   MinesOverviewSection,
-  MiningRulesSection,
 } from './MiningControls';
-import { CAMPAIGN_SCHEMA_VERSION } from '../persistence/campaignFile';
 import type { MapInteractionMode } from './MapViewport';
 import {
-  HexSettlementsAndFeaturesSection,
+  HexFeaturesSection,
   WorldEntitiesOverviewSection,
 } from './WorldEntitiesSection';
 
 interface HexInspectorPanelProps {
-  campaignName: string;
-  onChangeCampaignName: (name: string) => void;
   activeResolution: HexResolutionMiles;
   hexLayers: MultiscaleHexLayers;
   settlements: readonly SettlementRecord[];
+  settlementIndex: ReadonlyMap<string, SettlementInfo>;
+  onSetSeat: (domainId: string, seatId: string | null) => void;
+  onOpenRoster: () => void;
   features: readonly GeoFeatureRecord[];
   featureIndex: HexFeatureIndex;
   mines?: readonly MineRecord[];
@@ -101,8 +100,6 @@ interface HexInspectorPanelProps {
   onRedistributeSettlementUrbanWithinDomain?: (
     request: import('../simulation/domainBigBrush').SettlementUrbanRedistributionRequest,
   ) => void;
-  onChangeDemographicRules: (next: DemographicRulesConfig) => void;
-  onChangeMiningRules?: (next: MiningRulesConfig) => void;
   onAssignDomainTargets: (
     domainId: string,
     targets: TerritoryTarget[],
@@ -140,18 +137,16 @@ interface HexInspectorPanelProps {
   onClearSelection: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onSaveCampaign: () => void;
-  onRequestLoadCampaign: () => void;
-  onResetCampaign: () => void;
   onClose: () => void;
 }
 
 export const HexInspectorPanel = memo(function HexInspectorPanel({
-  campaignName,
-  onChangeCampaignName,
   activeResolution,
   hexLayers,
   settlements,
+  settlementIndex,
+  onSetSeat,
+  onOpenRoster,
   features,
   featureIndex,
   mines = [],
@@ -180,8 +175,6 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
   onUpdateSelectedHexes,
   onRedistributeHexRuralWithinDomain,
   onRedistributeSettlementUrbanWithinDomain,
-  onChangeDemographicRules,
-  onChangeMiningRules,
   onAssignDomainTargets,
   onUnassignDomainTargets,
   onOpenDomainsDrawer,
@@ -209,14 +202,10 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
   onClearSelection,
   onUndo,
   onRedo,
-  onSaveCampaign,
-  onRequestLoadCampaign,
-  onResetCampaign,
   onClose,
 }: HexInspectorPanelProps) {
   const [tagInput, setTagInput] = useState('');
   const [bulkNoteInput, setBulkNoteInput] = useState('');
-  const [confirmResetCampaign, setConfirmResetCampaign] = useState(false);
   const [showSelectedBulkGen, setShowSelectedBulkGen] = useState(false);
   const [rawAssignDomainId, setAssignDomainId] = useState<string>(
     activeDomainId ?? domains[0]?.id ?? '',
@@ -271,19 +260,8 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
     );
   }, [singleView, activeResolution, domainTerritories, hexGridConfig, calibration]);
 
-  const settlementDomainById = useMemo(() => {
-    const map = new Map<string, DomainRecord | null>();
-    for (const stl of singleHexSettlements) {
-      const hit = findDirectDomainAtPoint(
-        { x: stl.x, y: stl.y },
-        domainTerritories,
-        hexGridConfig,
-        calibration,
-      );
-      map.set(stl.id, hit ? domainById.get(hit.domainId) ?? null : null);
-    }
-    return map;
-  }, [singleHexSettlements, domainTerritories, hexGridConfig, calibration, domainById]);
+  const selectedSettlement = selectedEntity?.kind === 'settlement'
+    ? singleHexSettlements.find((s) => s.id === selectedEntity.id) : undefined;
 
   const { layerCounts, totalCivilized6mi, totalUncivDomains6mi } = useMemo(() => {
     const counts = countEditedHexesAcrossLayers(hexLayers);
@@ -337,7 +315,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
       <div className="drawer-header">
         <div>
           <h2 id="inspector-heading" className="drawer-title">
-            {isSingle && singleView
+            {selectedSettlement ? selectedSettlement.name : isSingle && singleView
               ? `Hex (${singleView.coord.q}, ${singleView.coord.r})`
               : selectedCoords.length > 1
                 ? `${selectedCoords.length} Hexes Selected`
@@ -345,7 +323,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
           </h2>
           <p className="drawer-subtitle">
             {isSingle
-              ? `${activeResolution}-mile hex · ${provenanceLabel}`
+              ? `${activeResolution}-mile hex (${singleView?.coord.q}, ${singleView?.coord.r}) · ${provenanceLabel}`
               : selectedCoords.length > 1
                 ? `${activeResolution}-mile · ${summary.civilizedCount} civilized · ${summary.uncivilizedCount} non-civilized`
                 : `${settlements.length} settlements · ${features.length} features · ${layerCounts.total} hexes`}
@@ -493,11 +471,6 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
               </dl>
             </section>
 
-            <DemographicRulesSection
-              rules={demographicRules}
-              onChangeRules={onChangeDemographicRules}
-            />
-
             {onToggleShowMines && (
               <MinesOverviewSection
                 mines={mines}
@@ -510,13 +483,6 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
                 onChangeInteractionMode={onChangeInteractionMode}
                 onSelectEntity={onSelectEntityFromDirectory}
                 onFocusEntity={onFocusEntity}
-              />
-            )}
-
-            {onChangeMiningRules && (
-              <MiningRulesSection
-                rules={miningRules}
-                onChange={onChangeMiningRules}
               />
             )}
 
@@ -902,36 +868,46 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
               onRedistributeHexRuralWithinDomain={onRedistributeHexRuralWithinDomain}
             />
 
-            {/* Settlements & Geographical Features on Single Selected Hex */}
             {isSingle && singleView && (
-              <HexSettlementsAndFeaturesSection
+              <HexSettlementsSection
+                coord={singleView.coord}
+                settlements={singleHexSettlements}
+                index={settlementIndex}
+                selection={selectedEntity}
+                onToggle={onToggleSettlementPresence}
+                onAdd={onAddSettlementOnHex}
+                onRoster={onOpenRoster}
+                onSetSeat={onSetSeat}
+                onOpenDomain={onOpenDomainsDrawer}
+                domains={domains}
+                domainTerritories={domainTerritories}
+                allSettlements={settlements}
+                hexGridConfig={hexGridConfig}
+                calibration={calibration}
+                demographicRules={demographicRules}
+                onUpdate={onUpdateSettlement}
+                onRedistributeUrbanWithinDomain={onRedistributeSettlementUrbanWithinDomain}
+                onDelete={onDeleteSettlement}
+                onFocus={(s) => onFocusEntity({ kind: 'settlement', id: s.id })}
+              />
+            )}
+
+            {/* Geographical Features on Single Selected Hex */}
+            {isSingle && singleView && (
+              <HexFeaturesSection
                 imageSize={imageSize}
                 key={`${activeResolution}:${singleView.key}`}
                 coord={singleView.coord}
                 activeResolution={activeResolution}
                 hexLayers={hexLayers}
-                allSettlements={settlements}
                 allFeatures={features}
-                hexSettlements={singleHexSettlements}
                 hexFeatures={singleHexFeatures}
                 customFeatureTemplates={customFeatureTemplates}
                 domains={domains}
                 domainTerritories={domainTerritories}
                 hexGridConfig={hexGridConfig}
                 calibration={calibration}
-                demographicRules={demographicRules}
-                resolveSettlementDomain={(stl) => settlementDomainById.get(stl.id) ?? null}
-                resolveSettlementDomainName={(stl) =>
-                  settlementDomainById.get(stl.id)?.name ?? null
-                }
                 selectedEntity={selectedEntity}
-                onToggleSettlementPresence={onToggleSettlementPresence}
-                onAddSettlementOnHex={onAddSettlementOnHex}
-                onUpdateSettlement={onUpdateSettlement}
-                onRedistributeSettlementUrbanWithinDomain={
-                  onRedistributeSettlementUrbanWithinDomain
-                }
-                onDeleteSettlement={onDeleteSettlement}
                 onAddFeatureOnHex={onAddFeatureOnHex}
                 onAddGeneratedFeatures={onAddGeneratedFeatures}
                 onUpdateFeature={onUpdateFeature}
@@ -1108,78 +1084,6 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
             </section>
           </>
         )}
-
-        {/* Campaign Persistence */}
-        <section className="drawer-section drawer-footer-section">
-          <h3 className="section-heading">Campaign Persistence</h3>
-          <div className="field-block">
-            <label htmlFor="campaign-name-input">Campaign name</label>
-            <input
-              id="campaign-name-input"
-              type="text"
-              className="text-input"
-              value={campaignName}
-              onChange={(e) => onChangeCampaignName(e.target.value)}
-            />
-          </div>
-
-          <div className="two-col-inputs">
-            <button
-              id="save-campaign-btn"
-              type="button"
-              className="btn btn-primary"
-              onClick={onSaveCampaign}
-            >
-              Save JSON
-            </button>
-            <button
-              id="load-campaign-btn"
-              type="button"
-              className="btn"
-              onClick={onRequestLoadCampaign}
-            >
-              Load JSON
-            </button>
-          </div>
-
-          <p className="field-hint">
-            Auto-saves in this browser (campaign schema v{CAMPAIGN_SCHEMA_VERSION}). A persistent
-            warning appears if autosave fails or is paused. Export JSON for portable backups
-            independent of map images.
-          </p>
-
-          {!confirmResetCampaign ? (
-            <button
-              id="reset-campaign-btn"
-              type="button"
-              className="btn btn-full btn-subtle-danger"
-              onClick={() => setConfirmResetCampaign(true)}
-            >
-              New / Clear Campaign Data
-            </button>
-          ) : (
-            <div className="confirm-row">
-              <button
-                id="confirm-reset-campaign-btn"
-                type="button"
-                className="btn btn-danger"
-                onClick={() => {
-                  setConfirmResetCampaign(false);
-                  onResetCampaign();
-                }}
-              >
-                Confirm Clear All
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setConfirmResetCampaign(false)}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-        </section>
       </div>
     </aside>
   );

@@ -10,6 +10,7 @@ export type ActiveDrawer =
   | 'clock'
   | 'monthly_turn'
   | 'grid'
+  | 'settings'
   | 'setup';
 
 export type Editor = Exclude<ActiveDrawer, 'none'>;

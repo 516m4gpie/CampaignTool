@@ -57,6 +57,8 @@ import {
 import { AppTopbar } from './components/AppTopbar';
 import { MapViewControls } from './components/MapViewControls';
 import { WorkspaceBrowser } from './components/WorkspaceBrowser';
+import { InspectorDrafts, useDraftState } from './components/inspectorDrafts';
+import { indexSettlements, scopeSettlements, type SettlementScope } from './components/SettlementScope';
 import { TerritoryControls } from './components/TerritoryControls';
 import { MapTools, TaskStrip } from './components/WorkspaceTools';
 import { useWorkspaceNavigation, type Task } from './components/workspaceNavigation';
@@ -181,6 +183,9 @@ import {
   type SimulationRulesConfig,
 } from './simulation/moraleSimulation';
 
+const CampaignSettingsPanel = lazy(() =>
+  import('./components/CampaignSettingsPanel').then((m) => ({ default: m.CampaignSettingsPanel })),
+);
 const CampaignClockPanel = lazy(() =>
   import('./components/CampaignClockPanel').then((m) => ({ default: m.CampaignClockPanel })),
 );
@@ -215,9 +220,12 @@ const DRAWER_LOADING_FALLBACK = (
 );
 
 function InspectorDock({ visible, children }: { visible: boolean; children: React.ReactNode }) {
+  const drafts = useDraftState();
   return (
     <div id="workspace-inspector" className="workspace-inspector" hidden={!visible}>
-      <Suspense fallback={DRAWER_LOADING_FALLBACK}>{children}</Suspense>
+      <InspectorDrafts.Provider value={drafts}>
+        <Suspense fallback={DRAWER_LOADING_FALLBACK}>{children}</Suspense>
+      </InspectorDrafts.Provider>
     </div>
   );
 }
@@ -455,6 +463,16 @@ export function App() {
       rulers,
       politicsRules,
     ],
+  );
+
+  const [settlementScope, setSettlementScope] = useState<SettlementScope>({ kind: 'all' });
+  const settlementIndex = useMemo(
+    () => indexSettlements(settlements, domains, domainTerritories, hexGridConfig, calibration),
+    [settlements, domains, domainTerritories, hexGridConfig, calibration],
+  );
+  const settlementDirectory = useMemo(
+    () => scopeSettlements(settlementIndex, settlementScope, feudalRealmNetwork),
+    [settlementIndex, settlementScope, feudalRealmNetwork],
   );
 
   const rulerSummaries = useMemo(() => {
@@ -812,6 +830,7 @@ export function App() {
     invalidateDetections();
     setCalibrationPoints({ pointA: null, pointB: null });
     domainBrushRef.current = null;
+    setSettlementScope({ kind: 'all' });
     setCampaignSessionId((id) => id + 1);
   }, [invalidateDetections]);
 
@@ -1854,6 +1873,10 @@ export function App() {
             : features.find((f) => f.id === entity.id);
       if (!match) return;
       const coord = getEntityHexCoord(match, hexGridConfig, activeResolution, calibration);
+      if (entity.kind === 'settlement') {
+        viewportRef.current?.cancelGesture();
+        setInteractionMode('select');
+      }
       setSelectedEntity(entity);
       setSelectedHexKeys(new Set([hexKey(coord)]));
       setActiveDrawer('inspector');
@@ -3070,6 +3093,15 @@ export function App() {
     setActiveDomainId(id);
   }, []);
 
+  const handleOpenSettlementRoster = useCallback((scope?: SettlementScope) => {
+    if (scope) setSettlementScope(scope);
+    setActiveDrawer('settlements');
+  }, [setActiveDrawer]);
+
+  const handleSetDomainSeat = useCallback((domainId: string, seatSettlementId: string | null) => {
+    handleUpdateDomain(domainId, { seatSettlementId });
+  }, [handleUpdateDomain]);
+
   const handleOpenDomainsDrawer = useCallback((id?: string) => {
     if (id) handleSelectDomain(id);
     setActiveDrawer('domains', 'overview');
@@ -3271,7 +3303,8 @@ export function App() {
           network={feudalRealmNetwork}
           domainSummaries={domainSummaries}
           rulers={rulers}
-          settlements={settlements}
+          directory={settlementDirectory}
+          onScope={setSettlementScope}
           features={features}
           mines={mines}
           activeDomainId={activeDomainId}
@@ -3684,6 +3717,18 @@ export function App() {
       </main>
 
       <InspectorDock key={campaignSessionId} visible={activeDrawer !== 'none'}>
+        {panel === 'settings' && (
+          <CampaignSettingsPanel
+            demographicRules={demographicRules}
+            miningRules={miningRules}
+            politicsRules={politicsRules}
+            onChangeDemographicRules={handleChangeDemographicRules}
+            onChangeMiningRules={handleChangeMiningRules}
+            onChangePoliticsRules={handleChangePoliticsRules}
+            onClose={() => setActiveDrawer('none')}
+          />
+        )}
+
         {panel === 'setup' && (
           <MapSetupPanel
             campaignName={campaignName}
@@ -3723,6 +3768,10 @@ export function App() {
 
         {panel === 'settlements' && (
           <SettlementsPanel
+            directory={settlementDirectory}
+            onScope={setSettlementScope}
+            onInspect={handleEntityClick}
+            onSetSeat={handleSetDomainSeat}
             activeResolution={activeResolution}
             settlements={settlements}
             domains={domains}
@@ -3824,13 +3873,11 @@ export function App() {
             domains={domains}
             realmNetwork={feudalRealmNetwork}
             rulerSummaries={rulerSummaries}
-            politicsRules={politicsRules}
             activeRulerId={activeRulerId}
             onSelectRuler={setActiveRulerId}
             onCreateRuler={handleCreateRuler}
             onUpdateRuler={handleUpdateRuler}
             onDeleteRuler={handleDeleteRuler}
-            onChangePoliticsRules={handleChangePoliticsRules}
             onOpenDomain={handleOpenDomainsDrawer}
             onClose={() => setActiveDrawer('none')}
           />
@@ -3838,6 +3885,9 @@ export function App() {
 
         {panel === 'domains' && (
           <DomainsPanel
+            onOpenRoster={handleOpenSettlementRoster}
+            onInspect={handleEntityClick}
+            onSetSeat={handleSetDomainSeat}
             sectionRequest={sectionRequest}
             activeResolution={activeResolution}
             overlayMode={overlayMode}
@@ -3881,8 +3931,6 @@ export function App() {
             onToggleShowDomainBorders={setShowDomainBorders}
             onChangeOverlayMode={setOverlayMode}
             onChangeInteractionMode={handleChangeTool}
-            onChangeDemographicRules={handleChangeDemographicRules}
-            onChangeMiningRules={handleChangeMiningRules}
             onOpenRulersDrawer={handleOpenRulersDrawer}
             onFocusEntity={handleFocusEntity}
             onUndo={handleUndo}
@@ -3893,8 +3941,9 @@ export function App() {
 
         {panel === 'inspector' && (
           <HexInspectorPanel
-            campaignName={campaignName}
-            onChangeCampaignName={setCampaignName}
+            settlementIndex={settlementIndex}
+            onSetSeat={handleSetDomainSeat}
+            onOpenRoster={handleOpenSettlementRoster}
             activeResolution={activeResolution}
             hexLayers={hexLayers}
             settlements={settlements}
@@ -3926,8 +3975,6 @@ export function App() {
             onUpdateSelectedHexes={handleUpdateSelectedHexes}
             onRedistributeHexRuralWithinDomain={handleRedistributeHexRuralWithinDomain}
             onRedistributeSettlementUrbanWithinDomain={handleRedistributeSettlementUrbanWithinDomain}
-            onChangeDemographicRules={handleChangeDemographicRules}
-            onChangeMiningRules={handleChangeMiningRules}
             onAssignDomainTargets={handleAssignDomainTargets}
             onUnassignDomainTargets={handleUnassignDomainTargets}
             onOpenDomainsDrawer={handleOpenDomainsDrawer}
@@ -3955,9 +4002,6 @@ export function App() {
             onClearSelection={handleClearSelection}
             onUndo={handleUndo}
             onRedo={handleRedo}
-            onSaveCampaign={handleSaveCampaignFile}
-            onRequestLoadCampaign={() => campaignFileInputRef.current?.click()}
-            onResetCampaign={handleResetCampaign}
             onClose={() => setActiveDrawer('none')}
           />
         )}

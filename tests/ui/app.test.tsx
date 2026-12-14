@@ -625,6 +625,139 @@ describe('campaign sessions', () => {
     expect(flush().domains.map((d) => d.name)).toEqual(['Barony']);
   });
 
+  it('shares jurisdiction filters between the browser, domain links, roster totals and benchmarks', async () => {
+    const doc = campaign();
+    doc.domains.push(makeDomain('b', 'March', { liegeDomainId: 'a', seatSettlementId: 'Port' }));
+    doc.domains.push(makeDomain('c', 'Keep', { liegeDomainId: 'b' }), makeDomain('d', 'Other'));
+    doc.settlements = [
+      makeSettlement('Capital', 54, 122, 50),
+      makeSettlement('Port', 80, 122, 40, { domainIdOverride: 'b', strongholdValueGp: 5000 }),
+      makeSettlement('Hill', 350, 350, 30, { domainIdOverride: 'c' }),
+      makeSettlement('Foreign', 40, 100, 25, { domainIdOverride: 'd', strongholdValueGp: 7000 }),
+      makeSettlement('Outpost', 450, 450, 10),
+    ];
+    start(doc);
+    fireEvent.click(input('task-settlements'));
+    const browser = input('campaign-browser');
+    const toggle = screen.getByRole('button', { name: 'Browser' });
+    if (browser.hidden) fireEvent.click(toggle);
+    fireEvent.change(input('browser-settlement-scope'), { target: { value: 'domain:b' } });
+    expect(browser.textContent).toContain('Seat');
+    expect(browser.textContent).toContain('Fort');
+    expect(browser.textContent).toContain('Override');
+    expect(within(browser).queryByText('Capital')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Roster' }));
+    const roster = await waitForControl('settlements-panel');
+    expect(input('settlements-total-families').textContent).toBe('40');
+    expect(input('settlements-total-stronghold').textContent).toBe(`${(5000).toLocaleString()} gp`);
+    fireEvent.click(within(roster).getByRole('button', { name: 'Whole realm' }));
+    expect(input('settlements-total-count').textContent).toBe('3');
+    expect(input('settlements-total-families').textContent).toBe('120');
+    expect(roster.textContent).toContain('Barony and all vassals');
+    expect(roster.textContent).not.toContain('Foreign');
+    expect(roster.querySelector('.stronghold-benchmark-list')?.textContent).toContain('March');
+    expect(roster.querySelector('.stronghold-benchmark-list')?.textContent).not.toContain('Other');
+    fireEvent.change(input('settlements-domain-filter'), { target: { value: 'unclaimed' } });
+    expect(input('settlements-total-families').textContent).toBe('10');
+    expect(roster.querySelector('.stronghold-benchmark-list')).toBeNull();
+    if (browser.hidden) fireEvent.click(toggle);
+    expect(input('browser-settlement-scope').value).toBe('unclaimed');
+    expect(within(browser).getByText('Outpost')).toBeTruthy();
+    expect(within(browser).queryByText('Port')).toBeNull();
+    fireEvent.change(input('browser-settlement-scope'), { target: { value: 'all' } });
+    expect(input('topbar-undo-btn').disabled).toBe(true);
+    fireEvent.click(input('task-domains'));
+    if (browser.hidden) fireEvent.click(toggle);
+    fireEvent.click(within(browser).getByText('March'));
+    await waitForControl('domain-overview-section');
+    fireEvent.click(screen.getByRole('button', { name: 'Direct settlements (1)' }));
+    expect((await waitForControl('settlements-total-families')).textContent).toBe('40');
+    fireEvent.click(within(input('settlements-panel')).getByRole('button', { name: 'Port' }));
+    await waitForControl('hex-settlements-section');
+    fireEvent.click(screen.getByRole('button', { name: 'Open roster' }));
+    expect((await waitForControl('settlements-domain-filter')).value).toBe('domain:b');
+    expect(input('settlements-total-families').textContent).toBe('40');
+    expect(input('topbar-undo-btn').disabled).toBe(true);
+  });
+
+  it('inspects the clicked town first, preserves drafts and keeps seat changes separate from ownership', async () => {
+    const doc = campaign();
+    doc.domains.push(makeDomain('b', 'March'));
+    doc.settlements = [
+      makeSettlement('Abbey', 30, 122, 50),
+      makeSettlement('Port', 80, 122, 40, { domainIdOverride: 'b' }),
+    ];
+    start(doc);
+    fireEvent.click(input('task-domains'));
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.change(await waitForControl('new-domain-name-input'), { target: { value: 'Unfinished' } });
+    const zoom = input('zoom-level-readout').textContent;
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 80, clientY: 122 };
+    const canvas = input('map-canvas');
+    fireEvent.pointerDown(canvas, point);
+    fireEvent.pointerUp(canvas, point);
+    const section = await waitForControl('hex-settlements-section');
+    expect(scroll.mock.instances.at(-1)).toBe(section);
+    expect(section.querySelector('[data-settlement-id]')?.getAttribute('data-settlement-id')).toBe('Port');
+    expect(input('inspector-heading').textContent).toBe('Port');
+    expect(section.textContent).toContain('Territory · Barony');
+    expect(input('task-domains').getAttribute('aria-current')).toBe('step');
+    expect(input('zoom-level-readout').textContent).toBe(zoom);
+    expect(document.querySelector('.map-target')?.textContent).toContain('Barony');
+    const port = within(section.querySelector<HTMLElement>('.settlement-inspector')!);
+    fireEvent.change(port.getByPlaceholderText(/Add tag/), { target: { value: 'draft' } });
+    fireEvent.click(port.getByRole('button', { name: 'Set as seat' }));
+    const seat = () => flush().domains.find((d) => d.id === 'b')?.seatSettlementId;
+    expect(seat()).toBe('Port');
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(seat()).toBeNull();
+    fireEvent.click(input('topbar-redo-btn'));
+    expect(seat()).toBe('Port');
+    fireEvent.change(input('stl-dom-Port'), { target: { value: 'auto' } });
+    expect(seat()).toBe('Port');
+    expect(port.getByText('Seat of', { exact: false })).toBeTruthy();
+    fireEvent.click(port.getByRole('button', { name: 'March' }));
+    expect((await waitForControl('new-domain-name-input')).value).toBe('Unfinished');
+    expect(input('edit-domain-seat-select').value).toBe('Port');
+    fireEvent.click(screen.getByRole('button', { name: 'Port' }));
+    await waitForControl('stl-name-Port');
+    expect(screen.getByDisplayValue('draft')).toBeTruthy();
+    fireEvent.change(input('stl-fam-Port'), { target: { value: '75' } });
+    fireEvent.change(input('stl-shval-Port'), { target: { value: '4000' } });
+    const saved = flush();
+    expect(saved.settlements.find((s) => s.id === 'Port')).toMatchObject({
+      urbanFamilies: 75, strongholdValueGp: 4000, isFortified: true, x: 80, y: 122, tags: [],
+    });
+    expect(saved.domainTerritories).toEqual(doc.domainTerritories);
+  });
+
+  it('keeps global rules in Settings and resets unsaved drafts on campaign import', async () => {
+    start();
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.change(await waitForControl('new-domain-name-input'), { target: { value: 'Draft' } });
+    expect(input('demographic-rules-section')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const settings = await waitForControl('campaign-settings-panel');
+    expect(input('demographic-rules-section')).toBeTruthy();
+    expect(input('mining-rules-section')).toBeTruthy();
+    const politics = within(settings).getByText('Feudal & Allegiance Rules').parentElement!;
+    fireEvent.click(within(politics).getByRole('button'));
+    const loyalty = input('politics-non-henchman-loyalty');
+    const before = loyalty.value;
+    fireEvent.change(loyalty, { target: { value: '-4' } });
+    expect(flush().politicsRules.nonHenchmanBaseLoyalty).toBe(-4);
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(loyalty.value).toBe(before);
+    await openDrawer('open-inspector-btn');
+    await waitForControl('hex-inspector-panel');
+    expect(input('save-campaign-btn')).toBeNull();
+    expect(input('topbar-save-json-btn')).toBeTruthy();
+    await load(serializeCampaignDocument(campaign('Other world')));
+    await openDrawer('open-domains-panel-btn');
+    expect((await waitForControl('new-domain-name-input')).value).toBe('');
+  });
+
   it('logs map and inspector placements identically and undoes the corresponding entry', async () => {
     const doc = campaign();
     doc.campaignClock.autoLogEditsInCampaignMode = true;

@@ -87,7 +87,7 @@ Choose **Territory**, **Realms**, **Domains**, **Settlements**, **Population** o
 - **Inspector** collapses or restores the current editor with its draft. The editor’s × closes it. Click the selected count or press `I` to inspect hexes.
 - Drag the lower inside corners of the panels to resize them. At narrow widths, switch between the two panels. On small screens the open panel sits below the map.
 - **Brush** only changes the selection. **Paint land** assigns directly to the displayed sovereign, even on the Realms overlay. Vassals get **Select for transfer** in the toolbar.
-- The bottom bar controls the overlay, resolution, grid, calibration and zoom. **Settings** opens the current Map Setup and campaign settings panel.
+- The bottom bar controls the overlay, resolution, grid, calibration and zoom. **Settings** opens demographic, mining and feudal rules. Use **File** for campaign backups, imports and map images. **File → Map Setup** includes the campaign name, quick presets and confirmed reset.
 
 ### From territory to vassals
 
@@ -97,6 +97,13 @@ Choose **Territory**, **Realms**, **Domains**, **Settlements**, **Population** o
 4. **From liege** transfers only the immediate liege’s direct land. **Return to liege** reverses the direction. The preview skips disabled hexes, unclaimed or mixed land, finer claims, and incompatible split axes. Select a matching half or finer resolution to resolve conflicts.
 
 For exceptional borders, use **Unrestricted assignment** in Domains. These tools can overwrite other owners. **Erase Territory** removes claims without assigning them to a liege.
+
+### Settlements and seats
+
+- Click a marker or a town’s name to inspect it in the current task. The selected town appears first when several occupy the same hex. **Focus** moves the camera.
+- Open **Direct settlements** or **Realm settlements** from a domain. The browser and **Roster** share a scope. **Direct** uses the chosen domain’s jurisdiction. **Whole realm** includes its sovereign and every vassal, including sibling branches. **Unclaimed only** shows towns with no direct domain.
+- The totals and stronghold benchmarks follow that scope. Search and the fortified filter narrow the visible list. An override takes precedence over the underlying territory. Each town contributes its urban families once.
+- Use **Set as seat** in a town’s editor or choose any town in **Capital and direct settlements** in the domain editor. A seat can lie outside its domain. Changing the seat leaves ownership intact.
 
 ## Loading Your Campaign Map Image
 

@@ -1,3 +1,4 @@
+import { CAMPAIGN_SCHEMA_VERSION } from '../persistence/campaignFile';
 import { memo, useRef, useState } from 'react';
 import type { GridDetectionResult } from '../geometry/gridDetector';
 import {
@@ -111,7 +112,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
 
   const activeBergregalDescription =
     miningRules.bergregalPreset === 'custom'
-      ? `Custom rates: ${(miningRules.zehntRate * 100).toFixed(1)}% Zehnt + ${(miningRules.mintPreemptionRate * 100).toFixed(1)}% Mint + ${(miningRules.erbkuxShare * 128).toFixed(1)}/128 Erbkux (configure exact numbers in Domains → Mining Rules).`
+      ? `Custom rates: ${(miningRules.zehntRate * 100).toFixed(1)}% Zehnt + ${(miningRules.mintPreemptionRate * 100).toFixed(1)}% Mint + ${(miningRules.erbkuxShare * 128).toFixed(1)}/128 Erbkux (configure exact numbers in Settings → Mining & Bergrecht Rules).`
       : BERGREGAL_PRESET_BY_ID[miningRules.bergregalPreset].description;
 
   const handlePrimaryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -518,6 +519,10 @@ export const MapSetupPanel = memo(function MapSetupPanel({
         {/* Step 4: Save / Load Campaign JSON */}
         <section className="drawer-section">
           <h3 className="section-heading">4. Save &amp; Load Campaign File</h3>
+          <p className="field-hint">
+            Autosave uses this browser (schema v{CAMPAIGN_SCHEMA_VERSION}). A warning appears
+            if it fails or pauses. Export JSON for a portable backup and keep the map image separately.
+          </p>
           <p className="field-hint">
             All map hexes, settlements, strongholds, domains, demographics, and mines save to a
             portable <code>.c1028.json</code> file independent of original map images.

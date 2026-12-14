@@ -540,13 +540,11 @@ describe('drawer controls', () => {
         domains={[]}
         realmNetwork={realmNetwork}
         rulerSummaries={rulerSummaries}
-        politicsRules={DEFAULT_POLITICS_RULES}
         activeRulerId={ruler.id}
         onSelectRuler={vi.fn()}
         onCreateRuler={vi.fn()}
         onUpdateRuler={vi.fn()}
         onDeleteRuler={onDeleteRuler}
-        onChangePoliticsRules={vi.fn()}
         onOpenDomain={vi.fn()}
         onClose={vi.fn()}
       />,

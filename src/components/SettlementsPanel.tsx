@@ -15,11 +15,9 @@ import {
 } from '../geometry/hexGrid';
 import type { HexResolutionMiles } from '../campaign/hexData';
 import type { WorldEntityRef } from '../map/canvasRenderer';
-import {
-  getSettlementDirectDomain,
-  type DomainRecord,
-  type DomainTerritoryPiece,
-} from '../politics/domains';
+import type { DomainTerritoryPiece } from '../politics/domains';
+import { SettlementBadges, SettlementScopePicker, type SettlementScopeProps } from './SettlementScope';
+import { SettlementInspector } from './SettlementInspector';
 import type { DemographicRulesConfig } from '../simulation/demographicTypes';
 import {
   MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP,
@@ -28,14 +26,14 @@ import {
   type DomainFiscalLedger,
 } from '../simulation/economy';
 import type { MapInteractionMode } from './MapViewport';
-import { SettlementEditorCard } from './WorldEntitiesSection';
 
 type SettlementSortMode = 'stronghold_desc' | 'families_desc' | 'name_asc' | 'market_asc';
 
-interface SettlementsPanelProps {
+interface SettlementsPanelProps extends SettlementScopeProps {
   activeResolution: HexResolutionMiles;
   settlements: readonly SettlementRecord[];
-  domains: readonly DomainRecord[];
+  onSetSeat: (domainId: string, seatId: string | null) => void;
+  onInspect: (ref: WorldEntityRef) => void;
   territories: readonly DomainTerritoryPiece[];
   domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
   demographicRules: DemographicRulesConfig;
@@ -62,6 +60,10 @@ export const SettlementsPanel = memo(function SettlementsPanel({
   activeResolution,
   settlements,
   domains,
+  directory,
+  onScope,
+  onSetSeat,
+  onInspect,
   territories,
   domainEconomies,
   demographicRules,
@@ -82,7 +84,6 @@ export const SettlementsPanel = memo(function SettlementsPanel({
   onClose,
 }: SettlementsPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [rawDomainFilter, setDomainFilter] = useState<string>('all');
   const [fortifiedOnly, setFortifiedOnly] = useState(false);
   const [sortMode, setSortMode] = useState<SettlementSortMode>('stronghold_desc');
   const selectedSettlementId =
@@ -108,42 +109,12 @@ export const SettlementsPanel = memo(function SettlementsPanel({
       return { forSelectedId: selectedSettlementId, id: next };
     });
   };
-  const [benchmarksExpanded, setBenchmarksExpanded] = useState(true);
+  const [benchmarksExpanded, setBenchmarksExpanded] = useState(domains.length <= 5);
 
-  const validDomainIds = useMemo(() => new Set(domains.map((d) => d.id)), [domains]);
-  const domainFilter =
-    rawDomainFilter === 'all' ||
-    rawDomainFilter === 'unclaimed' ||
-    validDomainIds.has(rawDomainFilter)
-      ? rawDomainFilter
-      : 'all';
-  const domainById = useMemo(
-    () => new Map(domains.map((d) => [d.id, d])),
-    [domains],
-  );
-
+  const { rows, domainIds } = directory;
   const enrichedSettlements = useMemo(() => {
-    return settlements.map((s) => {
-      const { domainId, isOverride } = getSettlementDirectDomain(
-        s,
-        territories,
-        validDomainIds,
-        hexGridConfig,
-        calibration,
-      );
-      const owningDomain = domainId ? domainById.get(domainId) ?? null : null;
-      const derivedDomainId = isOverride
-        ? getSettlementDirectDomain(
-            { ...s, domainIdOverride: null },
-            territories,
-            validDomainIds,
-            hexGridConfig,
-            calibration,
-          ).domainId
-        : domainId;
-      const derivedDomainName = derivedDomainId
-        ? domainById.get(derivedDomainId)?.name ?? null
-        : null;
+    return rows.map((info) => {
+      const { settlement: s, owningDomain } = info;
       const revenue = computeSettlementUrbanRevenue(
         s,
         getSettlementFiscalRatesForDomain(owningDomain),
@@ -159,32 +130,20 @@ export const SettlementsPanel = memo(function SettlementsPanel({
       const marketRank = MARKET_CLASSES.indexOf(getEffectiveMarketClass(s));
 
       return {
-        settlement: s,
-        owningDomain,
-        derivedDomainName,
+        ...info,
         revenue,
         coord,
         strongholdValueGp,
         marketRank: marketRank === -1 ? 99 : marketRank,
       };
     });
-  }, [
-    settlements,
-    territories,
-    validDomainIds,
-    domainById,
-    hexGridConfig,
-    calibration,
-    demographicRules,
-    activeResolution,
-  ]);
+  }, [rows, hexGridConfig, calibration, demographicRules, activeResolution]);
 
-  const campaignTotals = useMemo(() => {
+  const scopeTotals = useMemo(() => {
     let totalUrbanFamilies = 0;
     let fortifiedCount = 0;
     let totalSettlementStrongholdGp = 0;
     let totalDomainExtraStrongholdGp = 0;
-    let totalMinStrongholdGp = 0;
 
     for (const item of enrichedSettlements) {
       totalUrbanFamilies += item.settlement.urbanFamilies;
@@ -194,9 +153,9 @@ export const SettlementsPanel = memo(function SettlementsPanel({
       totalSettlementStrongholdGp += item.strongholdValueGp;
     }
 
-    for (const ledger of domainEconomies.values()) {
+    for (const [id, ledger] of domainEconomies) {
+      if (domainIds && !domainIds.has(id)) continue;
       totalDomainExtraStrongholdGp += ledger.domainExtraStrongholdValueGp;
-      totalMinStrongholdGp += ledger.minimumStrongholdValueGp;
     }
 
     return {
@@ -205,13 +164,12 @@ export const SettlementsPanel = memo(function SettlementsPanel({
       fortifiedCount,
       totalSettlementStrongholdGp,
       totalDomainExtraStrongholdGp,
-      totalAllStrongholdGp: totalSettlementStrongholdGp + totalDomainExtraStrongholdGp,
-      totalMinStrongholdGp,
     };
-  }, [enrichedSettlements, domainEconomies]);
+  }, [enrichedSettlements, domainEconomies, domainIds]);
 
   const domainBenchmarkRows = useMemo(() => {
     return domains
+      .filter((d) => !domainIds || domainIds.has(d.id))
       .map((dom) => {
         const ledger = domainEconomies.get(dom.id);
         return {
@@ -225,22 +183,12 @@ export const SettlementsPanel = memo(function SettlementsPanel({
           row.ledger &&
           (row.ledger.effectiveSixMileHexes > 0 || row.ledger.totalStrongholdValueGp > 0),
       );
-  }, [domains, domainEconomies]);
+  }, [domains, domainEconomies, domainIds]);
 
   const filteredSettlements = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = enrichedSettlements.filter((item) => {
       if (fortifiedOnly && !item.settlement.isFortified && item.strongholdValueGp <= 0) {
-        return false;
-      }
-      if (domainFilter === 'unclaimed' && item.owningDomain !== null) {
-        return false;
-      }
-      if (
-        domainFilter !== 'all' &&
-        domainFilter !== 'unclaimed' &&
-        item.owningDomain?.id !== domainFilter
-      ) {
         return false;
       }
       if (q.length > 0) {
@@ -282,7 +230,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
     });
 
     return list;
-  }, [enrichedSettlements, searchQuery, domainFilter, fortifiedOnly, sortMode]);
+  }, [enrichedSettlements, searchQuery, fortifiedOnly, sortMode]);
 
   return (
     <aside
@@ -345,32 +293,34 @@ export const SettlementsPanel = memo(function SettlementsPanel({
             </label>
           </div>
 
+          <SettlementScopePicker id="settlements-domain-filter" domains={domains}
+            directory={directory} onScope={onScope} />
           <div className="settlements-kpi-grid">
             <div className="kpi-chip">
               <span className="kpi-label">Settlements</span>
               <strong id="settlements-total-count" className="mono-value">
-                {campaignTotals.count}
+                {scopeTotals.count}
               </strong>
-              <span className="kpi-sub">{campaignTotals.fortifiedCount} fortified</span>
+              <span className="kpi-sub">{scopeTotals.fortifiedCount} fortified</span>
             </div>
             <div className="kpi-chip">
               <span className="kpi-label">Urban Families</span>
               <strong id="settlements-total-families" className="mono-value">
-                {campaignTotals.totalUrbanFamilies.toLocaleString()}
+                {scopeTotals.totalUrbanFamilies.toLocaleString()}
               </strong>
               <span className="kpi-sub">
-                ~{(campaignTotals.totalUrbanFamilies * demographicRules.personsPerFamily).toLocaleString()} pop
+                ~{(scopeTotals.totalUrbanFamilies * demographicRules.personsPerFamily).toLocaleString()} pop
               </span>
             </div>
             <div className="kpi-chip">
               <span className="kpi-label">Settlement Strongholds</span>
               <strong id="settlements-total-stronghold" className="mono-value">
-                {campaignTotals.totalSettlementStrongholdGp.toLocaleString()} gp
+                {scopeTotals.totalSettlementStrongholdGp.toLocaleString()} gp
               </strong>
               <span className="kpi-sub">
-                {campaignTotals.totalDomainExtraStrongholdGp > 0
-                  ? `+${campaignTotals.totalDomainExtraStrongholdGp.toLocaleString()} gp rural`
-                  : 'rolls into domains'}
+                {scopeTotals.totalDomainExtraStrongholdGp > 0
+                  ? `+${scopeTotals.totalDomainExtraStrongholdGp.toLocaleString()} gp rural`
+                  : directory.scope.kind === 'unclaimed' ? 'unclaimed' : 'settlements only'}
               </span>
             </div>
           </div>
@@ -451,24 +401,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
               onChange={(e) => setSearchQuery(e.target.value)}
             />
           </div>
-          <div className="two-col-inputs">
-            <div className="field-block">
-              <label htmlFor="settlements-domain-filter">Domain</label>
-              <select
-                id="settlements-domain-filter"
-                className="select-input"
-                value={domainFilter}
-                onChange={(e) => setDomainFilter(e.target.value)}
-              >
-                <option value="all">All domains ({settlements.length})</option>
-                <option value="unclaimed">Unclaimed only</option>
-                {domains.map((dom) => (
-                  <option key={dom.id} value={dom.id}>
-                    {dom.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div>
             <div className="field-block">
               <label htmlFor="settlements-sort-select">Sort by</label>
               <select
@@ -499,7 +432,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
         <section className="drawer-section">
           <h3 className="section-heading">
             Settlement Roster ({filteredSettlements.length}
-            {filteredSettlements.length !== settlements.length ? ` of ${settlements.length}` : ''})
+            {filteredSettlements.length !== rows.length ? ` of ${rows.length}` : ''})
           </h3>
 
           {filteredSettlements.length === 0 ? (
@@ -526,12 +459,9 @@ export const SettlementsPanel = memo(function SettlementsPanel({
                         <span className="entity-card-badge entity-card-badge--settlement">
                           Cl. {item.revenue.effectiveMarketClass}
                         </span>
-                        <strong className="entity-card-title">{s.name}</strong>
-                        {s.isFortified && (
-                          <span className="domain-pill domain-pill--enabled" title="Fortified / Stronghold">
-                            Fort
-                          </span>
-                        )}
+                        <button className="link-btn entity-card-title" type="button"
+                          onClick={() => onInspect({ kind: 'settlement', id: s.id })}>{s.name}</button>
+                        <SettlementBadges info={item} />
                         {s.isFreeCity && (
                           <span className="domain-pill domain-pill--mixed" title="Free City">
                             Free
@@ -601,16 +531,16 @@ export const SettlementsPanel = memo(function SettlementsPanel({
 
                     {isExpanded && (
                       <div className="settlement-roster-expanded">
-                        <SettlementEditorCard
-                          settlement={s}
+                        <SettlementInspector
+                          info={item}
+                          onOpenDomain={onOpenDomain}
+                          onSetSeat={onSetSeat}
                           isHighlighted={isSelected}
                           domains={domains}
                           domainTerritories={territories}
                           allSettlements={settlements}
                           hexGridConfig={hexGridConfig}
                           calibration={calibration}
-                          owningDomain={item.owningDomain}
-                          derivedDomainName={item.derivedDomainName}
                           demographicRules={demographicRules}
                           onUpdate={onUpdateSettlement}
                           onRedistributeUrbanWithinDomain={
