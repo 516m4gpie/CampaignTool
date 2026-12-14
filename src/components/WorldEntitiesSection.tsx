@@ -1621,7 +1621,7 @@ export function WorldEntitiesOverviewSection({
       </section>
 
       {/* Geographical Features Directory & Bulk Outlands Generation */}
-      <section className="drawer-section">
+      <section className="drawer-section" id="features-overview-section">
         <div className="field-label-row">
           <h3 className="section-heading">Geographical Features ({features.length})</h3>
           <div className="section-header-badges">
@@ -1719,7 +1719,7 @@ export function WorldEntitiesOverviewSection({
       </section>
 
       {/* Custom Feature Templates (User-Modifiable) */}
-      <section className="drawer-section">
+      <section className="drawer-section" id="feature-types-section">
         <h3 className="section-heading">Custom Feature Types</h3>
         <p className="field-hint">
           Define reusable custom feature types (e.g., Toll Bridge, Abbey, Shrine, Waystation)

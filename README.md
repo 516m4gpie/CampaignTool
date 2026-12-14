@@ -105,6 +105,14 @@ For exceptional borders, use **Unrestricted assignment** in Domains. These tools
 - The totals and stronghold benchmarks follow that scope. Search and the fortified filter narrow the visible list. An override takes precedence over the underlying territory. Each town contributes its urban families once.
 - Use **Set as seat** in a town’s editor or choose any town in **Capital and direct settlements** in the domain editor. A seat can lie outside its domain. Changing the seat leaves ownership intact.
 
+### Population and review
+
+- In **Population**, choose a domain. **Direct** counts its own holdings. **Incl. vassals** adds every descendant. For a vassal, the sovereign total also includes the other branches. The regional breakdown covers the whole map.
+- **Big Brush** edits only the chosen domain’s direct hexes and settlements. Plan each vassal separately. Check pin settings and use **Review changes** before applying. Hiding the brush keeps the draft for the same domain while the editor stays open.
+- Use **Local population** for selected hexes. The inspector also links to land value, ownership, settlements, mines, features and notes where available. To inspect regional details or the full mine directory, clear the hex selection.
+- **Review** shows the selected domain’s ledger, tribute, morale, stronghold benchmark, seat and ruler. Follow the links to inspect or edit them. **Monthly turn** appears here in Campaign Mode. Opening the preview leaves the clock unchanged.
+- Use **Summary** to return to the browser on narrow screens. In task and section strips, Left and Right move focus, Home and End reach the first and last buttons, and Enter or Space opens the focused item. The domain **Directory** also searches by type, classification and tags.
+
 ## Loading Your Campaign Map Image
 
 Original map files are read-only and never modified or committed to Git. You can load a map in three ways:

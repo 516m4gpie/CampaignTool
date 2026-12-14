@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { WorkspaceMode } from '../campaign/campaignClock';
 import {
   normalizeTags,
@@ -44,7 +44,7 @@ import {
   type VassalageRelationship,
 } from '../politics/politicsTypes';
 import {
-  evaluateDomainBaseMorale,
+  type DomainBaseMoraleBreakdown,
   getNobleTitleLabel,
   wouldCreateVassalCycle,
   type FeudalRealmNetwork,
@@ -74,11 +74,13 @@ import { LandTransfer } from './LandTransfer';
 import { DomainBigBrushControls } from './DomainBigBrushControls';
 import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
-import type { DomainSection } from './workspaceNavigation';
+import type { SectionRequest } from './workspaceNavigation';
+import { SectionNav } from './SectionNav';
 import { DomainSenateSection } from './SenateControls';
 
 interface DomainsPanelProps {
-  sectionRequest?: { section: DomainSection };
+  sectionRequest?: SectionRequest;
+  baseMoralePreview: DomainBaseMoraleBreakdown | null;
   activeResolution: HexResolutionMiles;
   overlayMode: HexOverlayMode;
   showDomainBorders: boolean;
@@ -139,6 +141,7 @@ interface DomainsPanelProps {
 
 export const DomainsPanel = memo(function DomainsPanel({
   sectionRequest,
+  baseMoralePreview,
   activeResolution,
   overlayMode,
   showDomainBorders,
@@ -201,7 +204,8 @@ export const DomainsPanel = memo(function DomainsPanel({
   const [tagDraft, setTagDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [allowTypeOverride, setAllowTypeOverride] = useState(false);
-  const [showBigBrush, setShowBigBrush] = useState(false);
+  const [brushState, setBrushState] = useState<'unused' | 'open' | 'hidden'>('unused');
+  const showBigBrush = brushState === 'open';
 
   const prevDomainCountRef = useRef(domains.length);
   useEffect(() => {
@@ -225,12 +229,11 @@ export const DomainsPanel = memo(function DomainsPanel({
   const selectedHexCount = selectedCoords.length;
 
   const activeSummary = activeDomain ? domainSummaries.get(activeDomain.id) ?? null : null;
-  // Resolve the jump after this lazy panel has actually mounted.
-  useEffect(() => {
-    if (sectionRequest) {
-      document.getElementById(`domain-${sectionRequest.section}-section`)?.scrollIntoView({ block: 'start' });
-    }
-  }, [sectionRequest]);
+  const brushRequest = sectionRequest?.section === 'domain-big-brush-panel' ||
+    sectionRequest?.section === 'big-brush-composition' ? sectionRequest : undefined;
+  useLayoutEffect(() => {
+    if (brushRequest) setBrushState('open');
+  }, [brushRequest]);
   const activeDemo = activeDomain ? domainDemographics.get(activeDomain.id) ?? null : null;
   const activeEconomy = activeDomain ? domainEconomies.get(activeDomain.id) ?? null : null;
 
@@ -327,6 +330,19 @@ export const DomainsPanel = memo(function DomainsPanel({
         </div>
       </div>
 
+      <SectionNav label="Domain sections" request={brushRequest && !showBigBrush ? undefined : sectionRequest} items={[
+        activeDomain && realmNetwork && ['domain-overview-section', 'Overview'],
+        activeDomain && activeDemo && ['domain-demographics-section', 'Population'],
+        activeDomain && activeEconomy && ['domain-fiscal-ledger-section', 'Economy'],
+        activeDomain && ['domain-politics-section', 'Politics'],
+        activeDomain && ['domain-morale-section', 'Morale'],
+        activeDomain && ['domain-settlements-section', 'Seats'],
+        liege && ['domain-transfer-section', 'Transfer'],
+        activeDomain && ['domain-territory-section', 'Paint'],
+        ['domain-create-section', 'Create'],
+        ['domain-directory-section', 'Directory'],
+        ['domain-display-section', 'Map'],
+      ]} />
       <div className="drawer-body">
         {activeDomain && realmNetwork && (
           <DomainOverview
@@ -389,7 +405,7 @@ export const DomainsPanel = memo(function DomainsPanel({
         )}
 
         {/* Create Domain Form */}
-        <section className="control-section">
+        <section id="domain-create-section" className="control-section">
           <div className="section-title-row">
             <h3 className="section-heading">Create domain</h3>
             {activeDomain && (
@@ -480,7 +496,7 @@ export const DomainsPanel = memo(function DomainsPanel({
         </section>
 
         {/* Map Display Controls */}
-        <section className="control-section">
+        <section id="domain-display-section" className="control-section">
           <div className="section-title-row">
             <h3 className="section-heading">Political Map Modes</h3>
             {onOpenRulersDrawer && (
@@ -529,7 +545,7 @@ export const DomainsPanel = memo(function DomainsPanel({
         </section>
 
         {/* Domain Directory */}
-        <section className="control-section">
+        <section id="domain-directory-section" className="control-section">
           <div className="section-title-row">
             <h3 className="section-heading">Domains ({domains.length})</h3>
           </div>
@@ -618,9 +634,9 @@ export const DomainsPanel = memo(function DomainsPanel({
         </section>
 
         {/* Active Domain Editor & Territory Painting */}
-        {activeDomain && activeSummary && (
+        {activeDomain && activeSummary && baseMoralePreview && (
           <>
-            <section className="control-section domain-paint-section">
+            <section id="domain-territory-section" className="control-section domain-paint-section">
               <div className="section-title-row">
                 <h3 className="section-heading">
                   Unrestricted assignment ({activeResolution}-mi)
@@ -768,7 +784,7 @@ export const DomainsPanel = memo(function DomainsPanel({
             {activeDemo && (
               <section id="domain-demographics-section" className="control-section">
                 <div className="section-title-row">
-                  <h3 className="section-heading">Demographics &amp; Freedom</h3>
+                  <h3 className="section-heading">Direct population · {activeDomain.name}</h3>
                   <div className="section-header-badges">
                     {hexLayers && baseConfig && calibration && onApplyDomainBigBrush && (
                       <button
@@ -776,10 +792,10 @@ export const DomainsPanel = memo(function DomainsPanel({
                         type="button"
                         className={`btn btn-xs${showBigBrush ? ' btn-toggled' : ''}`}
                         aria-expanded={showBigBrush}
-                        onClick={() => setShowBigBrush((prev) => !prev)}
-                        title="Edit overall rural pops, urban pops, and church property % across the whole domain"
+                        onClick={() => setBrushState(showBigBrush ? 'hidden' : 'open')}
+                        title="Plan changes to direct holdings and settlements"
                       >
-                        {showBigBrush ? 'Hide Big Brush' : 'Edit Domain Pops'}
+                        {showBigBrush ? 'Hide Big Brush' : 'Open Big Brush'}
                       </button>
                     )}
                     <span
@@ -799,23 +815,28 @@ export const DomainsPanel = memo(function DomainsPanel({
                   </div>
                 </div>
 
-                {showBigBrush && hexLayers && baseConfig && calibration && onApplyDomainBigBrush && (
-                  <DomainBigBrushControls
-                    key={activeDomain.id}
-                    domain={activeDomain}
-                    activeDemo={activeDemo}
-                    domains={domains}
-                    territories={territories}
-                    settlements={settlements}
-                    hexLayers={hexLayers}
-                    baseConfig={baseConfig}
-                    calibration={calibration}
-                    demographicRules={demographicRules}
-                    mines={mines}
-                    miningRules={miningRules}
-                    onApplyBigBrush={onApplyDomainBigBrush}
-                    onFocusEntity={onFocusEntity}
-                  />
+                <p className="field-hint">
+                  These figures cover direct holdings. To plan a realm total, edit each vassal separately.
+                </p>
+                {brushState !== 'unused' && hexLayers && baseConfig && calibration && onApplyDomainBigBrush && (
+                  <div hidden={!showBigBrush}>
+                    <DomainBigBrushControls
+                      key={activeDomain.id}
+                      domain={activeDomain}
+                      activeDemo={activeDemo}
+                      domains={domains}
+                      territories={territories}
+                      settlements={settlements}
+                      hexLayers={hexLayers}
+                      baseConfig={baseConfig}
+                      calibration={calibration}
+                      demographicRules={demographicRules}
+                      mines={mines}
+                      miningRules={miningRules}
+                      onApplyBigBrush={onApplyDomainBigBrush}
+                      onFocusEntity={onFocusEntity}
+                    />
+                  </div>
                 )}
 
                 {activeDemo.warnings.length > 0 && (
@@ -941,7 +962,7 @@ export const DomainsPanel = memo(function DomainsPanel({
             />
 
             {/* Domain Details Editor */}
-            <section className="control-section">
+            <section id="domain-politics-section" className="control-section">
               <div className="section-title-row">
                 <h3 className="section-heading">Domain Details</h3>
                 <span className="mono-badge">{activeDomain.id}</span>
@@ -1062,22 +1083,6 @@ export const DomainsPanel = memo(function DomainsPanel({
                     d.id !== activeDomain.id &&
                     !wouldCreateVassalCycle(domains, activeDomain.id, d.id),
                 );
-                const activeLedger = domainEconomies.get(activeDomain.id) ?? null;
-                const activeDemoLocal = domainDemographics.get(activeDomain.id) ?? null;
-                const baseMoralePreview = evaluateDomainBaseMorale({
-                  domain: activeDomain,
-                  ruler: activeRulerObj,
-                  liegeDomain: activeLiegeObj,
-                  hasBarbarianOverlord: activeRealmNode?.hasBarbarianOverlord,
-                  inActiveSenatorialRealm: activeRealmNode?.senatorialBenefitsActive,
-                  monthlyDomainIncomeGp: activeLedger?.incomeForXpPurposesGp ?? 0,
-                  totalStrongholdValueGp: activeLedger?.totalStrongholdValueGp ?? 0,
-                  minimumStrongholdValueGp: activeLedger?.minimumStrongholdValueGp ?? 0,
-                  garrisonRateGp: activeLedger?.fiscal.garrisonRateGp ?? 2,
-                  freedomMoraleMod: activeDemoLocal?.freedomMorale.moraleModifier ?? null,
-                  politicsRules,
-                });
-
                 const isCampaignMode = workspaceMode === 'campaign';
                 const transitionalYearsElapsed =
                   effDomainType === 'transitional' &&
@@ -1245,7 +1250,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                     </label>
 
                     {/* Stage 7: Ruler Character & Personal Union */}
-                    <div className="field-stack">
+                    <div className="field-stack" id="domain-ruler-section">
                       <div className="field-label-row">
                         <span className="field-label">Ruler Character</span>
                         {onOpenRulersDrawer && (
@@ -1279,7 +1284,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                     </div>
 
                     {/* Stage 7: Feudal Allegiance, Vassalage & Title */}
-                    <div className="demo-subbox">
+                    <div className="demo-subbox" id="domain-allegiance-section">
                       <div className="field-label-row">
                         <span className="field-label">Feudal Allegiance &amp; Realm (RR pp. 343–348)</span>
                         {activeRealmNode && (
@@ -1534,7 +1539,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                       )}
 
                       {/* Base & Current Domain Morale (RR pp. 347–351 + Stage 8 Freedom) */}
-                      <div className="lv-summary-box">
+                      <div className="lv-summary-box" id="domain-morale-section">
                         <div className="revenue-summary-row">
                           <strong>Base Domain Morale Preview</strong>
                           <span

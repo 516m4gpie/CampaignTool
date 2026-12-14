@@ -1,6 +1,6 @@
 import type { DomainRecord } from '../politics/domains';
 import type { HexOverlayMode } from '../map/canvasRenderer';
-import type { FeudalRealmNetwork } from '../politics/rulers';
+import type { DomainRealmNode, FeudalRealmNetwork } from '../politics/rulers';
 import type { DomainDemographicSummary } from '../simulation/demographicTypes';
 import { domainPath } from './DomainTree';
 
@@ -20,6 +20,36 @@ interface DomainOverviewProps {
 
 const format = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 3 });
 
+export function HoldingsTable({ node, demographics, label = 'Direct and inclusive holdings' }: {
+  node: DomainRealmNode;
+  demographics: ReadonlyMap<string, DomainDemographicSummary>;
+  label?: string;
+}) {
+  const directCap = demographics.get(node.domainId)?.ruralCarryingCapacity;
+  const caps = [node.domainId, ...node.allSubordinateDomainIds]
+    .map((id) => demographics.get(id)?.ruralCarryingCapacity);
+  const inclusiveCap = caps.every((cap) => cap !== undefined)
+    ? format(caps.reduce((sum, cap) => sum + cap, 0)) : '—';
+
+  return (
+    <>
+      <table aria-label={label}>
+        <thead>
+          <tr><th>Holdings</th><th>Direct</th><th>Incl. vassals</th></tr>
+        </thead>
+        <tbody>
+          <tr><th>6-mi hexes</th><td>{format(node.directSixMileHexes)}</td><td>{format(node.realmTotalSixMileHexes)}</td></tr>
+          <tr><th>Families</th><td>{format(node.directFamilies)}</td><td>{format(node.realmTotalFamilies)}</td></tr>
+          <tr><th>Rural capacity</th><td>{directCap === undefined ? '—' : format(directCap)}</td><td>{inclusiveCap}</td></tr>
+        </tbody>
+      </table>
+      {caps.some((cap) => cap === undefined) && (
+        <p className="warning-inline">Rural capacity is unavailable for one or more domains.</p>
+      )}
+    </>
+  );
+}
+
 export function DomainOverview({
   domain, overlay, byId, network, demographics, rulers, onOpenRuler, onSelect,
   onShowDirect, onShowRealm, onFocusRealm,
@@ -28,12 +58,6 @@ export function DomainOverview({
   if (!node) return null;
   const ruler = rulers.find((r) => r.id === node.rulerId);
   const ancestors = domainPath(network, domain.id).slice(0, -1);
-  const directCap = demographics.get(domain.id)?.ruralCarryingCapacity;
-  const caps = [domain.id, ...node.allSubordinateDomainIds]
-    .map((id) => demographics.get(id)?.ruralCarryingCapacity);
-  const inclusiveCap = caps.every((cap) => cap !== undefined)
-    ? format(caps.reduce((sum, cap) => sum + cap, 0)) : '—';
-
   return (
     <section className="control-section domain-overview" id="domain-overview-section">
       {ancestors.length > 0 && (
@@ -52,23 +76,11 @@ export function DomainOverview({
           </button>
         )}
       </div>
-      <table aria-label="Direct and inclusive holdings">
-        <thead>
-          <tr><th>Holdings</th><th>Direct</th><th>Incl. vassals</th></tr>
-        </thead>
-        <tbody>
-          <tr><th>6-mi hexes</th><td>{format(node.directSixMileHexes)}</td><td>{format(node.realmTotalSixMileHexes)}</td></tr>
-          <tr><th>Families</th><td>{format(node.directFamilies)}</td><td>{format(node.realmTotalFamilies)}</td></tr>
-          <tr><th>Rural capacity</th><td>{directCap === undefined ? '—' : format(directCap)}</td><td>{inclusiveCap}</td></tr>
-        </tbody>
-      </table>
+      <HoldingsTable node={node} demographics={demographics} />
       <p className="field-hint">
         {node.liegeDomainId ? 'Subtree' : 'Sovereign realm'} · {node.totalDomainsInRealm} domain{node.totalDomainsInRealm === 1 ? '' : 's'}.
         {' '}Assignments go directly to {domain.name}.
       </p>
-      {caps.some((cap) => cap === undefined) && (
-        <p className="warning-inline">Rural capacity is unavailable for one or more domains.</p>
-      )}
       <div className="action-row">
         <button type="button" className="btn btn-xs" aria-pressed={overlay === 'political'}
           onClick={onShowDirect}>Show direct lands</button>

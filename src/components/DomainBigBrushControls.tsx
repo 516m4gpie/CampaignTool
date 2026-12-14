@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { focusSection } from './SectionNav';
 import type { MultiscaleHexLayers } from '../campaign/hexData';
 import type { SettlementRecord } from '../campaign/worldEntities';
 import type { HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
@@ -320,10 +321,13 @@ export function DomainBigBrushControls({
   return (
     <div id="domain-big-brush-panel" className="big-brush-box">
       <p className="field-hint big-brush-intro">
-        Edit domain-wide totals, serfdom mix, and racial composition to automatically redefine
-        individual hexes and settlements. Pinned items stay untouched when &ldquo;Keep pinned
-        fixed&rdquo; is checked.
+        Plan changes to <strong>{domain.name}</strong>’s direct hexes and settlements.
+        Vassal holdings are excluded. Review the preview before applying.
+        Pinned items stay untouched when &ldquo;Keep pinned fixed&rdquo; is checked.
       </p>
+      <button type="button" className="btn btn-xs" onClick={() => focusSection(document.getElementById('big-brush-preview-summary'))}>
+        Review changes
+      </button>
 
       {/* 1. Rural Families */}
       <div className="big-brush-group">
@@ -572,7 +576,7 @@ export function DomainBigBrushControls({
       </div>
 
       {/* 4. Peasant Serfdom Mix */}
-      <div className="big-brush-group">
+      <div className="big-brush-group" id="big-brush-composition">
         <div className="field-label-row">
           <label className="checkbox-row big-brush-toggle">
             <input
@@ -959,6 +963,9 @@ export function DomainBigBrushControls({
           onClick={handleReset}
         >
           Reset
+        </button>
+        <button type="button" className="btn btn-xs" onClick={() => focusSection(document.getElementById('domain-big-brush-panel'))}>
+          Back to inputs
         </button>
       </div>
     </div>

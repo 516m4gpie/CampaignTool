@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Wave D, population and review
+
+- Compare direct holdings with totals including vassals. Open the direct Big Brush, preview changes and return to a draft after hiding it.
+- Review regional population, domain finances, morale, stronghold benchmarks and ruler limits. Jump to the responsible editor, timeline, chronicle or monthly turn.
+- Navigate long editors by keyboard or section buttons. Selecting a mine or feature brings its card into focus. Keep the searchable domain directory for advanced filters.
+
 ## Unreleased — Wave C, settlement inspection and campaign settings
 
 - Share settlement scope between the browser, roster, population totals and stronghold benchmarks. Include all, unclaimed, direct and sovereign realm views.

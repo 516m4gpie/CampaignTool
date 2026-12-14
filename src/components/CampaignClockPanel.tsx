@@ -1,3 +1,5 @@
+import { SectionNav } from './SectionNav';
+import type { SectionRequest } from './workspaceNavigation';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { formatSignedDelta } from '../utils/formatters';
 import {
@@ -17,6 +19,7 @@ import {
 import type { DomainRecord } from '../politics/domains';
 
 interface CampaignClockPanelProps {
+  sectionRequest?: SectionRequest;
   clock: CampaignClockState;
   liveSnapshot: CampaignWorldSnapshot;
   domains: readonly DomainRecord[];
@@ -47,6 +50,7 @@ interface CampaignClockPanelProps {
 }
 
 export const CampaignClockPanel = memo(function CampaignClockPanel({
+  sectionRequest,
   clock,
   liveSnapshot,
   domains,
@@ -193,9 +197,15 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
         </button>
       </div>
 
+      <SectionNav label="Campaign sections" request={sectionRequest} items={[
+        ['workspace-mode-section', 'Mode'],
+        ['clock-section', 'Clock'],
+        ['evolution-section', 'Evolution'],
+        ['chronicle-section', 'Chronicle'],
+      ]} />
       <div className="drawer-body">
         {/* 1. Generative vs Campaign Mode Switcher */}
-        <section className="drawer-section">
+        <section className="drawer-section" id="workspace-mode-section">
           <div className="field-label-row">
             <h3 className="section-heading">Workspace Mode</h3>
             <span
@@ -235,7 +245,7 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
         </section>
 
         {/* 2. dd-mm-yyyy Clock & Time Stepper */}
-        <section className="drawer-section">
+        <section className="drawer-section" id="clock-section">
           <div className="field-label-row">
             <h3 className="section-heading">
               {isCampaign ? 'Campaign Clock (dd-mm-yyyy)' : 'Campaign Start Date (dd-mm-yyyy)'}
@@ -381,7 +391,7 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
         </section>
 
         {/* 3. World & Domain Evolution Tracker (Snapshots & Baseline Deltas) */}
-        <section className="drawer-section">
+        <section className="drawer-section" id="evolution-section">
           <div className="field-label-row">
             <h3 className="section-heading">World State Evolution</h3>
             <span className="muted-inline">
@@ -568,7 +578,7 @@ export const CampaignClockPanel = memo(function CampaignClockPanel({
         </section>
 
         {/* 4. In-Game Chronicle & Event Log */}
-        <section className="drawer-section">
+        <section className="drawer-section" id="chronicle-section">
           <div className="field-label-row">
             <h3 className="section-heading">Campaign Chronicle ({clock.events.length})</h3>
             {clock.events.some((ev) => ev.source === 'auto') && (

@@ -15,8 +15,9 @@ import {
   loadCampaignStartup,
   serializeCampaignDocument,
 } from '../../src/persistence/campaignFile';
-import { asymmetricHoldings, eastHalf, makeDomain, makeSettlement, westHalf } from '../fixtures';
+import { asymmetricHoldings, cell, eastHalf, makeDomain, makeSettlement, westHalf } from '../fixtures';
 import { assignTerritoryPieces } from '../../src/politics/domains';
+import { createDefaultRulerRecord } from '../../src/politics/rulers';
 import { computeRegionalDemographicsSummary } from '../../src/simulation/demographics';
 import { createDefaultHexDemographics, createDefaultRuralProfile } from '../../src/simulation/demographicTypes';
 
@@ -756,6 +757,116 @@ describe('campaign sessions', () => {
     await load(serializeCampaignDocument(campaign('Other world')));
     await openDrawer('open-domains-panel-btn');
     expect((await waitForControl('new-domain-name-input')).value).toBe('');
+  });
+
+  function summaryButton(name: string) {
+    if (input('campaign-browser').hidden) fireEvent.click(screen.getByRole('button', { name: 'Browser' }));
+    return within(input('planning-summary')).getByRole('button', { name });
+  }
+
+  it('plans direct population without changing a vassal and preserves a hidden brush draft', async () => {
+    const doc = campaign();
+    doc.domains.push(makeDomain('b', 'March', { liegeDomainId: 'a' }));
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'b', [cell(6, 1)]);
+    doc.hexes6mi['1,0'] = { ...doc.hexes6mi['0,0']!, q: 1, demographics: createDefaultHexDemographics(50) };
+    start(doc);
+    const vassal = flush().hexes6mi['1,0'];
+    fireEvent.click(input('task-population'));
+    const families = () => Array.from(input('planning-summary').querySelectorAll('tbody tr:nth-child(2) td'), el => el.textContent);
+    expect(families()).toEqual(['100', '150']);
+    fireEvent.click(summaryButton('Big Brush'));
+    fireEvent.change(await waitForControl('big-brush-rural-input'), { target: { value: '120' } });
+    expect(input('big-brush-preview-summary').textContent).toContain('100 → 120');
+    fireEvent.click(input('toggle-domain-big-brush-btn'));
+    const nav = within(screen.getByRole('navigation', { name: 'Domain sections' }));
+    fireEvent.click(nav.getByRole('button', { name: 'Economy' }));
+    expect(document.activeElement?.id).toBe('domain-fiscal-ledger-section');
+    fireEvent.click(nav.getByRole('button', { name: 'Population' }));
+    fireEvent.click(summaryButton('Serfdom & races'));
+    expect(document.activeElement?.id).toBe('big-brush-composition');
+    expect(input('big-brush-rural-input').value).toBe('120');
+    expect(input('topbar-undo-btn').disabled).toBe(true);
+    fireEvent.click(input('apply-domain-big-brush-btn'));
+    expect(families()).toEqual(['120', '170']);
+    expect(flush().hexes6mi['1,0']).toEqual(vassal);
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(families()).toEqual(['100', '150']);
+    fireEvent.change(input('big-brush-rural-input'), { target: { value: '125' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Summary' }));
+    expect(document.activeElement?.id).toBe('planning-summary');
+    fireEvent.change(within(input('planning-summary')).getByRole('combobox'), { target: { value: 'b' } });
+    fireEvent.click(summaryButton('Big Brush'));
+    expect(input('big-brush-rural-input').value).toBe('50');
+    expect(input('apply-domain-big-brush-btn').disabled).toBe(true);
+    expect(input('planning-summary').textContent).toContain('Sovereign realm · Barony · 150 families');
+  });
+
+  it('reviews the selected domain and opens its ledger, ruler and campaign without making edits', async () => {
+    const doc = campaign();
+    doc.rulers = [createDefaultRulerRecord('x', 'First'), createDefaultRulerRecord('y', 'Second')];
+    doc.domains[0]!.rulerId = 'y';
+    doc.domains[0]!.currentMoraleScore = 2;
+    start(doc);
+    const before = flush();
+    fireEvent.keyDown(input('task-territory'), { key: 'End' });
+    expect(document.activeElement?.id).toBe('task-review');
+    expect(input('task-territory').getAttribute('aria-current')).toBe('step');
+    fireEvent.click(input('task-review'));
+    const summary = within(input('planning-summary'));
+    expect(summary.getByText('Second')).toBeTruthy();
+    expect(summary.getByText('Morale', { selector: 'dt' }).nextElementSibling?.textContent).toContain('+2');
+    const income = summary.getByText('Net income').nextElementSibling?.textContent;
+    fireEvent.click(summaryButton('Open ledger'));
+    expect((await waitForControl('ledger-net-income')).textContent).toBe(`${income} gp/mo`);
+    expect(document.activeElement?.id).toBe('domain-fiscal-ledger-section');
+    fireEvent.click(summaryButton('Authority'));
+    expect((await waitForControl('ruler-name-input')).value).toBe('Second');
+    expect(document.activeElement?.id).toBe('ruler-authority-section');
+    fireEvent.click(summaryButton('Chronicle'));
+    await waitForControl('chronicle-section');
+    expect(document.activeElement?.id).toBe('chronicle-section');
+    fireEvent.click(summaryButton('Monthly turn'));
+    await waitForControl('turn-rules-section');
+    expect(document.activeElement?.id).toBe('turn-rules-section');
+    expect(input('topbar-undo-btn').disabled).toBe(true);
+    expect(flush()).toEqual({ ...before, updatedAt: expect.any(String) });
+  });
+
+  it('offers creation and region details in an empty generative review', async () => {
+    start(createInitialCampaignDocument());
+    fireEvent.click(input('task-review'));
+    expect(input('planning-summary').textContent).not.toContain('Monthly turn');
+    fireEvent.click(summaryButton('Region details'));
+    await waitForControl('regional-demographics-section');
+    expect(document.activeElement?.id).toBe('regional-demographics-section');
+    fireEvent.click(summaryButton('Create domain'));
+    await waitForControl('domain-create-section');
+    expect(document.activeElement?.id).toBe('domain-create-section');
+  });
+
+  it('focuses a placed mine and keeps local feature drafts across inspector sections', async () => {
+    start();
+    fireEvent.click(input('task-population'));
+    fireEvent.click(screen.getByRole('button', { name: 'Place mine' }));
+    const canvas = input('map-canvas');
+    canvas.setPointerCapture = vi.fn();
+    canvas.releasePointerCapture = vi.fn();
+    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
+    fireEvent.pointerDown(canvas, point);
+    fireEvent.pointerUp(canvas, point);
+    await waitForControl('hex-mines-section');
+    expect(document.activeElement?.getAttribute('data-mine-id')).toBe(flush().mines[0]!.id);
+    fireEvent.click(screen.getByRole('button', { name: 'Local population' }));
+    expect(document.activeElement?.id).toBe('hex-demographics-section');
+    const nav = within(screen.getByRole('navigation', { name: 'Inspector sections' }));
+    for (const button of nav.getAllByRole('button')) expect(input(button.getAttribute('aria-controls')!)).toBeTruthy();
+    fireEvent.click(nav.getByRole('button', { name: 'Features' }));
+    fireEvent.click(input('open-add-feature-btn'));
+    fireEvent.change(input('new-feature-name'), { target: { value: 'Forgotten bridge' } });
+    fireEvent.click(nav.getByRole('button', { name: 'Mines' }));
+    expect(document.activeElement?.id).toBe('hex-mines-section');
+    fireEvent.click(nav.getByRole('button', { name: 'Features' }));
+    expect(input('new-feature-name').value).toBe('Forgotten bridge');
   });
 
   it('logs map and inspector placements identically and undoes the corresponding entry', async () => {

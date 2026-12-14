@@ -1,3 +1,5 @@
+import { SectionNav } from './SectionNav';
+import type { SectionRequest } from './workspaceNavigation';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { formatSigned } from '../utils/formatters';
 import { DraftNumberInput } from './DraftNumberInput';
@@ -59,6 +61,7 @@ export interface ApprovedMonthlyTurnPayload {
 }
 
 interface MonthlyTurnPanelProps {
+  sectionRequest?: SectionRequest;
   campaignName: string;
   clock: CampaignClockState;
   domains: readonly DomainRecord[];
@@ -80,6 +83,7 @@ interface MonthlyTurnPanelProps {
 }
 
 export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
+  sectionRequest,
   campaignName,
   clock,
   domains,
@@ -362,9 +366,15 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
         </button>
       </div>
 
+      <SectionNav label="Turn sections" request={sectionRequest} items={[
+        ['turn-rules-section', 'Rules'],
+        ['turn-domains-section', 'Domains'],
+        simulationRules.enableIndependentCityMorale && ['turn-cities-section', 'Cities'],
+        ['turn-apply-section', 'Finish'],
+      ]} />
       <div className="drawer-body">
         {/* 1. Seed & Simulation Rules */}
-        <section className="drawer-section">
+        <section className="drawer-section" id="turn-rules-section">
           <div className="field-label-row">
             <h3 className="section-heading">Turn Seed &amp; Rules</h3>
             <button
@@ -495,7 +505,7 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
         </section>
 
         {/* 2. Domain Monthly Proposals */}
-        <section className="drawer-section">
+        <section className="drawer-section" id="turn-domains-section">
           <div className="field-label-row">
             <h3 className="section-heading">Domains ({domainProposals.length})</h3>
             <span className="muted-inline">Inspect &amp; override before applying</span>
@@ -810,7 +820,7 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
 
         {/* 3. C1028 Independent Large Cities Morale */}
         {simulationRules.enableIndependentCityMorale && (
-          <section className="drawer-section">
+          <section className="drawer-section" id="turn-cities-section">
             <div className="field-label-row">
               <h3 className="section-heading">
                 Independent Cities ({cityProposals.length})
@@ -892,7 +902,7 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
         )}
 
         {/* 4. Apply Button */}
-        <section className="drawer-section">
+        <section className="drawer-section" id="turn-apply-section">
           {!isCampaignMode && (
             <div className="lv-summary-box" id="monthly-turn-generative-guard" style={{ marginBottom: 8 }}>
               <p className="field-hint" style={{ margin: 0 }}>

@@ -817,6 +817,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
     useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.defaultPrevented) return;
         const target = event.target instanceof HTMLElement ? event.target : null;
         const isTyping =
           target !== null &&
@@ -848,6 +849,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
             target !== null &&
             (target.tagName === 'BUTTON' ||
               target.tagName === 'A' ||
+              target.tagName === 'SUMMARY' ||
               target.getAttribute('role') === 'button');
           if (isInteractiveControl) {
             return;

@@ -14,7 +14,17 @@ export type ActiveDrawer =
   | 'setup';
 
 export type Editor = Exclude<ActiveDrawer, 'none'>;
-export type DomainSection = 'overview' | 'transfer' | 'demographics' | 'fiscal-ledger';
+export type EditorSection =
+  | 'domain-overview-section' | 'domain-create-section' | 'domain-transfer-section'
+  | 'domain-demographics-section' | 'domain-fiscal-ledger-section'
+  | 'domain-allegiance-section' | 'domain-ruler-section'
+  | 'domain-morale-section' | 'domain-settlements-section'
+  | 'domain-big-brush-panel' | 'big-brush-composition'
+  | 'hex-demographics-section' | 'hex-land-value-section' | 'hex-mines-section'
+  | 'hex-features-section' | 'features-overview-section' | 'mines-overview-section'
+  | 'regional-demographics-section' | 'ruler-authority-section'
+  | 'clock-section' | 'chronicle-section' | 'turn-rules-section';
+export interface SectionRequest { section: EditorSection }
 
 export const TASKS = {
   territory: { label: 'Territory', overlay: 'civilization', list: 'feature' },
@@ -37,12 +47,12 @@ export function useWorkspaceNavigation() {
   const compact = useSyncExternalStore(subscribeToWidth, () => compactScreen.matches);
   const [browserOpen, setBrowserOpen] = useState(!compact);
   const [panel, setPanel] = useState<ActiveDrawer>('none');
-  const [sectionRequest, setSectionRequest] = useState<{ section: DomainSection }>();
+  const [sectionRequest, setSectionRequest] = useState<SectionRequest>();
   const [collapsed, setCollapsed] = useState(false);
   const activeDrawer = collapsed ? 'none' : panel;
   const browserVisible = browserOpen && (!compact || activeDrawer === 'none');
 
-  const openDrawer = useCallback((drawer: ActiveDrawer, section?: DomainSection) => {
+  const openDrawer = useCallback((drawer: ActiveDrawer, section?: EditorSection) => {
     setPanel(drawer);
     setSectionRequest(section ? { section } : undefined);
     setCollapsed(false);

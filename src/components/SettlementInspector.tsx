@@ -1,4 +1,3 @@
-import { useLayoutEffect, useRef } from 'react';
 import type { SettlementRecord } from '../campaign/worldEntities';
 import type { AxialCoord } from '../geometry/hexGrid';
 import type { WorldEntityRef } from '../map/canvasRenderer';
@@ -63,14 +62,9 @@ export function HexSettlementsSection({
 }: HexSettlementsProps) {
   const selectedId = selection?.kind === 'settlement' ? selection.id : null;
   const active = settlements.find((s) => s.id === selectedId);
-  const activeId = active?.id;
-  const section = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    if (activeId) section.current?.scrollIntoView({ block: 'start' });
-  }, [selection, activeId]);
   const ordered = active ? [active, ...settlements.filter((s) => s !== active)] : settlements;
   return (
-    <section id="hex-settlements-section" className="drawer-section" ref={section}>
+    <section id="hex-settlements-section" className="drawer-section">
       <div className="field-label-row">
         <h3 className="section-heading">Settlements on this hex · {settlements.length}</h3>
         <button type="button" className="btn btn-xs" onClick={() => onRoster()}>Open roster</button>

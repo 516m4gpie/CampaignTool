@@ -1,3 +1,5 @@
+import { SectionNav } from './SectionNav';
+import type { SectionRequest } from './workspaceNavigation';
 import { memo, useMemo, useState } from 'react';
 import { formatSigned } from '../utils/formatters';
 import { DraftNumberInput } from './DraftNumberInput';
@@ -17,6 +19,7 @@ import {
 } from '../politics/rulers';
 
 interface RulersPanelProps {
+  sectionRequest?: SectionRequest;
   rulers: readonly RulerCharacterRecord[];
   domains: readonly DomainRecord[];
   realmNetwork: FeudalRealmNetwork;
@@ -31,6 +34,7 @@ interface RulersPanelProps {
 }
 
 export const RulersPanel = memo(function RulersPanel({
+  sectionRequest,
   rulers,
   domains,
   realmNetwork,
@@ -94,9 +98,15 @@ export const RulersPanel = memo(function RulersPanel({
         </button>
       </div>
 
+      <SectionNav label="Ruler sections" request={sectionRequest} items={[
+        ['ruler-directory-section', 'Rulers'],
+        activeRuler && activeSummary && ['ruler-attributes-section', 'Attributes'],
+        activeRuler && activeSummary && ['ruler-modifiers-section', 'Modifiers'],
+        activeRuler && activeSummary && ['ruler-authority-section', 'Authority'],
+      ]} />
       <div className="drawer-body">
         {/* Create Ruler */}
-        <section className="drawer-section">
+        <section className="drawer-section" id="ruler-directory-section">
           <h3 className="section-heading">Ruler Characters ({rulers.length})</h3>
           <form className="inline-input-row" onSubmit={handleCreate}>
             <input
@@ -155,7 +165,7 @@ export const RulersPanel = memo(function RulersPanel({
         {/* Active Ruler Character Sheet & Personal Union Summary */}
         {activeRuler && activeSummary && (
           <>
-            <section className="drawer-section">
+            <section className="drawer-section" id="ruler-attributes-section">
               <div className="field-label-row">
                 <h3 className="section-heading">Character Attributes</h3>
                 {confirmDeleteRulerId !== activeRuler.id ? (
@@ -398,7 +408,7 @@ export const RulersPanel = memo(function RulersPanel({
             </section>
 
             {/* Proficiencies & Character Modifiers */}
-            <section className="drawer-section">
+            <section className="drawer-section" id="ruler-modifiers-section">
               <h3 className="section-heading">Proficiencies &amp; Modifiers (RR)</h3>
               <label className="toggle-row" htmlFor="prof-leadership">
                 <span>Leadership (+1 max henchman vassals, +1 base morale)</span>
@@ -562,8 +572,8 @@ export const RulersPanel = memo(function RulersPanel({
             </section>
 
             {/* Personal Union & Campaign XP Summary */}
-            <section className="drawer-section">
-              <h3 className="section-heading">Personal Union &amp; Authority</h3>
+            <section className="drawer-section" id="ruler-authority-section">
+              <h3 className="section-heading">Personal Union &amp; Authority · {activeRuler.name}</h3>
               <dl className="summary-dl">
                 <div className="summary-dl-row">
                   <dt>Held Domains</dt>

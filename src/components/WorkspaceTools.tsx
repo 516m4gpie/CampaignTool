@@ -1,5 +1,6 @@
 import type { MapInteractionMode } from './MapViewport';
-import { TASKS, type Editor, type Task, type DomainSection } from './workspaceNavigation';
+import { TASKS, type Editor, type Task, type EditorSection } from './workspaceNavigation';
+import { navigateStrip } from './SectionNav';
 
 interface TaskStripProps {
   task: Task;
@@ -19,7 +20,7 @@ export function TaskStrip({
         aria-expanded={browserVisible} onClick={onToggleBrowser}>
         <span aria-hidden="true">{browserVisible ? '‹' : '›'}</span> Browser
       </button>
-      <nav className="task-list" aria-label="Worldbuilding tasks">
+      <nav className="task-list" aria-label="Worldbuilding tasks" onKeyDown={navigateStrip}>
         {(Object.keys(TASKS) as Task[]).map((id) => (
           <button type="button" key={id} id={`task-${id}`} className="task"
             aria-current={task === id ? 'step' : undefined} onClick={() => onSwitch(id)}>
@@ -42,12 +43,15 @@ interface MapToolsProps {
   domainName?: string;
   hasLiege: boolean;
   selectedHexCount: number;
-  onOpen: (editor: Editor, section?: DomainSection) => void;
+  onOpen: (editor: Editor, section?: EditorSection) => void;
+  onSummary: () => void;
+  onRulerLimits: () => void;
   onClearSelection: () => void;
 }
 
 export function MapTools({
   task, mode, onChangeTool, domainName, hasLiege, selectedHexCount, onOpen, onClearSelection,
+  onSummary, onRulerLimits,
 }: MapToolsProps) {
   const brushing = mode === 'paint-select' || mode === 'paint-deselect';
   function tool(id: MapInteractionMode, label: string, disabled = false) {
@@ -81,17 +85,21 @@ export function MapTools({
             Inspect hexes
           </button>
           {tool('place-feature', 'Place feature')}
+          <button type="button" className="btn"
+            onClick={() => onOpen('inspector', selectedHexCount ? 'hex-features-section' : 'features-overview-section')}>
+            {selectedHexCount > 1 ? 'Outlands' : 'Features'}
+          </button>
         </>
       )}
       {(task === 'realms' || task === 'domains') && (
         <>
-          <button type="button" className="btn" onClick={() => onOpen('domains', 'overview')}>
+          <button type="button" className="btn" onClick={() => onOpen('domains', domainName ? 'domain-overview-section' : 'domain-create-section')}>
             Manage domains
           </button>
           {hasLiege ? (
             <button type="button" className="btn" onClick={() => {
               onChangeTool('paint-select');
-              onOpen('domains', 'transfer');
+              onOpen('domains', 'domain-transfer-section');
             }}>
               Select for transfer
             </button>
@@ -107,14 +115,24 @@ export function MapTools({
         </>
       )}
       {(task === 'population' || task === 'review') && (
-        <button type="button" className="btn"
-          onClick={() => onOpen('domains', task === 'population' ? 'demographics' : 'fiscal-ledger')}>
-          {!domainName ? 'Manage domains' : task === 'population' ? 'Domain population' : 'Domain ledger'}
-        </button>
+        <>
+          <button type="button" className="btn" onClick={onSummary}>Summary</button>
+          <button type="button" className="btn"
+            onClick={() => onOpen('domains', !domainName ? 'domain-create-section'
+              : task === 'population' ? 'domain-demographics-section' : 'domain-fiscal-ledger-section')}>
+            {!domainName ? 'Manage domains' : task === 'population' ? 'Domain population' : 'Domain ledger'}
+          </button>
+        </>
       )}
-      {task === 'population' && tool('place-mine', 'Place mine')}
+      {task === 'population' && (
+        <>
+          <button type="button" className="btn" disabled={!selectedHexCount}
+            onClick={() => onOpen('inspector', 'hex-demographics-section')}>Local population</button>
+          {tool('place-mine', 'Place mine')}
+        </>
+      )}
       {task === 'review' && (
-        <button type="button" className="btn" onClick={() => onOpen('rulers')}>Ruler limits</button>
+        <button type="button" className="btn" onClick={onRulerLimits}>Ruler limits</button>
       )}
       {task !== 'territory' && task !== 'settlements' && (
         <span className="map-target" title={domainName}>

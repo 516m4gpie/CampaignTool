@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   countEditedHexesAcrossLayers,
   createEmptyMultiscaleLayers,
@@ -57,6 +57,8 @@ import {
 import { AppTopbar } from './components/AppTopbar';
 import { MapViewControls } from './components/MapViewControls';
 import { WorkspaceBrowser } from './components/WorkspaceBrowser';
+import { PlanningSummary } from './components/PlanningSummary';
+import { focusSection } from './components/SectionNav';
 import { InspectorDrafts, useDraftState } from './components/inspectorDrafts';
 import { indexSettlements, scopeSettlements, type SettlementScope } from './components/SettlementScope';
 import { TerritoryControls } from './components/TerritoryControls';
@@ -142,6 +144,7 @@ import {
 } from './politics/politicsTypes';
 import {
   computeRulerSummaries,
+  evaluateDomainBaseMorale,
   createDefaultRulerRecord,
   isPoliticalOverlayMode,
   projectPoliticalMapGeometries,
@@ -474,6 +477,31 @@ export function App() {
     () => scopeSettlements(settlementIndex, settlementScope, feudalRealmNetwork),
     [settlementIndex, settlementScope, feudalRealmNetwork],
   );
+
+  const unclaimedSettlements = useMemo(() => {
+    let count = 0;
+    for (const info of settlementIndex.values()) if (!info.owningDomain) count++;
+    return count;
+  }, [settlementIndex]);
+  const domainRuler = activeDomain?.rulerId ? rulers.find((r) => r.id === activeDomain.rulerId) : undefined;
+  const activeLedger = activeDomain ? domainEconomies.get(activeDomain.id) : undefined;
+  const baseMoralePreview = useMemo(() => {
+    if (!activeDomain) return null;
+    const node = feudalRealmNetwork.byDomainId.get(activeDomain.id);
+    return evaluateDomainBaseMorale({
+      domain: activeDomain,
+      ruler: domainRuler ?? null,
+      liegeDomain: domains.find((d) => d.id === activeDomain.liegeDomainId) ?? null,
+      hasBarbarianOverlord: node?.hasBarbarianOverlord,
+      inActiveSenatorialRealm: node?.senatorialBenefitsActive,
+      monthlyDomainIncomeGp: activeLedger?.incomeForXpPurposesGp ?? 0,
+      totalStrongholdValueGp: activeLedger?.totalStrongholdValueGp ?? 0,
+      minimumStrongholdValueGp: activeLedger?.minimumStrongholdValueGp ?? 0,
+      garrisonRateGp: activeLedger?.fiscal.garrisonRateGp ?? 2,
+      freedomMoraleMod: domainDemographics.get(activeDomain.id)?.freedomMorale.moraleModifier ?? null,
+      politicsRules,
+    });
+  }, [activeDomain, domains, domainRuler, activeLedger, domainDemographics, feudalRealmNetwork, politicsRules]);
 
   const rulerSummaries = useMemo(() => {
     const domainNetIncomeById = new Map<
@@ -2498,7 +2526,7 @@ export function App() {
       viewportRef.current?.cancelGesture();
       setInteractionMode('select');
       setActiveDomainId(created.id);
-      setActiveDrawer('domains', parentId ? 'transfer' : 'overview');
+      setActiveDrawer('domains', parentId ? 'domain-transfer-section' : 'domain-overview-section');
       setShowDomainBorders(true);
       setStatusToast(`Created domain "${created.name}".`);
     },
@@ -3104,7 +3132,7 @@ export function App() {
 
   const handleOpenDomainsDrawer = useCallback((id?: string) => {
     if (id) handleSelectDomain(id);
-    setActiveDrawer('domains', 'overview');
+    setActiveDrawer('domains', 'domain-overview-section');
   }, [setActiveDrawer, handleSelectDomain]);
 
   const handleOpenRulersDrawer = useCallback((rulerId?: string | null) => {
@@ -3266,6 +3294,28 @@ export function App() {
     if (next === task) return;
     handleChangeTool('select');
     switchTask(next);
+    if ((next === 'review' || next === 'population') && !browserVisible && activeDrawer === 'none') {
+      toggleBrowser();
+    }
+  }
+
+  const pendingSummaryFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (pendingSummaryFocus.current && browserVisible) {
+      pendingSummaryFocus.current = false;
+      focusSection(document.getElementById('planning-summary'));
+    }
+  }, [browserVisible]);
+
+  function showSummary() {
+    if (browserVisible) return focusSection(document.getElementById('planning-summary'));
+    pendingSummaryFocus.current = true;
+    toggleBrowser();
+  }
+
+  function showRulerLimits() {
+    if (domainRuler) setActiveRulerId(domainRuler.id);
+    setActiveDrawer('rulers', rulers.length ? 'ruler-authority-section' : undefined);
   }
 
   const handleZoomOut = useCallback(() => viewportRef.current?.zoomOut(), []);
@@ -3297,6 +3347,31 @@ export function App() {
           key={`${campaignSessionId}-${task}`}
           task={task}
           territoryControls={territoryInBrowser && territoryControls}
+          taskSummary={(task === 'population' || task === 'review') && (
+            <PlanningSummary
+              review={task === 'review'}
+              campaign={campaignClock.workspaceMode === 'campaign'}
+              domains={domains}
+              domain={activeDomain}
+              network={feudalRealmNetwork}
+              demographics={domainDemographics}
+              region={regionalDemographics}
+              ledger={activeLedger}
+              morale={baseMoralePreview}
+              ruler={domainRuler && rulerSummaries.get(domainRuler.id)}
+              rulerName={domainRuler?.name}
+              seatName={activeDomain?.seatSettlementId
+                ? settlementIndex.get(activeDomain.seatSettlementId)?.settlement.name : undefined}
+              unclaimed={unclaimedSettlements}
+              selectedCount={selectedCoords.length}
+              onSelect={handleSelectDomain}
+              onOpen={setActiveDrawer}
+              onRoster={(domainId) => handleOpenSettlementRoster(
+                domainId ? { kind: 'direct', domainId } : { kind: 'unclaimed' },
+              )}
+              onRulerLimits={showRulerLimits}
+            />
+          )}
           activeDrawer={activeDrawer}
           onToggleDrawer={handleToggleDrawer}
           domains={domains}
@@ -3327,6 +3402,8 @@ export function App() {
         hasLiege={!!activeDomain && !!feudalRealmNetwork.byDomainId.get(activeDomain.id)?.liegeDomainId}
         selectedHexCount={selectedHexKeys.size}
         onOpen={setActiveDrawer}
+        onSummary={showSummary}
+        onRulerLimits={showRulerLimits}
         onClearSelection={handleClearSelection}
       />
 
@@ -3823,6 +3900,7 @@ export function App() {
 
         {panel === 'clock' && liveWorldSnapshot && (
           <CampaignClockPanel
+            sectionRequest={sectionRequest}
             clock={campaignClock}
             liveSnapshot={liveWorldSnapshot}
             domains={domains}
@@ -3846,6 +3924,7 @@ export function App() {
 
         {panel === 'monthly_turn' && (
           <MonthlyTurnPanel
+            sectionRequest={sectionRequest}
             campaignName={campaignName}
             clock={campaignClock}
             domains={domains}
@@ -3869,6 +3948,7 @@ export function App() {
 
         {panel === 'rulers' && (
           <RulersPanel
+            sectionRequest={sectionRequest}
             rulers={rulers}
             domains={domains}
             realmNetwork={feudalRealmNetwork}
@@ -3885,6 +3965,7 @@ export function App() {
 
         {panel === 'domains' && (
           <DomainsPanel
+            baseMoralePreview={baseMoralePreview}
             onOpenRoster={handleOpenSettlementRoster}
             onInspect={handleEntityClick}
             onSetSeat={handleSetDomainSeat}
@@ -3941,6 +4022,7 @@ export function App() {
 
         {panel === 'inspector' && (
           <HexInspectorPanel
+            sectionRequest={sectionRequest}
             settlementIndex={settlementIndex}
             onSetSeat={handleSetDomainSeat}
             onOpenRoster={handleOpenSettlementRoster}

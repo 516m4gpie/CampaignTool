@@ -1,6 +1,8 @@
 import { HexSettlementsSection } from './SettlementInspector';
+import { SectionNav, focusSection } from './SectionNav';
+import type { SectionRequest } from './workspaceNavigation';
 import type { SettlementInfo } from './SettlementScope';
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
   TERRAIN_BY_ID,
   addTagsToHex,
@@ -62,6 +64,7 @@ import {
 } from './WorldEntitiesSection';
 
 interface HexInspectorPanelProps {
+  sectionRequest?: SectionRequest;
   activeResolution: HexResolutionMiles;
   hexLayers: MultiscaleHexLayers;
   settlements: readonly SettlementRecord[];
@@ -141,6 +144,7 @@ interface HexInspectorPanelProps {
 }
 
 export const HexInspectorPanel = memo(function HexInspectorPanel({
+  sectionRequest,
   activeResolution,
   hexLayers,
   settlements,
@@ -262,6 +266,20 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
 
   const selectedSettlement = selectedEntity?.kind === 'settlement'
     ? singleHexSettlements.find((s) => s.id === selectedEntity.id) : undefined;
+  const selectedSite = selectedEntity?.kind === 'feature' ? singleHexFeatures.find((f) => f.id === selectedEntity.id)
+    : selectedEntity?.kind === 'mine' ? mines.find((m) => m.id === selectedEntity.id) : undefined;
+  useLayoutEffect(() => {
+    if (sectionRequest || !selectedEntity) return;
+    if (selectedEntity.kind === 'settlement') {
+      focusSection(document.getElementById('hex-settlements-section'));
+      return;
+    }
+    // Imported IDs can contain characters that have special meaning in selectors.
+    const attr = selectedEntity.kind === 'mine' ? 'data-mine-id' : 'data-feature-id';
+    const cards = document.querySelectorAll<HTMLElement>(`#hex-inspector-panel [${attr}]`);
+    const target = Array.from(cards).find((card) => card.getAttribute(attr) === selectedEntity.id);
+    if (target) focusSection(target);
+  }, [selectedEntity, sectionRequest]);
 
   const { layerCounts, totalCivilized6mi, totalUncivDomains6mi } = useMemo(() => {
     const counts = countEditedHexesAcrossLayers(hexLayers);
@@ -315,7 +333,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
       <div className="drawer-header">
         <div>
           <h2 id="inspector-heading" className="drawer-title">
-            {selectedSettlement ? selectedSettlement.name : isSingle && singleView
+            {selectedSettlement ? selectedSettlement.name : selectedSite ? selectedSite.name : isSingle && singleView
               ? `Hex (${singleView.coord.q}, ${singleView.coord.r})`
               : selectedCoords.length > 1
                 ? `${selectedCoords.length} Hexes Selected`
@@ -340,6 +358,20 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
         </button>
       </div>
 
+      <SectionNav label="Inspector sections" request={sectionRequest} items={selectedCoords.length ? [
+        ['hex-demographics-section', 'Population'],
+        ['hex-land-value-section', 'Land value'],
+        ['hex-political-ownership-section', 'Ownership'],
+        isSingle && ['hex-settlements-section', 'Settlements'],
+        isSingle && !!onAddMineOnHex && !!onUpdateMine && !!onDeleteMine && ['hex-mines-section', 'Mines'],
+        (isSingle || (!!imageSize && !!onAddGeneratedFeatures)) && ['hex-features-section', 'Features'],
+        ['hex-notes-section', 'Tags & notes'],
+      ] : [
+        ['regional-demographics-section', 'Population'],
+        ['features-overview-section', 'Features'],
+        ['feature-types-section', 'Types'],
+        !!onToggleShowMines && ['mines-overview-section', 'Mines'],
+      ]} />
       <div className="drawer-body">
         <div className="inspector-action-strip">
           <button
@@ -917,7 +949,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
             )}
 
             {!isSingle && imageSize && onAddGeneratedFeatures && (
-              <section className="drawer-section">
+              <section id="hex-features-section" className="drawer-section">
                 <div className="field-label-row">
                   <h3 className="section-heading">Geographical Features (Bulk)</h3>
                   <button
@@ -977,7 +1009,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
             )}
 
             {/* Custom Tags */}
-            <section className="drawer-section">
+            <section className="drawer-section" id="hex-notes-section">
               <h3 className="section-heading">Custom Tags</h3>
               <div className="tag-add-row">
                 <label htmlFor="hex-tag-input" className="visually-hidden">

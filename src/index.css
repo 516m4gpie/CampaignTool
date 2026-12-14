@@ -383,6 +383,50 @@ body,
   scrollbar-width: thin;
 }
 
+.task-list,
+.map-tools,
+.section-nav {
+  min-width: 0;
+  scroll-padding-inline: 8px;
+  overscroll-behavior-inline: contain;
+}
+
+.task-list .task,
+.section-nav > button {
+  flex: none;
+}
+
+.section-nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 6px 12px;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.section-nav .btn {
+  min-height: 26px;
+  background: transparent;
+}
+
+.task:focus-visible,
+.browser-name:focus-visible,
+.tree-toggle:focus-visible,
+.seg-btn:focus-visible,
+.controls-drawer :is(summary, .link-btn):focus-visible {
+  outline: 2px solid var(--accent-brass-hover);
+  outline-offset: -2px;
+}
+
+.drawer-body [tabindex="-1"]:focus {
+  outline: 1px solid var(--accent-brass);
+  outline-offset: -1px;
+  scroll-margin-block: 8px;
+}
+
 .task {
   padding: 10px clamp(10px, 1.6vw, 26px) 8px;
   font: inherit;
@@ -427,6 +471,65 @@ body,
 .campaign-browser:not([hidden]) {
   display: flex;
   flex-direction: column;
+}
+
+.campaign-browser:has(.planning-summary) {
+  width: 282px;
+}
+
+.planning-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.planning-summary .drawer-section {
+  gap: 7px;
+}
+
+.planning-summary .field-hint {
+  margin: 0;
+}
+
+.planning-summary .field-label {
+  color: var(--text-secondary);
+}
+
+.planning-summary .btn {
+  white-space: normal;
+  min-height: 26px;
+}
+
+.planning-metrics {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.planning-metrics > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.planning-metrics dt {
+  color: var(--text-secondary);
+}
+
+.planning-metrics dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 600;
+}
+
+#domain-demographics-section > .section-title-row,
+#domain-fiscal-ledger-section > .section-title-row {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .campaign-browser .drawer-body > * {

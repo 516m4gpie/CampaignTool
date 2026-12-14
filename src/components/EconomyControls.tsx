@@ -249,7 +249,7 @@ export function HexLandValueSection({
   return (
     <section id="hex-land-value-section" className="drawer-section">
       <div className="field-label-row">
-        <h3 className="section-heading">Land Value (RULES.md §3.2)</h3>
+        <h3 className="section-heading">Local land value (RULES.md §3.2)</h3>
         <span
           id="hex-effective-lv-badge"
           className={`domain-pill ${
@@ -520,7 +520,7 @@ export function DomainFiscalLedgerSection({
   return (
     <section id="domain-fiscal-ledger-section" className="control-section">
       <div className="section-title-row">
-        <h3 className="section-heading">Monthly Fiscal Ledger (gp/mo)</h3>
+        <h3 className="section-heading">{domain.name} · Monthly ledger (gp)</h3>
         <button
           id="toggle-domain-fiscal-settings-btn"
           type="button"
@@ -532,6 +532,9 @@ export function DomainFiscalLedgerSection({
         </button>
       </div>
 
+      <p className="field-hint">
+        This ledger includes tribute received and paid. Vassal treasuries are separate.
+      </p>
       {/* Configurable Domain Fiscal Settings */}
       {settingsExpanded && (
         <div id="domain-fiscal-settings-box" className="demo-subbox fiscal-settings-box">

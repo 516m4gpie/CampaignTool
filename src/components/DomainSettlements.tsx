@@ -19,7 +19,7 @@ export function DomainSettlements({
   const seat = settlements.find((s) => s.id === domain.seatSettlementId);
   const directIds = new Set(summary.directSettlementIds);
   return (
-    <section className="control-section" aria-label="Domain settlements">
+    <section className="control-section" aria-label="Domain settlements" id="domain-settlements-section">
       <div className="action-row">
         <button type="button" className="btn btn-xs"
           onClick={() => onRoster({ kind: 'direct', domainId: domain.id })}>

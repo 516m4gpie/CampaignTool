@@ -929,7 +929,7 @@ export function HexMinesSection({
     <section className="drawer-section" id="hex-mines-section">
       <div className="field-label-row">
         <h3 className="section-heading">
-          Mines &amp; Quarries ({hexMines.length})
+          Mines &amp; quarries on this hex · {hexMines.length}
         </h3>
       </div>
 

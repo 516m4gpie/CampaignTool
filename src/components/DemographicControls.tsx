@@ -1576,7 +1576,7 @@ export function HexDemographicsSection({
     return (
       <section id="hex-demographics-section" className="drawer-section">
         <div className="field-label-row">
-          <h3 className="section-heading">Demographics (Bulk Edit)</h3>
+          <h3 className="section-heading">Population · {selectedCoords.length} selected hexes</h3>
           <span className="domain-pill domain-pill--enabled">
             {Math.round(totalRural).toLocaleString()} fam
           </span>
@@ -1862,7 +1862,7 @@ export function HexDemographicsSection({
   return (
     <section id="hex-demographics-section" className="drawer-section">
       <div className="field-label-row">
-        <h3 className="section-heading">Demographics &amp; Serfdom</h3>
+        <h3 className="section-heading">Local population &amp; serfdom</h3>
         <span
           id="hex-pop-cap-pill"
           className={`domain-pill ${
@@ -1881,6 +1881,11 @@ export function HexDemographicsSection({
         </span>
       </div>
 
+      {activeResolution < 6 && !hasDirectDemoOverride && (
+        <p className="field-hint">
+          No local population override. This hex inherits population from coarser hexes where available.
+        </p>
+      )}
       {hasDirectDemoOverride && (
         <div className="field-label-row">
           <span className="field-hint">
@@ -1900,7 +1905,7 @@ export function HexDemographicsSection({
       {/* Inspectable Carrying Capacity & Override Card */}
       <div className="revenue-summary-box" aria-label="Hex rural carrying capacity breakdown">
         <div className="revenue-summary-row">
-          <span>Rural families / Est. persons</span>
+          <span>Effective rural families / Est. persons</span>
           <strong id="hex-rural-pop-readout" className="mono-value">
             {Math.round(inspection.totalRuralFamilies).toLocaleString()} fam (~
             {Math.round(inspection.estimatedRuralPersons).toLocaleString()} pers)

@@ -19,6 +19,7 @@ type NamedRecord = { id: string; name: string };
 
 interface WorkspaceBrowserProps extends SettlementScopeProps {
   territoryControls: React.ReactNode;
+  taskSummary: React.ReactNode;
   task: Task;
   activeDrawer: ActiveDrawer;
   onToggleDrawer: (drawer: Editor) => void;
@@ -41,7 +42,7 @@ interface WorkspaceBrowserProps extends SettlementScopeProps {
 const PAGE_SIZE = 50;
 
 export const WorkspaceBrowser = memo(function WorkspaceBrowser({
-  territoryControls,
+  territoryControls, taskSummary,
   task, activeDrawer, onToggleDrawer, domains, network, domainSummaries,
   rulers, directory, onScope, features, mines, activeDomainId, activeRulerId, selectedEntity,
   onOpenDomain, onOpenRuler, onSelectEntity, onFocusDomain, onFocusRealm, onFocusEntity,
@@ -71,10 +72,11 @@ export const WorkspaceBrowser = memo(function WorkspaceBrowser({
   return (
     <>
       <div className="drawer-header">
-        <h2 className="drawer-title">Campaign browser</h2>
+        <h2 className="drawer-title">{taskSummary ? TASKS[task].label : 'Campaign browser'}</h2>
       </div>
       <div className="drawer-body">
         {territoryControls}
+        {taskSummary}
         <nav className="editor-links" aria-label="Editors">
           {([
             ['domains', 'Domains', domains.length, 'domains-panel'],
