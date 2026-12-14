@@ -1,4 +1,4 @@
-import { memo, type ChangeEvent, type RefObject } from 'react';
+import { memo, type ChangeEvent } from 'react';
 import {
   formatCampaignDate,
   type CampaignClockState,
@@ -24,10 +24,8 @@ export interface AppTopbarProps {
   localMaps: readonly LocalReferenceMapEntry[];
   selectedLocalUrl: string;
   onSelectLocalMap: (event: ChangeEvent<HTMLSelectElement>) => void;
-  mapFileInputRef: RefObject<HTMLInputElement | null>;
-  campaignFileInputRef: RefObject<HTMLInputElement | null>;
-  onMapFileInputChange: (event: ChangeEvent<HTMLInputElement>) => void;
-  onCampaignFileInputChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onOpenMap: () => void;
+  onImport: () => void;
   campaignClock: CampaignClockState;
   activeDrawer: ActiveDrawer;
   onToggleDrawer: (drawer: Editor) => void;
@@ -44,7 +42,7 @@ export interface AppTopbarProps {
 
 export const AppTopbar = memo(function AppTopbar({
   mapImage, fileStatus, localMaps, selectedLocalUrl, onSelectLocalMap,
-  mapFileInputRef, campaignFileInputRef, onMapFileInputChange, onCampaignFileInputChange,
+  onOpenMap, onImport,
   campaignClock, activeDrawer, onToggleDrawer, onSwitchWorkspaceMode,
   onAdvanceDays, onAdvanceMonths, isLoading, onSaveCampaignFile,
   canUndo, canRedo, onUndo, onRedo,
@@ -63,12 +61,12 @@ export const AppTopbar = memo(function AppTopbar({
           </button>
           <button type="button" id="topbar-load-json-btn" className="btn"
             popoverTarget="file-menu" popoverTargetAction="hide"
-            onClick={() => campaignFileInputRef.current?.click()}>
+            onClick={onImport}>
             Load campaign JSON…
           </button>
           <button type="button" className="btn"
             popoverTarget="file-menu" popoverTargetAction="hide"
-            onClick={() => mapFileInputRef.current?.click()}>
+            onClick={onOpenMap}>
             Open map image…
           </button>
           <button
@@ -79,7 +77,7 @@ export const AppTopbar = memo(function AppTopbar({
             className={`btn${activeDrawer === 'setup' ? ' btn-toggled' : ' btn-primary'}`}
             aria-expanded={activeDrawer === 'setup'}
             aria-controls="map-setup-panel"
-            title="Upload map(s), generate/detect hex grid, and configure campaign toggles"
+            title="Open maps, generate or detect a hex grid, and configure campaign rules"
             onClick={() => onToggleDrawer('setup')}
           >
             Map Setup
@@ -131,23 +129,6 @@ export const AppTopbar = memo(function AppTopbar({
       </div>
 
       <nav className="topbar-controls" aria-label="Campaign controls">
-        <input
-          ref={mapFileInputRef}
-          id="map-file-input"
-          type="file"
-          accept="image/*"
-          hidden
-          onChange={onMapFileInputChange}
-        />
-        <input
-          ref={campaignFileInputRef}
-          id="campaign-file-input"
-          type="file"
-          accept=".json,application/json"
-          hidden
-          onChange={onCampaignFileInputChange}
-        />
-
         <button
           type="button"
           className={`btn${activeDrawer === 'settings' ? ' btn-toggled' : ''}`}

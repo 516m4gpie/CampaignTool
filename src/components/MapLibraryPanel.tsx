@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CampaignMapReference } from '../persistence/campaignFile';
-import { matchesMap, type MapImageInfo } from '../persistence/mapImageStore';
+import { matchesChosenMap, type MapImageInfo } from '../persistence/mapImageStore';
 import type { useMapLibrary } from '../persistence/useMapLibrary';
 
 interface MapLibraryProps {
@@ -24,8 +24,8 @@ export function MapLibraryPanel({ library, reference, onOpen, onPair, detecting,
   const [confirmId, setConfirmId] = useState('');
   const [estimate, setEstimate] = useState('');
   const selected = items.find((item) => item.id === selectedId);
-  const canSave = active && !active.id && active.file.name === reference.fileName && !ambiguous &&
-    active.width === reference.width && active.height === reference.height;
+  const canSave = active && !active.id && !ambiguous &&
+    matchesChosenMap(reference, active.file.name, active.width, active.height);
   const busy = saving || removing || loading;
 
   useEffect(() => {
@@ -52,7 +52,7 @@ export function MapLibraryPanel({ library, reference, onOpen, onPair, detecting,
           Refresh list
         </button>
       </div>
-      <p className="field-hint">Maps stay in this browser profile. Keep the originals with your JSON backups. {estimate}</p>
+      <p className="field-hint">These copies stay in this browser profile. Keep the originals with your JSON backups. {estimate}</p>
       <div role="status" id="map-library-status">
         {saving ? 'Saving map…' : active?.id ? 'Active map saved in this browser.' :
           active ? 'Active map is open in memory only.' : null}
@@ -87,7 +87,8 @@ export function MapLibraryPanel({ library, reference, onOpen, onPair, detecting,
                   <div role="alert">
                     Remove “{selected.name}” from this browser? The campaign and original file will stay intact.
                     {selected.id === active?.id && ' The open image will stay visible in this tab.'}
-                    {matchesMap(selected, reference) && ' This matches the saved reference. You may need to reopen the original after a reload.'}
+                    {matchesChosenMap(reference, selected.name, selected.width, selected.height) &&
+                      ' This matches the saved reference. You may need to reopen the original after a reload.'}
                   </div>
                   <div className="action-row">
                     <button type="button" className="btn btn-xs btn-danger" disabled={busy} id="confirm-remove-map"

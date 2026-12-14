@@ -1,4 +1,4 @@
-import type { CampaignMapReference } from './campaignFile';
+import { evaluateMapReferenceMatch, type CampaignMapReference } from './campaignFile';
 
 export interface MapImageInfo {
   id: string;
@@ -20,6 +20,12 @@ export interface MapImageStore {
 
 export function matchesMap(info: MapImageInfo, ref: CampaignMapReference): boolean {
   return info.name === ref.fileName && info.width === ref.width && info.height === ref.height;
+}
+
+// Only use a basename or partial legacy reference for a file the user chose.
+// Automatic matching of imported documents still requires a full exact match.
+export function matchesChosenMap(ref: CampaignMapReference, name: string, width: number, height: number) {
+  return evaluateMapReferenceMatch(ref, { name, width, height, source: 'file' }).status === 'matched';
 }
 
 function validInfo(value: MapImageInfo): boolean {

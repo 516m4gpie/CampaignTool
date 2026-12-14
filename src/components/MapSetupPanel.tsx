@@ -10,7 +10,7 @@ import {
   type HexOrientation,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
-import type { LoadedMapImage, LocalReferenceMapEntry } from '../map/imageLoader';
+import { supportsLocalReferenceMaps, type LoadedMapImage, type LocalReferenceMapEntry } from '../map/imageLoader';
 import {
   ACKS_II_DEFAULT_GROWTH_LIMITS,
   C1028_DEFAULT_GROWTH_LIMITS,
@@ -30,6 +30,7 @@ interface MapSetupPanelProps {
   mapImage: LoadedMapImage;
   library: ReturnType<typeof useMapLibrary>;
   reference: CampaignMapReference;
+  onReattach?: () => void;
   onOpenBrowserMap: (info: MapImageInfo) => void;
   onPairBrowserMap: (info: MapImageInfo) => void;
   localMaps: readonly LocalReferenceMapEntry[];
@@ -67,6 +68,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
   mapImage,
   library,
   reference,
+  onReattach,
   onOpenBrowserMap,
   onPairBrowserMap,
   localMaps,
@@ -163,7 +165,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
         <div>
           <h2 className="drawer-title">Map Setup &amp; Campaign</h2>
           <p className="drawer-subtitle">
-            Upload map(s), generate the hex grid, and set campaign rules
+            Open maps, align the hex grid and set campaign rules
           </p>
         </div>
         <button
@@ -217,9 +219,22 @@ export const MapSetupPanel = memo(function MapSetupPanel({
               </span>
             </div>
             <div className="field-hint">
-              {mapImage.name} ({mapImage.source})
+              {mapImage.name}
             </div>
           </div>
+
+          {onReattach && (
+            <div className="lv-summary-box map-library" id="setup-expected-map">
+              <strong>Saved map · {reference.fileName || 'Original image'}
+                {reference.width > 0 && reference.height > 0 && ` (${reference.width} × ${reference.height} px)`}
+              </strong>
+              <p className="field-hint">
+                Reattach the original to keep the saved coordinates and calibration. Opening a different map replaces the reference.
+              </p>
+              <button type="button" className="btn btn-primary btn-xs" onClick={onReattach}
+                id="setup-reattach-map-btn">Reattach map…</button>
+            </div>
+          )}
 
           <div className="action-row">
             <button
@@ -235,7 +250,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
               type="button"
               className="btn btn-xs"
               disabled={isDetectingGrid}
-              title="Upload the paired hexmap/hexless image to detect the exact grid automatically"
+              title="Use a second image for grid detection without saving it or switching maps"
               onClick={() => pairMapInputRef.current?.click()}
             >
               Open paired hexmap…
@@ -245,12 +260,14 @@ export const MapSetupPanel = memo(function MapSetupPanel({
           <MapLibraryPanel library={library} reference={reference} onOpen={onOpenBrowserMap}
             onPair={onPairBrowserMap} detecting={isDetectingGrid} loading={isLoadingMap} />
 
-          {localMaps.length > 0 && (
-            <div className="field-block">
-              <label htmlFor="setup-local-map-select">
-                Or switch discovered map in <code>references/</code>
-              </label>
-              <select
+          {supportsLocalReferenceMaps() && (
+            <div className="lv-summary-box" id="setup-local-references">
+              <strong>Local folder · <code>references/</code></strong>
+              <p className="field-hint">
+                The local server reads these files directly. Add images to the folder and reload to find them here.
+              </p>
+              {localMaps.length > 0 && <select
+                aria-label="Local reference maps"
                 id="setup-local-map-select"
                 className="select-input"
                 value={selectedLocalUrl}
@@ -264,7 +281,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
                     {entry.name}
                   </option>
                 ))}
-              </select>
+              </select>}
             </div>
           )}
         </section>
@@ -283,7 +300,7 @@ export const MapSetupPanel = memo(function MapSetupPanel({
           </div>
 
           <p className="field-hint">
-            Upload a hexmap (or pair a hexless + hexmap version) for automatic grid detection, or
+            Open a hexmap (or pair a hexless + hexmap version) for automatic grid detection, or
             calibrate directly onto a hexless map.
           </p>
 
@@ -533,12 +550,12 @@ export const MapSetupPanel = memo(function MapSetupPanel({
         <section className="drawer-section">
           <h3 className="section-heading">4. Save &amp; Load Campaign File</h3>
           <p className="field-hint">
-            Autosave uses this browser (schema v{CAMPAIGN_SCHEMA_VERSION}). A warning appears
-            if it fails or pauses. Export JSON for a portable backup and keep the map image separately.
+            Autosave keeps one campaign in this browser (schema v{CAMPAIGN_SCHEMA_VERSION}).
+            Export the current campaign before loading another.
           </p>
           <p className="field-hint">
-            All map hexes, settlements, strongholds, domains, demographics, and mines save to a
-            portable <code>.c1028.json</code> file independent of original map images.
+            To move a campaign, copy the <code>.c1028.json</code> file and the original images.
+            Load the JSON first, then reattach the map and check the grid.
           </p>
           <div className="action-row">
             <button

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadImageFromFile, type LoadedMapImage, type LocalReferenceMapEntry } from '../map/imageLoader';
-import { readStoredCampaignRevision, type CampaignMapReference } from './campaignFile';
-import { describeMap, mapImageStore, matchesMap, type MapImageInfo } from './mapImageStore';
+import { hasSavedMapReference, readStoredCampaignRevision, type CampaignMapReference } from './campaignFile';
+import { describeMap, mapImageStore, matchesChosenMap, matchesMap, type MapImageInfo } from './mapImageStore';
 
 const CHOICE_KEY = 'c1028.map-choice.v1';
 
@@ -31,8 +31,9 @@ export function matchBrowserMap(
 ): MapImageInfo | LocalReferenceMapEntry | 'ambiguous' | null {
   if (choice === 'local') return local;
   if (choice === 'missing') return null;
+  if (choice) return items.find((item) =>
+    item.id === choice.id && matchesChosenMap(ref, item.name, item.width, item.height)) ?? null;
   const matches = items.filter((item) => matchesMap(item, ref));
-  if (choice) return matches.find((item) => item.id === choice.id) ?? null;
   if (matches.length > 1 || (local && matches.length)) return 'ambiguous';
   return matches[0] ?? local;
 }
@@ -78,7 +79,7 @@ export function useMapLibrary(
   const writes = useRef(0);
 
   useEffect(() => {
-    if (!storage || !revision || !reference.fileName) return;
+    if (!storage || !revision || !hasSavedMapReference(reference)) return;
     try {
       if (readStoredCampaignRevision(storage) !== revision) return;
       storage.setItem(CHOICE_KEY, JSON.stringify({ ...reference, revision, choice }));

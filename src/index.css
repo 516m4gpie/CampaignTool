@@ -70,6 +70,119 @@ body,
   user-select: none;
 }
 
+.campaign-start {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: clamp(16px, 5vw, 72px);
+  background: radial-gradient(ellipse at 34% 50%, #30332f, var(--bg-desk) 74%);
+}
+
+.start-sheet {
+  display: grid;
+  grid-template-columns: 43% 1fr;
+  width: min(840px, 100%);
+  margin: auto;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-bar);
+  box-shadow: 0 20px 70px #0006;
+}
+
+.start-chart {
+  position: relative;
+  background: var(--accent-brass);
+}
+
+.start-chart canvas,
+.start-chart::after {
+  position: absolute;
+  inset: 0;
+}
+
+.start-chart canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 35% 88%;
+}
+
+.start-chart::after {
+  content: '';
+  outline: 3px double #4c3b2a99;
+  outline-offset: -12px;
+  box-shadow: inset 0 0 48px #4c3b2a40;
+}
+
+.start-content {
+  min-width: 0;
+  padding: clamp(24px, 5vw, 54px);
+  color: var(--text-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.start-content p {
+  margin: 0;
+}
+
+.start-edition {
+  font: 600 12px var(--font-mono);
+  letter-spacing: 0.15em;
+  color: var(--accent-brass);
+}
+
+.start-content h1 {
+  margin: 10px 0;
+  color: var(--text-primary);
+  font: 500 clamp(30px, 4vw, 44px)/1.1 var(--font-serif);
+}
+
+.start-actions {
+  display: grid;
+  gap: 9px;
+  margin: 24px 0;
+}
+
+.start-actions .btn {
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 12px 16px;
+  font-size: 14px;
+  white-space: normal;
+}
+
+.start-actions svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.start-note {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 16px;
+  font-size: 12px;
+}
+
+.start-note strong {
+  color: var(--text-primary);
+}
+
+.start-note p {
+  margin-top: 6px;
+}
+
+.start-content .start-error {
+  color: #ffb6a9;
+  margin-bottom: 12px;
+}
+
 .topbar {
   height: var(--topbar-height);
   flex: 0 0 var(--topbar-height);
@@ -2784,6 +2897,14 @@ body,
 }
 
 @media (max-width: 720px) {
+  .start-sheet {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .start-chart {
+    height: clamp(90px, 20vh, 180px);
+  }
+
   .workspace {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto;

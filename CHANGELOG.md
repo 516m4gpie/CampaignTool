@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — Hosted first run and campaign transfer
+
+- Open a map, import JSON or try the sample on first visit. Existing saves and recovery warnings open directly in the editor.
+- Reattach missing images without replacing the saved reference or recalibrating. Distinguish the browser library from local reference files and document transfers in both directions.
+
 ## Unreleased — Browser map library
 
 - Restore primary map files on reload and resolve duplicate names in Map Setup. Keep saved campaigns portable at schema v11.

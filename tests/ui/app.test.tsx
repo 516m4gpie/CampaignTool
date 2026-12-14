@@ -1344,19 +1344,56 @@ describe('campaign sessions', () => {
     expect(unload.defaultPrevented).toBe(true);
   });
 
-  it('opens the sample and a selected file on Pages without requesting local maps', async () => {
+  it('opens a file from the Pages start screen without a blank save or local discovery', async () => {
     vi.stubEnv('MODE', 'pages');
     const map = image('chosen.png');
     const decode = vi.spyOn(imageLoader, 'loadImageFromFile').mockResolvedValue(map);
     render(<App />);
-    expect(input('sample-map-notice').textContent).toContain('Open map image');
-    expect(input('sample-map-notice').textContent).not.toContain('references/');
+    const pick = vi.spyOn(input('map-file-input'), 'click');
+    fireEvent.click(screen.getByRole('button', { name: 'Open map' }));
+    expect(pick).toHaveBeenCalledOnce();
+    fireEvent(window, new Event('pagehide'));
+    expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBeNull();
     const file = new File([], map.name);
     await act(async () => chooseFile('map-file-input', file));
     expect(decode).toHaveBeenCalledWith(file);
     expect(input('map-name-label').textContent).toBe(map.name);
+    expect(input('start-title')).toBeNull();
     expect(flush().mapReference).toEqual({ fileName: map.name, width: 800, height: 600 });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps an invalid import recoverable and lets Try sample supersede a slow drop', async () => {
+    vi.stubEnv('MODE', 'pages');
+    const { container } = render(<App />);
+    const pick = vi.spyOn(input('campaign-file-input'), 'click');
+    fireEvent.click(screen.getByRole('button', { name: 'Import campaign' }));
+    expect(pick).toHaveBeenCalledOnce();
+    await load('{');
+    expect(screen.getByRole('alert')).toBeTruthy();
+    const late = image('late.png');
+    const pending = deferred<LoadedMapImage>();
+    const decode = vi.spyOn(imageLoader, 'loadImageFromFile').mockReturnValue(pending.promise);
+    fireEvent.drop(container.querySelector('.campaign-start')!, {
+      dataTransfer: { files: [new File(['A'], late.name)] },
+    });
+    expect(decode).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Try sample' }));
+    await act(async () => pending.resolve(late));
+    expect(late.revoke).toHaveBeenCalledOnce();
+    expect(input('sample-map-notice').textContent).toContain('Open map image');
+    expect(input('sample-map-notice').textContent).not.toContain('references/');
+    expect(flush().mapReference.fileName).toBeNull();
+  });
+
+  it('keeps recovery controls reachable instead of hiding a damaged save behind onboarding', async () => {
+    vi.stubEnv('MODE', 'pages');
+    window.localStorage.setItem(CAMPAIGN_STORAGE_KEY, '{');
+    await act(async () => { render(<App />); });
+    expect(input('start-title')).toBeNull();
+    expect(input('autosave-banner').dataset.state).toBe('paused-recovery');
+    fireEvent(window, new Event('pagehide'));
+    expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBe('{');
   });
 
   describe('browser map library', () => {
@@ -1383,6 +1420,68 @@ describe('campaign sessions', () => {
       vi.spyOn(mapImageStore, 'touch').mockResolvedValue(undefined);
       vi.spyOn(imageLoader, 'loadImageFromFile').mockImplementation(async (f) => image(f.name));
     }
+
+    it('moves a local save to Pages, checks reattachment, reloads and exports it back', async () => {
+      catalog();
+      const doc = saved();
+      doc.mapReference = { ...ref, fileName: 'west/realm.png' };
+      doc.grid.originX = 184.5;
+      const local = start(doc);
+      await openDrawer('open-map-setup-btn');
+      expect(input('setup-local-references').textContent).toContain('references/');
+      const download = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:campaign');
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      async function exportCampaign() {
+        fireEvent.click(input('topbar-save-json-btn'));
+        return (download.mock.calls.at(-1)![0] as Blob).text();
+      }
+      const exported = await exportCampaign();
+      local.unmount();
+      window.localStorage.clear();
+
+      vi.stubEnv('MODE', 'pages');
+      const hosted = render(<App />);
+      await act(async () => {
+        fireEvent.drop(input('start-title'), { dataTransfer: {
+          files: [new File([exported], 'save.c1028.json', { type: 'application/json' })],
+        } });
+      });
+      expect(input('map-reference-mismatch-notice').textContent).toContain('west/realm.png');
+      await openDrawer('open-map-setup-btn');
+      expect(input('setup-local-references')).toBeNull();
+      expect(input('map-library')).toBeTruthy();
+      const pick = vi.spyOn(input('reattach-map-input'), 'click');
+      fireEvent.click(input('setup-reattach-map-btn'));
+      expect(pick).toHaveBeenCalledOnce();
+      const wrong = { ...image(entry.name), width: 801 };
+      vi.mocked(imageLoader.loadImageFromFile).mockResolvedValueOnce(wrong);
+      await act(async () => chooseFile('reattach-map-input', file()));
+      expect(wrong.revoke).toHaveBeenCalledOnce();
+      expect(input('error-banner').textContent).toContain('does not match');
+      expect(mapImageStore.put).not.toHaveBeenCalled();
+      expect(flush().mapReference).toEqual(doc.mapReference);
+      await act(async () => chooseFile('reattach-map-input', file()));
+      await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
+      expect(input('setup-expected-map')).toBeNull();
+      expect(input('map-reference-mismatch-notice')).toBeNull();
+      hosted.unmount();
+      const restored = render(<App />);
+      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
+      expect(input('start-title')).toBeNull();
+      const returned = await exportCampaign();
+      const normalize = (raw: string) => ({ ...JSON.parse(raw), updatedAt: null });
+      expect(normalize(returned)).toEqual(normalize(exported));
+      restored.unmount();
+
+      vi.unstubAllEnvs();
+      window.localStorage.clear();
+      vi.spyOn(imageLoader, 'fetchLocalReferenceMaps').mockResolvedValue([{ name: 'west/realm.png', url: '/west' }]);
+      vi.spyOn(imageLoader, 'loadImageFromUrl').mockResolvedValue({ ...image('west/realm.png'), source: 'local-reference' });
+      render(<App />);
+      await load(returned);
+      expect(input('map-name-label').textContent).toBe('west/realm.png');
+      expect(normalize(await exportCampaign())).toEqual(normalize(exported));
+    });
 
     it('saves original bytes after validation and restores the chosen copy only for this autosave', async () => {
       catalog(entry);

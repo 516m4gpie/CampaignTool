@@ -214,6 +214,8 @@ export function createCampaignAutosaveController({
 }
 
 interface UseCampaignAutosaveArgs {
+  /** The hosted welcome screen has no campaign edits to save yet. */
+  enabled?: boolean;
   storage: Storage | null;
   initialFailures: CampaignStorageReadFailure[];
   initialRevision: string | null;
@@ -247,6 +249,7 @@ export interface CampaignAutosaveControls {
  * - flushes pending saves synchronously on tab hide/close/reload.
  */
 export function useCampaignAutosave({
+  enabled = true,
   storage,
   initialFailures,
   initialRevision,
@@ -275,14 +278,10 @@ export function useCampaignAutosave({
   );
 
   useEffect(() => {
+    if (!enabled) return;
     controller.schedule(() => buildDocumentRef.current());
-  }, [controller, buildDocument]);
-
-  useEffect(() => {
-    return () => {
-      controller.dispose();
-    };
-  }, [controller]);
+    return controller.dispose;
+  }, [controller, buildDocument, enabled]);
 
   // Detect writes from other tabs immediately, before this tab next edits.
   useEffect(() => {
@@ -295,6 +294,7 @@ export function useCampaignAutosave({
 
   // Flush pending coalesced edits on hide/close/reload and warn if edits remain unsaved.
   useEffect(() => {
+    if (!enabled) return;
     const onPageHide = () => {
       controller.flush();
     };
@@ -320,7 +320,7 @@ export function useCampaignAutosave({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('beforeunload', onBeforeUnload);
     };
-  }, [controller]);
+  }, [controller, enabled]);
 
   const flush = useCallback(() => controller.flush(), [controller]);
   const retry = useCallback(() => controller.retry(() => buildDocumentRef.current()), [controller]);

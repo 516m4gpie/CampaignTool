@@ -1,6 +1,8 @@
 # C1028 — ACKS II Campaign Map Viewer
 
-Local, single-user GM application for the C1028 (Arrat) ACKS II campaign, supporting multiscale political mapping, domain administration, demographics, mining, fiscal ledgers, and campaign time tracking.
+Single-user GM application for the C1028 (Arrat) ACKS II campaign, supporting multiscale political mapping, domain administration, demographics, mining, fiscal ledgers, and campaign time tracking.
+
+Already running the local app? See [Moving a campaign](#moving-a-campaign) before switching to the web build or another device.
 
 **Current increment:** Stages 0–12 + Transitional Domains, Senatorial Republics, Modifiable/Generated Features, Domain Big Brush, and Bulk Land Value Overrides (`schemaVersion: 11`). See `ROADMAP.md` for stage status and `PROJECT.md` for the long-term vision.
 
@@ -18,7 +20,7 @@ Local, single-user GM application for the C1028 (Arrat) ACKS II campaign, suppor
 
 ---
 
-## Installation
+## Local installation
 
 ### Prerequisites
 
@@ -77,6 +79,8 @@ npm run preview
 
 Then open `http://127.0.0.1:4173` in your browser.
 
+For offline sessions, install the dependencies in advance and run `npm start` on your computer. Keep the local server running while you work. The hosted build requires a connection for a fresh visit and may need one to open additional panels.
+
 ### Preview the GitHub Pages build
 
 ```bash
@@ -86,9 +90,27 @@ npm run preview:pages
 
 Open `http://127.0.0.1:4174/CampaignTool/`. Both builds write to `dist/`, so rebuild when switching modes. The separate default preview ports keep autosaves apart. Using the same host, protocol and port shares the same autosave even when the URL paths differ.
 
-The static build starts with the sample sheet on first use. Drop a map onto the window or choose **File → Open map image…**. To move between origins, use **File → Save campaign JSON** and **File → Load campaign JSON…**. Keep the original images alongside the JSON.
+The first visit offers **Open map** to start with an image, **Import campaign** to restore a JSON save, or **Try sample** to explore the built-in map. You can also drop a single image or JSON file onto the window. Returning users go straight to their campaign or its recovery controls.
 
 The Pages workflow checks pull requests. Only a successful push build or manual run on `main` can publish `dist/`. Before the first deployment, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. Keep private maps and saves out of the published files.
+
+## Moving a campaign
+
+The local app, a Pages preview and a hosted site each have their own autosave when their addresses use different origins. To move in either direction, transfer the campaign and its images together.
+
+1. In the source app, choose **File → Save campaign JSON**. Copy the downloaded `.c1028.json` and the original map files, including any second image used for grid detection. Keep an external backup before transferring.
+2. Open the destination app. If it already has a campaign, **export that campaign first**. Loading another campaign replaces the active one and can update its autosave.
+3. Choose **Import campaign** on the first screen or **File → Load campaign JSON…** in the editor. Select the JSON before opening the map.
+4. If the image is missing, choose **Reattach map…** in the notice or **File → Map Setup**. Choose the original file and check its name and pixel dimensions. Reattaching preserves grid calibration and coordinates. **Open map image…** is for deliberately replacing the saved reference. If multiple copies match, choose the correct one in Map Setup.
+5. Check grid alignment at familiar landmarks, settlement positions and domain counts. Compare family totals in **Population** and the same domain’s ledger in **Review**. A matching filename and image size alone cannot identify the original.
+6. Wait for **Browser copy** if you opened a file. Check for autosave warnings, then reload and verify the campaign and map return. If the map says **Memory only**, keep the original and retry saving in **Map Setup**. Export JSON before closing if autosave is paused or unavailable.
+
+### Storage, privacy and backups
+
+- The app keeps one autosave per browser profile and [origin](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Same-origin_policy) (protocol, host and port). Changing browsers, profiles or devices requires a transfer. There is no cloud sync.
+- GitHub Pages serves the application files. The app has no analytics and does not upload your maps or campaign saves. As with other web requests, the host receives connection metadata. [GitHub logs IP addresses for Pages visits](https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#data-collection).
+- A path such as `/CampaignTool/` does not isolate storage from other projects on the same origin. Use a trusted host or a dedicated domain if other projects there are untrusted.
+- Clearing site data can remove both the campaign and the map library. Private windows may discard them when closed. Periodically export a fresh JSON file and keep the original images outside browser storage.
 
 ---
 
@@ -129,11 +151,11 @@ For exceptional borders, use **Unrestricted assignment** in Domains. These tools
 
 ## Loading Your Campaign Map Image
 
-Original map files are read-only and never modified or committed to Git. You can load a map in three ways:
+The app reads original images without modifying them. You can load a map in several ways.
 
 1. **Automatic load on startup (local mode only):** Copy or place your map image (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.avif`, or `.svg`) inside the local `references/` directory in the repository root. Everything inside `references/` is excluded by `.gitignore`. If multiple images are placed in `references/`, a selector dropdown appears in the top bar (switching between same-dimension maps such as `hexless map.webp` and `map with hexes.webp` preserves your current pan and zoom).
 2. **Drag and drop:** Drag any image file directly from your file explorer onto the map viewer window (dropping a `.json` file loads a saved campaign).
-3. **Map Setup drawer:** Choose **File → Map Setup** to upload single or paired (`hexless` + `hexmap`) images, auto-detect or generate the 6-mile hex grid, and configure campaign toggles (population density, quarry transport friction, human hydraulic tech, *Bergregal* preset) in one place.
+3. **Map Setup drawer:** Choose **File → Map Setup** to open single or paired (`hexless` + `hexmap`) images, auto-detect or generate the 6-mile hex grid, and configure campaign toggles. The **Browser map library** lists stored copies. In local mode, **Local folder** lists files read directly from `references/`.
 
 If there is no map to open, the viewer displays a built-in `2400 × 1600 px` sample sheet with pixel ruler ticks. A missing campaign map keeps its saved filename, dimensions and calibration.
 
@@ -141,7 +163,7 @@ If there is no map to open, the viewer displays a built-in `2400 × 1600 px` sam
 
 Opening a primary image from your device saves a copy in this browser profile when space permits. **Browser copy** means the image is stored. **Memory only** means you should keep the original handy. Open **File → Map Setup** to retry saving, refresh the list or choose a stored map. Images opened only for paired detection stay temporary.
 
-On reload, the app looks for the copy linked to the saved campaign. When importing JSON, it can suggest a match by filename and dimensions alone. Check the alignment. If several copies match, choose one in Map Setup or reopen the original. **Detect pair** uses the selected copy as a temporary second image and keeps the active map open.
+On reload, the app looks for the copy linked to the saved campaign. When importing JSON, it can open a unique match by filename and dimensions alone. Check the alignment. If several copies match, choose one in Map Setup or reopen the original. **Detect pair** uses the selected copy as a temporary second image and keeps the active map open.
 
 Removing a copy requires confirmation and leaves the campaign and original file intact. Clearing a campaign keeps the library. Browser storage can be evicted, cleared or restricted in private windows. **Back up the JSON and original maps separately.**
 

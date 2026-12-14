@@ -125,6 +125,7 @@ import { useCampaignAutosave } from './persistence/useCampaignAutosave';
 import { decodeBrowserMap, matchBrowserMap, readBrowserMap, useMapLibrary } from './persistence/useMapLibrary';
 import type { MapImageInfo } from './persistence/mapImageStore';
 import { AutosaveBanner } from './components/AutosaveBanner';
+import { CampaignStart } from './components/CampaignStart';
 import {
   HEX_SPLIT_AXES,
   assignTerritoryPieces,
@@ -240,10 +241,17 @@ export function App() {
   const viewportRef = useRef<MapViewportHandle | null>(null);
   const mapFileInputRef = useRef<HTMLInputElement | null>(null);
   const campaignFileInputRef = useRef<HTMLInputElement | null>(null);
+  const reattachInputRef = useRef<HTMLInputElement | null>(null);
+  const pickMap = useCallback(() => mapFileInputRef.current?.click(), []);
+  const pickCampaign = useCallback(() => campaignFileInputRef.current?.click(), []);
+  const pickOriginal = useCallback(() => reattachInputRef.current?.click(), []);
   const dragDepthRef = useRef(0);
 
   const [storage] = useState(getBrowserStorage);
   const [startupLoad] = useState(() => loadCampaignStartup(storage));
+  const [showStart, setShowStart] = useState(() =>
+    !supportsLocalReferenceMaps() && !startupLoad.sourceKey && startupLoad.failures.length === 0,
+  );
   const initialCampaign: CampaignDocument = startupLoad.doc;
   const [campaignSessionId, setCampaignSessionId] = useState(0);
   const requests = useRef({ campaign: 0, map: 0, grid: 0, settlements: 0 });
@@ -821,6 +829,7 @@ export function App() {
   ]);
 
   const autosave = useCampaignAutosave({
+    enabled: !showStart,
     storage,
     initialFailures: startupLoad.failures,
     initialRevision: startupLoad.revision,
@@ -873,6 +882,7 @@ export function App() {
   }, [invalidateGridDetection]);
 
   const beginCampaignSession = useCallback((reference: CampaignMapReference | null) => {
+    setShowStart(false);
     viewportRef.current?.cancelGesture();
     clearSectionRequest();
     requests.current.map++;
@@ -892,7 +902,7 @@ export function App() {
   // same raster. Only the newest request owns the loading indicator and URL.
   const loadMap = useCallback(async (
     source: File | LocalReferenceMapEntry | MapImageInfo,
-    purpose: 'open' | 'restore' | 'match-import',
+    purpose: 'open' | 'restore' | 'match-import' | { reattach: CampaignMapReference },
   ) => {
     const generation = ++requests.current.map;
     cancelWrite();
@@ -916,10 +926,22 @@ export function App() {
         loaded.revoke?.();
         return;
       }
+      if (typeof purpose === 'object') {
+        const match = evaluateMapReferenceMatch(purpose.reattach, loaded);
+        if (match.status !== 'matched') {
+          loaded.revoke?.();
+          throw new Error(
+            `“${loaded.name}” (${loaded.width} × ${loaded.height}) does not match the saved map. ` +
+            'Choose the original image, or use File → Open map image to replace the reference.',
+          );
+        }
+        setStatusToast('Map reattached. Check the grid against the original landmarks.');
+      }
       invalidateDetections();
       displayedMapRef.current.revoke?.();
       displayedMapRef.current = loaded;
       setMapImage(loaded);
+      setShowStart(false);
       opened(loaded, file, 'id' in source ? source : undefined);
       setSelectedLocalUrl(!file && 'url' in source ? source.url : '');
       if (purpose === 'open') {
@@ -1706,6 +1728,23 @@ export function App() {
     const file = event.target.files?.[0];
     if (file) void handleOpenMap(file);
     event.target.value = '';
+  };
+
+  const handleReattach = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    requests.current.campaign++;
+    void loadMap(file, { reattach: savedMapReference });
+  };
+
+  const handleTrySample = () => {
+    // A pending file read or image decode must not replace the sample later.
+    requests.current.campaign++;
+    requests.current.map++;
+    setIsLoading(false);
+    setErrorMessage(null);
+    setShowStart(false);
   };
 
   const handleCampaignFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -3761,16 +3800,16 @@ export function App() {
                   ? ` (${mapRefMatch.expected.width} × ${mapRefMatch.expected.height})`
                   : ''}
                 . Currently displaying <em>{mapRefMatch.displayedName}</em> (
-                {mapRefMatch.displayedWidth} × {mapRefMatch.displayedHeight}). Saved reference is
-                preserved until you open or choose a map.
+                {mapRefMatch.displayedWidth} × {mapRefMatch.displayedHeight}). Reattach the original
+                to keep the saved reference and grid alignment.
               </div>
               <button
                 id="reopen-expected-map-btn"
                 type="button"
                 className="btn btn-xs"
-                onClick={() => mapFileInputRef.current?.click()}
+                onClick={pickOriginal}
               >
-                Open Map…
+                Reattach map…
               </button>
               {mapImage.source !== 'sample' && (
                 <button
@@ -3859,6 +3898,7 @@ export function App() {
             mapImage={mapImage}
             library={library}
             reference={savedMapReference}
+            onReattach={mapRefMatch.status === 'mismatch' || library.ambiguous ? pickOriginal : undefined}
             onOpenBrowserMap={(info) => void handleOpenMap(info)}
             onPairBrowserMap={(info) => void runPairedDetection(async () =>
               decodeBrowserMap(await readBrowserMap(info), info))}
@@ -3888,7 +3928,7 @@ export function App() {
             onChangeDemographicRules={handleChangeDemographicRules}
             onChangeMiningRules={handleChangeMiningRules}
             onSaveCampaign={handleSaveCampaignFile}
-            onRequestLoadCampaign={() => campaignFileInputRef.current?.click()}
+            onRequestLoadCampaign={pickCampaign}
             onResetCampaign={handleResetCampaign}
             onClose={() => setActiveDrawer('none')}
           />
@@ -4157,24 +4197,16 @@ export function App() {
     </div>
   );
 
-  return (
-    <div
-      className="app-shell"
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
+  const editor = (
+    <>
       <AppTopbar
         mapImage={mapImage}
         fileStatus={library.saving ? 'Saving map…' : library.active?.id ? 'Browser copy' : 'Memory only'}
         localMaps={localMaps}
         selectedLocalUrl={selectedLocalUrl}
         onSelectLocalMap={handleSelectLocalMap}
-        mapFileInputRef={mapFileInputRef}
-        campaignFileInputRef={campaignFileInputRef}
-        onMapFileInputChange={handleMapFileInputChange}
-        onCampaignFileInputChange={handleCampaignFileInputChange}
+        onOpenMap={pickMap}
+        onImport={pickCampaign}
         campaignClock={campaignClock}
         activeDrawer={activeDrawer}
         onToggleDrawer={handleToggleDrawer}
@@ -4201,7 +4233,7 @@ export function App() {
         key={`autosave-${campaignSessionId}`}
         state={autosave.state}
         onExportJson={handleSaveCampaignFile}
-        onLoadJson={() => campaignFileInputRef.current?.click()}
+        onLoadJson={pickCampaign}
         onRetry={autosave.retry}
         onOverwriteStorage={autosave.overwriteStorage}
         onDownloadUnreadable={handleDownloadUnreadableStorage}
@@ -4238,6 +4270,34 @@ export function App() {
           onResetActualSize={handleResetActualSize}
         />
       </div>
+    </>
+  );
+
+  return (
+    <div
+      className="app-shell"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      <input ref={mapFileInputRef} id="map-file-input" type="file" accept="image/*"
+        hidden onChange={handleMapFileInputChange} />
+      <input ref={campaignFileInputRef} id="campaign-file-input" type="file" accept=".json,application/json"
+        hidden onChange={handleCampaignFileInputChange} />
+      <input ref={reattachInputRef} id="reattach-map-input" type="file" accept="image/*"
+        hidden onChange={handleReattach} />
+      {showStart ? (
+        <CampaignStart
+          sample={mapImage.element}
+          error={errorMessage}
+          loading={isLoading}
+          canAutosave={autosave.state.kind === 'ok'}
+          onOpenMap={pickMap}
+          onImport={pickCampaign}
+          onTrySample={handleTrySample}
+        />
+      ) : editor}
 
       {isDraggingFile && (
         <div id="drop-overlay" className="drop-overlay" aria-hidden="true">

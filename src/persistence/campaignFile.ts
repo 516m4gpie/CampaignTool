@@ -1789,12 +1789,14 @@ export function findMatchingLocalReferenceMap<T extends { name: string }>(
   return localMaps.find((entry) => entry.name.toLowerCase() === lower) ?? null;
 }
 
+type MapMismatchReason = 'missing-raster' | 'different-file' | 'different-dimensions';
+
 export type MapReferenceMatchResult =
   | { status: 'none' }
   | { status: 'matched' }
   | {
       status: 'mismatch';
-      reason: 'missing-raster' | 'different-file' | 'different-dimensions';
+      reason: MapMismatchReason;
       expected: CampaignMapReference;
       displayedName: string;
       displayedWidth: number;
@@ -1819,58 +1821,25 @@ export function evaluateMapReferenceMatch(
     return { status: 'none' };
   }
 
-  const expectedName = savedRef.fileName?.trim() || null;
-  const hasExpectedDims = savedRef.width > 0 && savedRef.height > 0;
-
-  if (expectedName !== null) {
-    if (displayed.source === 'sample') {
-      return {
-        status: 'mismatch',
-        reason: 'missing-raster',
-        expected: savedRef,
-        displayedName: displayed.name,
-        displayedWidth: displayed.width,
-        displayedHeight: displayed.height,
-      };
-    }
-    if (displayed.name.trim().toLowerCase() !== expectedName.toLowerCase()) {
-      return {
-        status: 'mismatch',
-        reason: 'different-file',
-        expected: savedRef,
-        displayedName: displayed.name,
-        displayedWidth: displayed.width,
-        displayedHeight: displayed.height,
-      };
-    }
-    if (
-      hasExpectedDims &&
-      (displayed.width !== savedRef.width || displayed.height !== savedRef.height)
-    ) {
-      return {
-        status: 'mismatch',
-        reason: 'different-dimensions',
-        expected: savedRef,
-        displayedName: displayed.name,
-        displayedWidth: displayed.width,
-        displayedHeight: displayed.height,
-      };
-    }
-    return { status: 'matched' };
+  // The local server can save a relative path. A file picker only supplies
+  // the basename. Keep paths significant between two local reference maps.
+  const path = savedRef.fileName?.trim();
+  const expectedName = displayed.source === 'file' ? path?.split('/').pop() : path;
+  const mismatch = (reason: MapMismatchReason): MapReferenceMatchResult => ({
+    status: 'mismatch',
+    reason,
+    expected: savedRef,
+    displayedName: displayed.name,
+    displayedWidth: displayed.width,
+    displayedHeight: displayed.height,
+  });
+  if (displayed.source === 'sample') return mismatch('missing-raster');
+  if (expectedName && displayed.name.trim().toLowerCase() !== expectedName.toLowerCase()) {
+    return mismatch('different-file');
   }
-
-  if (
-    hasExpectedDims &&
-    (displayed.width !== savedRef.width || displayed.height !== savedRef.height)
-  ) {
-    return {
-      status: 'mismatch',
-      reason: 'different-dimensions',
-      expected: savedRef,
-      displayedName: displayed.name,
-      displayedWidth: displayed.width,
-      displayedHeight: displayed.height,
-    };
+  if (savedRef.width > 0 && savedRef.height > 0 &&
+      (displayed.width !== savedRef.width || displayed.height !== savedRef.height)) {
+    return mismatch('different-dimensions');
   }
 
   return { status: 'matched' };

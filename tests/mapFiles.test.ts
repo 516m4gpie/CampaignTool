@@ -213,6 +213,14 @@ describe('saved map references', () => {
       evaluateMapReferenceMatch(saved, { name: 'ARRAT-640.PNG', width: 640, height: 480, source: 'file' }).status,
     ).toBe('matched');
 
+    const nested = { ...saved, fileName: 'west/arrat-640.png' };
+    const picked = { name: saved.fileName!, width: 640, height: 480, source: 'file' as const };
+    expect(evaluateMapReferenceMatch(nested, picked).status).toBe('matched');
+    expect(evaluateMapReferenceMatch(nested, { ...picked, name: 'east/arrat-640.png', source: 'local-reference' }))
+      .toMatchObject({ status: 'mismatch', reason: 'different-file' });
+    expect(evaluateMapReferenceMatch({ ...saved, fileName: null }, { ...picked, source: 'sample' }))
+      .toMatchObject({ status: 'mismatch', reason: 'missing-raster' });
+
     expect(
       evaluateMapReferenceMatch(
         { fileName: null, width: 0, height: 0 },
