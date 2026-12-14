@@ -1,4 +1,7 @@
-import { CAMPAIGN_SCHEMA_VERSION } from '../persistence/campaignFile';
+import { CAMPAIGN_SCHEMA_VERSION, type CampaignMapReference } from '../persistence/campaignFile';
+import type { MapImageInfo } from '../persistence/mapImageStore';
+import type { useMapLibrary } from '../persistence/useMapLibrary';
+import { MapLibraryPanel } from './MapLibraryPanel';
 import { memo, useRef, useState } from 'react';
 import type { GridDetectionResult } from '../geometry/gridDetector';
 import {
@@ -25,6 +28,10 @@ interface MapSetupPanelProps {
   campaignName: string;
   onChangeCampaignName: (name: string) => void;
   mapImage: LoadedMapImage;
+  library: ReturnType<typeof useMapLibrary>;
+  reference: CampaignMapReference;
+  onOpenBrowserMap: (info: MapImageInfo) => void;
+  onPairBrowserMap: (info: MapImageInfo) => void;
   localMaps: readonly LocalReferenceMapEntry[];
   selectedLocalUrl: string;
   isLoadingMap: boolean;
@@ -58,6 +65,10 @@ export const MapSetupPanel = memo(function MapSetupPanel({
   campaignName,
   onChangeCampaignName,
   mapImage,
+  library,
+  reference,
+  onOpenBrowserMap,
+  onPairBrowserMap,
   localMaps,
   selectedLocalUrl,
   isLoadingMap,
@@ -215,10 +226,9 @@ export const MapSetupPanel = memo(function MapSetupPanel({
               id="setup-upload-map-btn"
               type="button"
               className="btn btn-primary btn-xs"
-              disabled={isLoadingMap}
               onClick={() => primaryMapInputRef.current?.click()}
             >
-              {isLoadingMap ? 'Loading…' : 'Upload Map Image…'}
+              {isLoadingMap ? 'Open another map…' : 'Open map image…'}
             </button>
             <button
               id="setup-upload-pair-btn"
@@ -228,9 +238,12 @@ export const MapSetupPanel = memo(function MapSetupPanel({
               title="Upload the paired hexmap/hexless image to detect the exact grid automatically"
               onClick={() => pairMapInputRef.current?.click()}
             >
-              Upload Paired Hexmap…
+              Open paired hexmap…
             </button>
           </div>
+
+          <MapLibraryPanel library={library} reference={reference} onOpen={onOpenBrowserMap}
+            onPair={onPairBrowserMap} detecting={isDetectingGrid} loading={isLoadingMap} />
 
           {localMaps.length > 0 && (
             <div className="field-block">

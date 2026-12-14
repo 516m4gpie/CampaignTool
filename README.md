@@ -86,7 +86,7 @@ npm run preview:pages
 
 Open `http://127.0.0.1:4174/CampaignTool/`. Both builds write to `dist/`, so rebuild when switching modes. The separate default preview ports keep autosaves apart. Using the same host, protocol and port shares the same autosave even when the URL paths differ.
 
-The static build starts with the sample sheet. Drop a map onto the window or choose **File → Open map image…**. After a reload, reopen the original image to reconnect it to your saved campaign. To move between origins, use **File → Save campaign JSON** and **File → Load campaign JSON…**. Keep the original images alongside the JSON.
+The static build starts with the sample sheet on first use. Drop a map onto the window or choose **File → Open map image…**. To move between origins, use **File → Save campaign JSON** and **File → Load campaign JSON…**. Keep the original images alongside the JSON.
 
 The Pages workflow checks pull requests. Only a successful push build or manual run on `main` can publish `dist/`. Before the first deployment, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. Keep private maps and saves out of the published files.
 
@@ -135,7 +135,15 @@ Original map files are read-only and never modified or committed to Git. You can
 2. **Drag and drop:** Drag any image file directly from your file explorer onto the map viewer window (dropping a `.json` file loads a saved campaign).
 3. **Map Setup drawer:** Choose **File → Map Setup** to upload single or paired (`hexless` + `hexmap`) images, auto-detect or generate the 6-mile hex grid, and configure campaign toggles (population density, quarry transport friction, human hydraulic tech, *Bergregal* preset) in one place.
 
-If `references/` contains no image files yet, the viewer displays a built-in `2400 × 1600 px` sample cartographic sheet with pixel ruler ticks so you can test pan, zoom, grid calibration, and hex editing immediately.
+If there is no map to open, the viewer displays a built-in `2400 × 1600 px` sample sheet with pixel ruler ticks. A missing campaign map keeps its saved filename, dimensions and calibration.
+
+### Browser map library
+
+Opening a primary image from your device saves a copy in this browser profile when space permits. **Browser copy** means the image is stored. **Memory only** means you should keep the original handy. Open **File → Map Setup** to retry saving, refresh the list or choose a stored map. Images opened only for paired detection stay temporary.
+
+On reload, the app looks for the copy linked to the saved campaign. When importing JSON, it can suggest a match by filename and dimensions alone. Check the alignment. If several copies match, choose one in Map Setup or reopen the original. **Detect pair** uses the selected copy as a temporary second image and keeps the active map open.
+
+Removing a copy requires confirmation and leaves the campaign and original file intact. Clearing a campaign keeps the library. Browser storage can be evicted, cleared or restricted in private windows. **Back up the JSON and original maps separately.**
 
 ---
 

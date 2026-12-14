@@ -9,6 +9,7 @@ import * as gridDetector from '../../src/geometry/gridDetector';
 import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../../src/geometry/hexGrid';
 import * as imageLoader from '../../src/map/imageLoader';
 import { type LoadedMapImage } from '../../src/map/imageLoader';
+import { mapImageStore, type MapImageInfo } from '../../src/persistence/mapImageStore';
 import {
   CAMPAIGN_STORAGE_KEY,
   createInitialCampaignDocument,
@@ -1356,6 +1357,181 @@ describe('campaign sessions', () => {
     expect(input('map-name-label').textContent).toBe(map.name);
     expect(flush().mapReference).toEqual({ fileName: map.name, width: 800, height: 600 });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  describe('browser map library', () => {
+    const ref = { fileName: 'realm.png', width: 800, height: 600 };
+    const entry: MapImageInfo = {
+      id: 'one', name: ref.fileName, width: 800, height: 600, type: 'image/png', size: 1, lastUsed: 1,
+    };
+    const file = (name = entry.name) => new File(['A'], name, { type: entry.type });
+    const saved = () => ({ ...campaign(), mapReference: ref, calibration: { pixelsPerMile: 32 } });
+
+    function catalog(...initial: MapImageInfo[]) {
+      const entries = new Map(initial.map((item) => [item.id, item]));
+      const blobs = new Map<string, Blob>(initial.map((item) => [item.id, file(item.name)]));
+      vi.spyOn(mapImageStore, 'list').mockImplementation(async () => [...entries.values()]);
+      vi.spyOn(mapImageStore, 'get').mockImplementation(async (id) => blobs.get(id));
+      vi.spyOn(mapImageStore, 'put').mockImplementation(async (info, blob) => {
+        entries.set(info.id, info);
+        blobs.set(info.id, blob);
+      });
+      vi.spyOn(mapImageStore, 'remove').mockImplementation(async (id) => {
+        entries.delete(id);
+        blobs.delete(id);
+      });
+      vi.spyOn(mapImageStore, 'touch').mockResolvedValue(undefined);
+      vi.spyOn(imageLoader, 'loadImageFromFile').mockImplementation(async (f) => image(f.name));
+    }
+
+    it('saves original bytes after validation and restores the chosen copy only for this autosave', async () => {
+      catalog(entry);
+      const { unmount } = start({ ...saved(), mapReference: { fileName: null, width: 0, height: 0 } });
+      const original = new File(['B'], entry.name, { type: entry.type });
+      await act(async () => chooseFile('map-file-input', original));
+      await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
+      expect(mapImageStore.get).not.toHaveBeenCalled();
+      const [info, blob] = vi.mocked(mapImageStore.put).mock.calls[0]!;
+      expect(blob).toBe(original);
+      expect(info).toMatchObject({ name: entry.name, type: entry.type, size: 1, width: 800, height: 600 });
+      const doc = flush();
+      expect(doc.mapReference).toEqual(ref);
+      expect(serializeCampaignDocument(doc)).not.toContain(info.id);
+      unmount();
+      render(<App />);
+      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
+      expect(mapImageStore.get).toHaveBeenCalledWith(info.id);
+      expect(flush()).toMatchObject({ calibration: saved().calibration, domains: doc.domains, grid: doc.grid });
+      await load(serializeCampaignDocument(doc));
+      expect(input('ambiguous-map-notice')).toBeTruthy();
+      expect(mapImageStore.get).toHaveBeenCalledTimes(1);
+      await openDrawer('open-map-setup-btn');
+      fireEvent.change(input('browser-map-select'), { target: { value: entry.id } });
+      await act(async () => fireEvent.click(input('open-browser-map')));
+      expect(mapImageStore.get).toHaveBeenLastCalledWith(entry.id);
+      expect(input('ambiguous-map-notice')).toBeNull();
+    });
+
+    it('requires confirmation to remove an active copy and preserves the campaign and reference', async () => {
+      catalog(entry);
+      const { unmount } = start(saved());
+      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
+      await openDrawer('open-map-setup-btn');
+      fireEvent.change(input('browser-map-select'), { target: { value: entry.id } });
+      fireEvent.click(input('remove-browser-map'));
+      expect(input('map-library').textContent).toContain('saved reference');
+      expect(mapImageStore.remove).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(input('confirm-remove-map')));
+      expect(mapImageStore.remove).toHaveBeenCalledWith(entry.id);
+      expect(input('map-name-label').textContent).toBe(entry.name);
+      expect(flush()).toMatchObject({ mapReference: ref, calibration: saved().calibration, campaignName: 'Base' });
+      unmount();
+      vi.mocked(mapImageStore.list).mockResolvedValue([{ ...entry, id: 'other' }]);
+      await act(async () => { render(<App />); });
+      expect(input('map-reference-mismatch-notice').textContent).toContain(entry.name);
+      expect(mapImageStore.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a valid file in memory when storage is full and retries without another decode', async () => {
+      catalog();
+      vi.mocked(mapImageStore.put).mockRejectedValueOnce(new DOMException('Full', 'QuotaExceededError'));
+      start();
+      await openDrawer('open-map-setup-btn');
+      chooseFile('setup-primary-map-input', file());
+      await waitFor(() => expect(input('map-library-status').textContent).toContain('full'));
+      expect(input('map-name-label').textContent).toBe(entry.name);
+      expect(flush().mapReference).toEqual(ref);
+      fireEvent.click(input('retry-save-map'));
+      await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
+      expect(imageLoader.loadImageFromFile).toHaveBeenCalledTimes(1);
+      expect(mapImageStore.put).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['file', 'import'])('discards a delayed map read after an explicit %s', async (action) => {
+      catalog(entry);
+      const pending = deferred<Blob>();
+      vi.mocked(mapImageStore.get).mockReturnValueOnce(pending.promise);
+      start(saved());
+      await waitFor(() => expect(mapImageStore.get).toHaveBeenCalled());
+      const next = { ...ref, fileName: 'new.png' };
+      if (action === 'file') {
+        await act(async () => chooseFile('map-file-input', file(next.fileName)));
+        await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
+      } else {
+        await load(serializeCampaignDocument({ ...campaign('New'), mapReference: next }));
+        expect(input('map-reference-mismatch-notice').textContent).toContain(next.fileName);
+      }
+      await act(async () => pending.resolve(file()));
+      expect(flush().mapReference).toEqual(next);
+      expect(mapImageStore.touch).not.toHaveBeenCalled();
+      expect(imageLoader.loadImageFromFile).toHaveBeenCalledTimes(action === 'file' ? 1 : 0);
+    });
+
+    it('revokes an invalid restored raster and leaves its calibration and reference intact', async () => {
+      catalog(entry);
+      const damaged = { ...image(entry.name), width: 10 };
+      vi.mocked(imageLoader.loadImageFromFile).mockResolvedValueOnce(damaged);
+      start(saved());
+      await waitFor(() => expect(damaged.revoke).toHaveBeenCalledOnce());
+      expect(input('error-banner').textContent).toContain('dimensions');
+      expect(input('map-reference-mismatch-notice').textContent).toContain(entry.name);
+      expect(flush()).toMatchObject({ calibration: saved().calibration, mapReference: ref });
+      expect(mapImageStore.put).not.toHaveBeenCalled();
+    });
+
+    it('never applies a late cache write to a newer campaign with an identical reference', async () => {
+      catalog(entry, { ...entry, id: 'two' });
+      const pending = deferred<void>();
+      vi.mocked(mapImageStore.put).mockReturnValueOnce(pending.promise);
+      start();
+      chooseFile('map-file-input', file());
+      await waitFor(() => expect(mapImageStore.put).toHaveBeenCalledOnce());
+      await load(serializeCampaignDocument(saved()));
+      await act(async () => pending.resolve());
+      expect(input('ambiguous-map-notice')).toBeTruthy();
+      expect(flush().mapReference).toEqual(ref);
+      expect(JSON.parse(window.localStorage.getItem('c1028.map-choice.v1')!).choice).toBeNull();
+    });
+
+    it('preserves a newer tab’s choice and ignores rejected image files', async () => {
+      catalog();
+      await act(async () => { start(saved()); });
+      const storage = window.localStorage;
+      storage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(campaign('Other tab')));
+      storage.setItem('c1028.map-choice.v1', 'other tab');
+      vi.mocked(imageLoader.loadImageFromFile).mockRejectedValueOnce(new Error('Invalid image'));
+      await act(async () => chooseFile('map-file-input', file('bad.png')));
+      expect(mapImageStore.put).not.toHaveBeenCalled();
+      chooseFile('map-file-input', file('other.png'));
+      await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
+      expect(flush().campaignName).toBe('Other tab');
+      expect(input('autosave-banner').dataset.state).toBe('paused-conflict');
+      expect(storage.getItem('c1028.map-choice.v1')).toBe('other tab');
+    });
+
+    it('uses a stored partner temporarily and leaves both copies intact when clearing a campaign', async () => {
+      const partner = { ...entry, id: 'pair', name: 'pair.png' };
+      catalog(entry, partner);
+      start(saved());
+      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
+      await openDrawer('open-map-setup-btn');
+      const paired = image(partner.name);
+      vi.mocked(imageLoader.loadImageFromFile).mockResolvedValueOnce(paired);
+      vi.spyOn(gridDetector, 'detectHexGridFromPairedImages').mockReturnValue({
+        method: 'paired-diff', orientation: 'flat-top', pixelsPerMile: 7, flatToFlatPx: 42, originX: 3, originY: 4,
+        matchedEdges: 10, meanResidualPx: 0, score: 1, confidence: 'high',
+      });
+      fireEvent.change(input('browser-map-select'), { target: { value: partner.id } });
+      fireEvent.click(input('pair-browser-map'));
+      await waitFor(() => expect(paired.revoke).toHaveBeenCalledOnce());
+      expect(input('map-name-label').textContent).toBe(entry.name);
+      expect(flush()).toMatchObject({ mapReference: ref, calibration: { pixelsPerMile: 7 } });
+      fireEvent.click(input('setup-reset-campaign-btn'));
+      await act(async () => fireEvent.click(input('setup-confirm-reset-campaign-btn')));
+      expect(mapImageStore.remove).not.toHaveBeenCalled();
+      expect(mapImageStore.put).not.toHaveBeenCalled();
+      expect(flush().domains).toHaveLength(0);
+    });
   });
 
   it('flushes the newest import while map discovery is pending', async () => {

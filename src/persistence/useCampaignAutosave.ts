@@ -55,6 +55,7 @@ function initialAutosaveState(
 
 export interface CampaignAutosaveController {
   getState: () => AutosaveState;
+  getRevision: () => string | null;
   hasPending: () => boolean;
   schedule: (buildDocument: () => CampaignDocument) => void;
   /** Synchronously flushes any queued debounced autosave; returns `true` when state is `ok`. */
@@ -201,6 +202,7 @@ export function createCampaignAutosaveController({
 
   return {
     getState: () => state,
+    getRevision: () => revision,
     hasPending: () => pendingTimer !== null,
     schedule,
     flush,
@@ -228,6 +230,7 @@ interface UseCampaignAutosaveArgs {
 
 export interface CampaignAutosaveControls {
   state: AutosaveState;
+  revision: string | null;
   /** Synchronously flushes any pending debounced autosave. */
   flush: () => boolean;
   /** Retries a failed save with the normal stale-tab check. */
@@ -326,5 +329,5 @@ export function useCampaignAutosave({
     [controller],
   );
 
-  return { state, flush, retry, overwriteStorage };
+  return { state, revision: controller.getRevision(), flush, retry, overwriteStorage };
 }

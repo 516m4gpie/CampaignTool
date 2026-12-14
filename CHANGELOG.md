@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — Browser map library
+
+- Restore primary map files on reload and resolve duplicate names in Map Setup. Keep saved campaigns portable at schema v11.
+- Retry failed saves, use a stored map for paired calibration and confirm removal independently of the campaign.
+
 ## Unreleased — GitHub Pages build
 
 - Add a static build and preview at `/CampaignTool/`. Keep automatic map discovery in local mode and open images directly from the device in either mode.

@@ -2326,6 +2326,20 @@ body,
   min-width: 0;
 }
 
+.map-library {
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
+
+.map-library .select-input {
+  width: 100%;
+  min-width: 0;
+}
+
+.map-library-warning {
+  color: var(--status-sample-fg);
+}
+
 .static-readout {
   min-height: 29px;
   padding: 5px 8px;

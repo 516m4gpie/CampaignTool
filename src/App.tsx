@@ -122,6 +122,8 @@ import {
   type CampaignMapReference,
 } from './persistence/campaignFile';
 import { useCampaignAutosave } from './persistence/useCampaignAutosave';
+import { decodeBrowserMap, matchBrowserMap, readBrowserMap, useMapLibrary } from './persistence/useMapLibrary';
+import type { MapImageInfo } from './persistence/mapImageStore';
 import { AutosaveBanner } from './components/AutosaveBanner';
 import {
   HEX_SPLIT_AXES,
@@ -318,7 +320,7 @@ export function App() {
   );
   const [mapMismatchDismissed, setMapMismatchDismissed] = useState<boolean>(false);
   const [localMaps, setLocalMaps] = useState<LocalReferenceMapEntry[]>([]);
-  const [autoMapRequest, setAutoMapRequest] = useState<CampaignMapReference | null>(
+  const [sessionMap, setSessionMap] = useState<CampaignMapReference | null>(
     initialCampaign.mapReference,
   );
   const displayedMapRef = useRef(mapImage);
@@ -826,6 +828,8 @@ export function App() {
       startupLoad.sourceKey === CAMPAIGN_STORAGE_KEY ? startupLoad.doc : null,
     buildDocument: buildCurrentCampaignDocument,
   });
+  const library = useMapLibrary(storage, autosave.state.kind === 'ok' ? autosave.revision : null, savedMapReference);
+  const { cancelWrite, opened, refresh, setAmbiguous, setChoice, initialChoice, adoptCurrentMap } = library;
 
   const handleDownloadUnreadableStorage = useCallback(() => {
     for (const key of CAMPAIGN_STORAGE_KEYS_IN_PRIORITY) {
@@ -873,28 +877,41 @@ export function App() {
     clearSectionRequest();
     requests.current.map++;
     setIsLoading(false);
-    setAutoMapRequest(reference);
+    cancelWrite();
+    setSessionMap(reference);
+    setAmbiguous(false);
+    if (reference) setChoice(null);
     invalidateDetections();
     setCalibrationPoints({ pointA: null, pointB: null });
     domainBrushRef.current = null;
     setSettlementScope({ kind: 'all' });
     setCampaignSessionId((id) => id + 1);
-  }, [clearSectionRequest, invalidateDetections]);
+  }, [clearSectionRequest, invalidateDetections, cancelWrite, setAmbiguous, setChoice]);
 
   // A file, a manual selection and an automatic match all compete for the
   // same raster. Only the newest request owns the loading indicator and URL.
   const loadMap = useCallback(async (
-    source: File | LocalReferenceMapEntry,
-    adoptReference: boolean,
+    source: File | LocalReferenceMapEntry | MapImageInfo,
+    purpose: 'open' | 'restore' | 'match-import',
   ) => {
     const generation = ++requests.current.map;
+    cancelWrite();
     invalidateDetections();
     setIsLoading(true);
     setErrorMessage(null);
     try {
-      const loaded = 'url' in source
-        ? await loadImageFromUrl(source.url, source.name, 'local-reference')
-        : await loadImageFromFile(source);
+      let loaded: LoadedMapImage;
+      let file: File | undefined;
+      if ('id' in source) {
+        file = await readBrowserMap(source);
+        if (generation !== requests.current.map) return;
+        loaded = await decodeBrowserMap(file, source);
+      } else if ('url' in source) {
+        loaded = await loadImageFromUrl(source.url, source.name, 'local-reference');
+      } else {
+        file = source;
+        loaded = await loadImageFromFile(source);
+      }
       if (generation !== requests.current.map) {
         loaded.revoke?.();
         return;
@@ -903,9 +920,12 @@ export function App() {
       displayedMapRef.current.revoke?.();
       displayedMapRef.current = loaded;
       setMapImage(loaded);
-      setSelectedLocalUrl('url' in source ? source.url : '');
-      if (adoptReference) {
+      opened(loaded, file, 'id' in source ? source : undefined);
+      setSelectedLocalUrl(!file && 'url' in source ? source.url : '');
+      if (purpose === 'open') {
         setSavedMapReference({ fileName: loaded.name, width: loaded.width, height: loaded.height });
+      } else if (purpose === 'match-import' && 'id' in source) {
+        setStatusToast('Map matched by filename and dimensions. Check the grid alignment.');
       }
       setMapMismatchDismissed(false);
       lastCursorHudRef.current = { rx: null, ry: null, hexStr: null };
@@ -920,16 +940,11 @@ export function App() {
     } finally {
       if (generation === requests.current.map) setIsLoading(false);
     }
-  }, [invalidateDetections]);
+  }, [invalidateDetections, cancelWrite, opened]);
 
   useEffect(() => {
     const pending = requests.current;
-    let cancelled = false;
-    void fetchLocalReferenceMaps().then((maps) => {
-      if (!cancelled) setLocalMaps(maps);
-    });
     return () => {
-      cancelled = true;
       pending.campaign++;
       pending.map++;
       pending.grid++;
@@ -938,27 +953,44 @@ export function App() {
     };
   }, []);
 
-  // Discovery may finish after an import. Match only the current request.
-  // Only a fresh startup without a saved reference can adopt the first map.
+  // Resolve both catalogs once per session. A later manual choice or import
+  // invalidates this generation, even while the catalog itself is still loading.
   useEffect(() => {
-    if (!autoMapRequest || !localMaps.length) return;
-    const hasSaved = hasSavedMapReference(autoMapRequest);
-    const target = hasSaved
-      ? findMatchingLocalReferenceMap(localMaps, autoMapRequest)
-      : campaignSessionId === 0 ? localMaps[0] : null;
-    if (target && target.url !== selectedLocalUrl) void loadMap(target, !hasSaved);
-  }, [autoMapRequest, campaignSessionId, localMaps, selectedLocalUrl, loadMap]);
+    let cancelled = false;
+    const generation = requests.current.map;
+    const catalog = refresh();
+    void fetchLocalReferenceMaps().then(async (maps) => {
+      if (cancelled) return;
+      setLocalMaps(maps);
+      if (!sessionMap || generation !== requests.current.map) return;
+      if (!hasSavedMapReference(sessionMap)) {
+        if (campaignSessionId === 0 && maps[0]) void loadMap(maps[0], 'open');
+        return;
+      }
+      const cached = await catalog;
+      if (cancelled || generation !== requests.current.map) return;
+      const target = matchBrowserMap(
+        sessionMap, cached ?? [], findMatchingLocalReferenceMap(maps, sessionMap),
+        campaignSessionId === 0 ? initialChoice : null,
+      );
+      if (target === 'ambiguous') setAmbiguous(true);
+      else if (target) void loadMap(target, campaignSessionId === 0 ? 'restore' : 'match-import');
+    });
+    return () => { cancelled = true; };
+  }, [sessionMap, campaignSessionId, loadMap, refresh, initialChoice, setAmbiguous]);
 
-  const handleOpenMap = useCallback((source: File | LocalReferenceMapEntry) => {
+  const handleOpenMap = useCallback((source: File | LocalReferenceMapEntry | MapImageInfo) => {
     // A newer explicit map choice supersedes an import still reading its file.
     requests.current.campaign++;
-    setAutoMapRequest(null);
-    return loadMap(source, true);
+    return loadMap(source, 'open');
   }, [loadMap]);
 
   const handleLoadCampaignFile = useCallback(
     async (file: File) => {
       const generation = ++requests.current.campaign;
+      requests.current.map++;
+      cancelWrite();
+      setIsLoading(false);
       setErrorMessage(null);
       try {
         const text = await file.text();
@@ -1017,7 +1049,7 @@ export function App() {
         );
       }
     },
-    [beginCampaignSession],
+    [beginCampaignSession, cancelWrite],
   );
 
   const handleSaveCampaignFile = useCallback(() => {
@@ -1049,6 +1081,7 @@ export function App() {
   const handleResetCampaign = useCallback(() => {
     requests.current.campaign++;
     beginCampaignSession(null);
+    adoptCurrentMap(mapImage.source);
     setErrorMessage(null);
     setCampaignName('Arrat Campaign');
     setSimulationRules(createDefaultSimulationRules());
@@ -1080,7 +1113,7 @@ export function App() {
     setSelectedEntity(null);
     setInteractionMode('select');
     setStatusToast('Cleared campaign hexes, domains, rulers, settlements, mines, and features.');
-  }, [beginCampaignSession, mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
+  }, [beginCampaignSession, adoptCurrentMap, mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
 
   // -------------------------------------------------------------------------
   // Stage 12: Generative vs. Campaign Mode, dd-mm-yyyy Clock & Event Chronicle
@@ -1541,7 +1574,8 @@ export function App() {
   const handleUseCurrentMapAsReference = useCallback(() => {
     requests.current.campaign++;
     requests.current.map++;
-    setAutoMapRequest(null);
+    cancelWrite();
+    adoptCurrentMap(mapImage.source);
     setIsLoading(false);
     setSavedMapReference({
       fileName: mapImage.source === 'sample' ? null : mapImage.name,
@@ -1549,7 +1583,7 @@ export function App() {
       height: mapImage.height,
     });
     setMapMismatchDismissed(false);
-  }, [mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
+  }, [mapImage.source, mapImage.name, mapImage.width, mapImage.height, cancelWrite, adoptCurrentMap]);
 
   const handleChangeDemographicRules = useCallback((nextRules: DemographicRulesConfig) => {
     setWorldHistory((prev) =>
@@ -3697,7 +3731,18 @@ export function App() {
           </div>
         )}
 
-        {mapRefMatch.status === 'mismatch' &&
+        {library.ambiguous && !mapMismatchDismissed && interactionMode === 'select' && (
+          <aside id="ambiguous-map-notice" className="floating-notice" role="status">
+            <div className="floating-notice-text">
+              Several maps match “{savedMapReference.fileName}”. Choose the original in Map Setup.
+            </div>
+            <button type="button" className="btn btn-xs" onClick={() => setActiveDrawer('setup')}>Choose map</button>
+            <button type="button" className="btn-dismiss" aria-label="Dismiss map choice"
+              onClick={() => setMapMismatchDismissed(true)}>×</button>
+          </aside>
+        )}
+
+        {!library.ambiguous && mapRefMatch.status === 'mismatch' &&
           !mapMismatchDismissed &&
           interactionMode === 'select' &&
           !gridTooDenseToDraw && (
@@ -3749,7 +3794,7 @@ export function App() {
             </aside>
           )}
 
-        {mapImage.source === 'sample' &&
+        {!library.ambiguous && mapImage.source === 'sample' &&
           mapRefMatch.status !== 'mismatch' &&
           !sampleNoticeDismissed &&
           interactionMode === 'select' &&
@@ -3812,8 +3857,13 @@ export function App() {
             campaignName={campaignName}
             onChangeCampaignName={setCampaignName}
             mapImage={mapImage}
+            library={library}
+            reference={savedMapReference}
+            onOpenBrowserMap={(info) => void handleOpenMap(info)}
+            onPairBrowserMap={(info) => void runPairedDetection(async () =>
+              decodeBrowserMap(await readBrowserMap(info), info))}
             localMaps={localMaps}
-            selectedLocalUrl={selectedLocalUrl}
+            selectedLocalUrl={library.ambiguous ? '' : selectedLocalUrl}
             isLoadingMap={isLoading}
             hexGridConfig={hexGridConfig}
             calibration={calibration}
@@ -4117,6 +4167,7 @@ export function App() {
     >
       <AppTopbar
         mapImage={mapImage}
+        fileStatus={library.saving ? 'Saving map…' : library.active?.id ? 'Browser copy' : 'Memory only'}
         localMaps={localMaps}
         selectedLocalUrl={selectedLocalUrl}
         onSelectLocalMap={handleSelectLocalMap}

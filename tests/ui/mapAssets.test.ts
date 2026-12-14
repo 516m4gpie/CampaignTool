@@ -6,10 +6,48 @@ import {
   loadImageFromUrl,
 } from '../../src/map/imageLoader';
 import { createSampleCartographicMap } from '../../src/map/sampleMap';
+import { describeMap, mapImageStore } from '../../src/persistence/mapImageStore';
+import { matchBrowserMap } from '../../src/persistence/useMapLibrary';
 import { formatGp, formatGpCompact, formatSigned, formatSignedDelta } from '../../src/utils/formatters';
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('browser map storage', () => {
+  it('distinguishes content, names, dimensions and a competing local-file match', async () => {
+    const info = (data: string, name = 'map.png') => describeMap(new File([data], name), 8, 6);
+    const first = await info('abc');
+    expect((await info('abc')).id).toBe(first.id);
+    expect((await info('xyz')).id).not.toBe(first.id);
+    expect((await info('abc', 'copy.png')).id).not.toBe(first.id);
+    const local = { name: first.name, url: '/local' };
+    const ref = { fileName: first.name, width: 8, height: 6 };
+    expect(matchBrowserMap({ ...ref, height: 3 }, [first], null, null)).toBeNull();
+    expect(matchBrowserMap(ref, [first], local, null)).toBe('ambiguous');
+    expect(matchBrowserMap(ref, [first], local, 'local')).toBe(local);
+    expect(matchBrowserMap(ref, [first], local, { id: first.id })).toBe(first);
+  });
+
+  it('rejects blocked upgrades, closes a late connection and propagates transaction aborts', async () => {
+    const request = {} as IDBOpenDBRequest;
+    vi.stubGlobal('indexedDB', { open: () => request });
+    const close = vi.fn();
+    const tx = { objectStore: () => ({ getAll: () => ({ result: [] }) }), error: new Error('aborted') };
+    Object.assign(request, { result: { close, transaction: () => tx } });
+    const blocked = mapImageStore.list();
+    request.onblocked!(new Event('blocked') as IDBVersionChangeEvent);
+    await expect(blocked).rejects.toThrow(/blocked/i);
+    request.onsuccess!(new Event('success'));
+    expect(close).toHaveBeenCalledOnce();
+    const read = mapImageStore.list();
+    request.onsuccess!(new Event('success'));
+    await Promise.resolve();
+    (tx as unknown as IDBTransaction).onabort!(new Event('abort'));
+    await expect(read).rejects.toThrow('aborted');
+    expect(close).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('canvas fallback', () => {

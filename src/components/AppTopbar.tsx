@@ -7,12 +7,12 @@ import {
 import type { LoadedMapImage, LocalReferenceMapEntry } from '../map/imageLoader';
 import type { ActiveDrawer, Editor } from './workspaceNavigation';
 
-function sourceBadgeLabel(source: LoadedMapImage['source']): string {
+function sourceBadgeLabel(source: LoadedMapImage['source'], fileStatus: string): string {
   switch (source) {
     case 'local-reference':
       return 'Local Reference';
     case 'file':
-      return 'Opened File';
+      return fileStatus;
     case 'sample':
       return 'Sample Sheet';
   }
@@ -20,6 +20,7 @@ function sourceBadgeLabel(source: LoadedMapImage['source']): string {
 
 export interface AppTopbarProps {
   mapImage: LoadedMapImage;
+  fileStatus: string;
   localMaps: readonly LocalReferenceMapEntry[];
   selectedLocalUrl: string;
   onSelectLocalMap: (event: ChangeEvent<HTMLSelectElement>) => void;
@@ -42,7 +43,7 @@ export interface AppTopbarProps {
 }
 
 export const AppTopbar = memo(function AppTopbar({
-  mapImage, localMaps, selectedLocalUrl, onSelectLocalMap,
+  mapImage, fileStatus, localMaps, selectedLocalUrl, onSelectLocalMap,
   mapFileInputRef, campaignFileInputRef, onMapFileInputChange, onCampaignFileInputChange,
   campaignClock, activeDrawer, onToggleDrawer, onSwitchWorkspaceMode,
   onAdvanceDays, onAdvanceMonths, isLoading, onSaveCampaignFile,
@@ -65,7 +66,7 @@ export const AppTopbar = memo(function AppTopbar({
             onClick={() => campaignFileInputRef.current?.click()}>
             Load campaign JSON…
           </button>
-          <button type="button" className="btn" disabled={isLoading}
+          <button type="button" className="btn"
             popoverTarget="file-menu" popoverTargetAction="hide"
             onClick={() => mapFileInputRef.current?.click()}>
             Open map image…
@@ -80,9 +81,8 @@ export const AppTopbar = memo(function AppTopbar({
             aria-controls="map-setup-panel"
             title="Upload map(s), generate/detect hex grid, and configure campaign toggles"
             onClick={() => onToggleDrawer('setup')}
-            disabled={isLoading}
           >
-            {isLoading ? 'Loading…' : 'Map Setup'}
+            Map Setup
           </button>
         </div>
         <div className="control-group" role="group" aria-label="Campaign history">
@@ -108,7 +108,7 @@ export const AppTopbar = memo(function AppTopbar({
             {mapImage.width} × {mapImage.height} px
           </span>
           <span className={`source-tag source-tag--${mapImage.source}`}>
-            {sourceBadgeLabel(mapImage.source)}
+            {isLoading ? 'Loading…' : sourceBadgeLabel(mapImage.source, fileStatus)}
           </span>
         </div>
 
