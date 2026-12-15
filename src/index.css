@@ -834,7 +834,7 @@ body,
 
 .map-target {
   flex: 0 1 auto;
-  min-width: 160px;
+  min-width: 72px;
   color: var(--accent-brass-hover);
   font-size: 12px;
   white-space: nowrap;

@@ -1777,6 +1777,10 @@ export function hasSavedMapReference(ref: CampaignMapReference | null | undefine
  * Finds a discovered local reference map matching the campaign's saved
  * `mapReference.fileName` (exact match first, then case-insensitive).
  */
+function normalizeMapPathSeparators(filePath: string): string {
+  return filePath.replace(/\\/g, '/');
+}
+
 export function findMatchingLocalReferenceMap<T extends { name: string }>(
   localMaps: readonly T[],
   mapReference: CampaignMapReference | null | undefined,
@@ -1785,8 +1789,11 @@ export function findMatchingLocalReferenceMap<T extends { name: string }>(
   if (!expected) return null;
   const exact = localMaps.find((entry) => entry.name === expected);
   if (exact) return exact;
-  const lower = expected.toLowerCase();
-  return localMaps.find((entry) => entry.name.toLowerCase() === lower) ?? null;
+  const normalizedLower = normalizeMapPathSeparators(expected).toLowerCase();
+  return (
+    localMaps.find((entry) => normalizeMapPathSeparators(entry.name).toLowerCase() === normalizedLower) ??
+    null
+  );
 }
 
 type MapMismatchReason = 'missing-raster' | 'different-file' | 'different-dimensions';
@@ -1823,8 +1830,10 @@ export function evaluateMapReferenceMatch(
 
   // The local server can save a relative path. A file picker only supplies
   // the basename. Keep paths significant between two local reference maps.
-  const path = savedRef.fileName?.trim();
-  const expectedName = displayed.source === 'file' ? path?.split('/').pop() : path;
+  const rawPath = savedRef.fileName?.trim();
+  const normalizedPath = rawPath ? normalizeMapPathSeparators(rawPath) : undefined;
+  const expectedName = displayed.source === 'file' ? normalizedPath?.split('/').pop() : normalizedPath;
+  const normalizedDisplayedName = normalizeMapPathSeparators(displayed.name.trim());
   const mismatch = (reason: MapMismatchReason): MapReferenceMatchResult => ({
     status: 'mismatch',
     reason,
@@ -1834,7 +1843,7 @@ export function evaluateMapReferenceMatch(
     displayedHeight: displayed.height,
   });
   if (displayed.source === 'sample') return mismatch('missing-raster');
-  if (expectedName && displayed.name.trim().toLowerCase() !== expectedName.toLowerCase()) {
+  if (expectedName && normalizedDisplayedName.toLowerCase() !== expectedName.toLowerCase()) {
     return mismatch('different-file');
   }
   if (savedRef.width > 0 && savedRef.height > 0 &&

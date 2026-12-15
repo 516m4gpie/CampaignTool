@@ -1546,6 +1546,33 @@ describe('campaign sessions', () => {
       expect(flush().mapReference).toEqual(nested);
     });
 
+    it('preserves a nested map reference when dropping the matching image, while non-matching drops replace it', async () => {
+      catalog();
+      const nested = { ...ref, fileName: 'west/realm.png' };
+      const { container } = start({ ...saved(), mapReference: nested });
+      expect(input('map-reference-mismatch-notice')?.textContent).toContain(nested.fileName);
+
+      await act(async () => {
+        fireEvent.drop(container.querySelector('.app-shell')!, {
+          dataTransfer: { files: [file('realm.png')] },
+        });
+      });
+      expect(input('map-reference-mismatch-notice')).toBeNull();
+      expect(flush().mapReference).toEqual(nested);
+
+      const otherNested = { ...ref, fileName: 'east/realm.png' };
+      await load(serializeCampaignDocument({ ...saved(), mapReference: otherNested }));
+      expect(input('map-reference-mismatch-notice')?.textContent).toContain(otherNested.fileName);
+
+      await act(async () => {
+        fireEvent.drop(container.querySelector('.app-shell')!, {
+          dataTransfer: { files: [file('replacement.png')] },
+        });
+      });
+      expect(input('map-reference-mismatch-notice')).toBeNull();
+      expect(flush().mapReference).toEqual({ fileName: 'replacement.png', width: 800, height: 600 });
+    });
+
     it('keeps the previous map choice if saving an imported campaign fails', async () => {
       // Isolate quota failures from happy-dom's shared, bound storage methods.
       vi.spyOn(window, 'localStorage', 'get').mockReturnValue(new Storage());

@@ -214,8 +214,16 @@ describe('saved map references', () => {
     ).toBe('matched');
 
     const nested = { ...saved, fileName: 'west/arrat-640.png' };
+    const winNested = { ...saved, fileName: 'west\\arrat-640.png' };
     const picked = { name: saved.fileName!, width: 640, height: 480, source: 'file' as const };
     expect(evaluateMapReferenceMatch(nested, picked).status).toBe('matched');
+    expect(evaluateMapReferenceMatch(winNested, picked).status).toBe('matched');
+    expect(
+      evaluateMapReferenceMatch(winNested, { ...picked, name: 'west/arrat-640.png', source: 'local-reference' }).status,
+    ).toBe('matched');
+    expect(
+      findMatchingLocalReferenceMap([{ name: 'west/arrat-640.png' }], winNested),
+    ).toEqual({ name: 'west/arrat-640.png' });
     expect(evaluateMapReferenceMatch(nested, { ...picked, name: 'east/arrat-640.png', source: 'local-reference' }))
       .toMatchObject({ status: 'mismatch', reason: 'different-file' });
     expect(evaluateMapReferenceMatch({ ...saved, fileName: null }, { ...picked, source: 'sample' }))

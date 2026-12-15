@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Post-deployment polish
+
+- Preserve nested saved map references when dragging and dropping a matching image onto a campaign awaiting reattachment, while still letting non-matching drops replace the map.
+- Normalize backslash path separators when matching local map references and extracting basenames.
+- Let the domain target label in the map tool strip truncate earlier (`min-width: 72px`) so selection counts stay visible at 1280 px with both side panels open, and remove duplicate punctuation in the sample-sheet notice.
+
 ## 2026-12-15 — [CampaignTool on GitHub Pages](https://516m4gpie.github.io/CampaignTool/)
 
 ### Web deployment review

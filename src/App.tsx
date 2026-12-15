@@ -905,7 +905,12 @@ export function App() {
   // same raster. Only the newest request owns the loading indicator and URL.
   const loadMap = useCallback(async (
     source: File | LocalReferenceMapEntry | MapImageInfo,
-    purpose: 'open' | 'restore' | 'match-import' | { reattach: CampaignMapReference },
+    purpose:
+      | 'open'
+      | 'restore'
+      | 'match-import'
+      | { reattach: CampaignMapReference }
+      | { openOrReattach: CampaignMapReference },
   ) => {
     const generation = ++requests.current.map;
     cancelWrite();
@@ -929,7 +934,11 @@ export function App() {
         loaded.revoke?.();
         return;
       }
-      if (typeof purpose === 'object') {
+      const matchedDropReattach =
+        typeof purpose === 'object' &&
+        'openOrReattach' in purpose &&
+        evaluateMapReferenceMatch(purpose.openOrReattach, loaded).status === 'matched';
+      if (typeof purpose === 'object' && 'reattach' in purpose) {
         const match = evaluateMapReferenceMatch(purpose.reattach, loaded);
         if (match.status !== 'matched') {
           loaded.revoke?.();
@@ -939,6 +948,8 @@ export function App() {
           );
         }
         setStatusToast('Map reattached. Check the grid against the original landmarks.');
+      } else if (matchedDropReattach) {
+        setStatusToast('Map reattached. Check the grid against the original landmarks.');
       }
       invalidateDetections();
       displayedMapRef.current.revoke?.();
@@ -947,7 +958,10 @@ export function App() {
       setShowStart(false);
       opened(loaded, file, 'id' in source ? source : undefined);
       setSelectedLocalUrl(!file && 'url' in source ? source.url : '');
-      if (purpose === 'open') {
+      if (
+        purpose === 'open' ||
+        (typeof purpose === 'object' && 'openOrReattach' in purpose && !matchedDropReattach)
+      ) {
         setSavedMapReference({ fileName: loaded.name, width: loaded.width, height: loaded.height });
       } else if (purpose === 'match-import' && 'id' in source) {
         setStatusToast('Map matched by filename and dimensions. Check the grid alignment.');
@@ -3353,6 +3367,9 @@ export function App() {
     if (!file) return;
     if (file.name.toLowerCase().endsWith('.json') || file.type === 'application/json') {
       void handleLoadCampaignFile(file);
+    } else if (needsMap || library.ambiguous) {
+      requests.current.campaign++;
+      void loadMap(file, { openOrReattach: savedMapReference });
     } else {
       void handleOpenMap(file);
     }
@@ -3846,7 +3863,7 @@ export function App() {
             >
               <div className="floating-notice-text">
                 <strong>Sample reference sheet active.</strong> Drop your map image here or choose{' '}
-                <em>File → Open map image…</em>.
+                <em>File → Open map image</em>.
                 {supportsLocalReferenceMaps() && (
                   <> For automatic loading, place it in <code>references/</code>.</>
                 )}
