@@ -782,11 +782,7 @@ export function App() {
       app: 'C1028',
       campaignName: campaignName.trim() || 'Arrat Campaign',
       updatedAt: new Date().toISOString(),
-      mapReference: {
-        fileName: savedMapReference.fileName,
-        width: savedMapReference.width,
-        height: savedMapReference.height,
-      },
+      mapReference: { ...savedMapReference },
       calibration,
       grid: { ...hexGridConfig, hexMiles: activeResolution },
       hexes6mi: hexLayers.hexes6mi,
@@ -807,9 +803,7 @@ export function App() {
     };
   }, [
     campaignName,
-    savedMapReference.fileName,
-    savedMapReference.width,
-    savedMapReference.height,
+    savedMapReference,
     calibration,
     hexGridConfig,
     activeResolution,
@@ -828,8 +822,19 @@ export function App() {
     simulationRules,
   ]);
 
+  const library = useMapLibrary(
+    storage, startupLoad.failures.length ? null : startupLoad.revision, savedMapReference,
+  );
+  const { cancelWrite, opened, refresh, setAmbiguous, setChoice, initialChoice, adoptCurrentMap } = library;
+  // A file left on screen from the previous campaign hasn't been chosen for
+  // an import, even if its basename and dimensions happen to match.
+  const needsMap = mapRefMatch.status === 'mismatch' ||
+    (mapRefMatch.status === 'matched' && library.unresolved);
+  const showMapNotice = (library.ambiguous || needsMap) && !mapMismatchDismissed && interactionMode === 'select';
+
   const autosave = useCampaignAutosave({
     enabled: !showStart,
+    onSaved: library.onSaved,
     storage,
     initialFailures: startupLoad.failures,
     initialRevision: startupLoad.revision,
@@ -837,8 +842,6 @@ export function App() {
       startupLoad.sourceKey === CAMPAIGN_STORAGE_KEY ? startupLoad.doc : null,
     buildDocument: buildCurrentCampaignDocument,
   });
-  const library = useMapLibrary(storage, autosave.state.kind === 'ok' ? autosave.revision : null, savedMapReference);
-  const { cancelWrite, opened, refresh, setAmbiguous, setChoice, initialChoice, adoptCurrentMap } = library;
 
   const handleDownloadUnreadableStorage = useCallback(() => {
     for (const key of CAMPAIGN_STORAGE_KEYS_IN_PRIORITY) {
@@ -3754,7 +3757,7 @@ export function App() {
           </div>
         )}
 
-        {gridTooDenseToDraw && interactionMode === 'select' && (
+        {gridTooDenseToDraw && !showMapNotice && interactionMode === 'select' && (
           <div id="dense-grid-notice" className="mode-banner" role="status">
             <span>
               Zoom in to view the {activeResolution}-mile hex grid (currently{' '}
@@ -3770,7 +3773,7 @@ export function App() {
           </div>
         )}
 
-        {library.ambiguous && !mapMismatchDismissed && interactionMode === 'select' && (
+        {showMapNotice && library.ambiguous && (
           <aside id="ambiguous-map-notice" className="floating-notice" role="status">
             <div className="floating-notice-text">
               Several maps match “{savedMapReference.fileName}”. Choose the original in Map Setup.
@@ -3781,10 +3784,7 @@ export function App() {
           </aside>
         )}
 
-        {!library.ambiguous && mapRefMatch.status === 'mismatch' &&
-          !mapMismatchDismissed &&
-          interactionMode === 'select' &&
-          !gridTooDenseToDraw && (
+        {showMapNotice && !library.ambiguous && (
             <aside
               id="map-reference-mismatch-notice"
               className="floating-notice"
@@ -3793,14 +3793,14 @@ export function App() {
             >
               <div className="floating-notice-text">
                 <strong>Expected campaign map:</strong>{' '}
-                {mapRefMatch.expected.fileName
-                  ? `"${mapRefMatch.expected.fileName}"`
+                {savedMapReference.fileName
+                  ? `"${savedMapReference.fileName}"`
                   : 'Original map'}
-                {mapRefMatch.expected.width > 0 && mapRefMatch.expected.height > 0
-                  ? ` (${mapRefMatch.expected.width} × ${mapRefMatch.expected.height})`
+                {savedMapReference.width > 0 && savedMapReference.height > 0
+                  ? ` (${savedMapReference.width} × ${savedMapReference.height})`
                   : ''}
-                . Currently displaying <em>{mapRefMatch.displayedName}</em> (
-                {mapRefMatch.displayedWidth} × {mapRefMatch.displayedHeight}). Reattach the original
+                . Currently displaying <em>{mapImage.name}</em> (
+                {mapImage.width} × {mapImage.height}). Reattach the original
                 to keep the saved reference and grid alignment.
               </div>
               <button
@@ -3898,7 +3898,7 @@ export function App() {
             mapImage={mapImage}
             library={library}
             reference={savedMapReference}
-            onReattach={mapRefMatch.status === 'mismatch' || library.ambiguous ? pickOriginal : undefined}
+            onReattach={needsMap || library.ambiguous ? pickOriginal : undefined}
             onOpenBrowserMap={(info) => void handleOpenMap(info)}
             onPairBrowserMap={(info) => void runPairedDetection(async () =>
               decodeBrowserMap(await readBrowserMap(info), info))}

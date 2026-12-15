@@ -24,7 +24,7 @@ export function MapLibraryPanel({ library, reference, onOpen, onPair, detecting,
   const [confirmId, setConfirmId] = useState('');
   const [estimate, setEstimate] = useState('');
   const selected = items.find((item) => item.id === selectedId);
-  const canSave = active && !active.id && !ambiguous &&
+  const canSave = active && !active.id && !ambiguous && !library.unresolved &&
     matchesChosenMap(reference, active.file.name, active.width, active.height);
   const busy = saving || removing || loading;
 

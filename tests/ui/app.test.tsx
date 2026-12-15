@@ -1203,7 +1203,7 @@ describe('campaign sessions', () => {
     expect(flush().hexes3mi['0,0']?.landValue?.landValueOverride).toBeNull();
   });
 
-  it('preserves split holdings and tribute through edit, undo, redo, export, reload and a turn', async () => {
+  function tributeCampaign() {
     const { hexLayers, territories } = asymmetricHoldings();
     const doc = createInitialCampaignDocument({
       ...hexLayers,
@@ -1217,7 +1217,11 @@ describe('campaign sessions', () => {
     });
     doc.campaignClock.workspaceMode = 'campaign';
     doc.campaignClock.autoSnapshotOnMonthAdvance = true;
-    start(doc);
+    return doc;
+  }
+
+  it('preserves split holdings and tribute through edit, undo, redo, export, reload and a turn', async () => {
+    start(tributeCampaign());
 
     const check = (urban: number, rural: number, tribute: number) => {
       const current = flush();
@@ -1331,14 +1335,23 @@ describe('campaign sessions', () => {
   });
 
   it('allows manual export when local storage is unavailable', async () => {
+    vi.stubEnv('MODE', 'pages');
+    vi.stubGlobal('indexedDB', undefined);
     vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
       throw new DOMException('Denied', 'SecurityError');
     });
     render(<App />);
+    expect(screen.getByText(/Autosave is unavailable/)).toBeTruthy();
     await load(serializeCampaignDocument(campaign('In memory')));
     expect(input('campaign-count-readout').textContent).toContain('1 domains');
     expect(input('autosave-banner').dataset.state).toBe('unavailable');
     expect(input('autosave-banner').textContent).toContain('Export JSON');
+    await openDrawer('open-map-setup-btn');
+    expect(input('map-library-status').textContent).toContain('storage is unavailable');
+    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:campaign');
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    fireEvent.click(input('topbar-save-json-btn'));
+    expect(JSON.parse(await (url.mock.calls[0]![0] as Blob).text()).campaignName).toBe('In memory');
     const unload = new Event('beforeunload', { cancelable: true });
     fireEvent(window, unload);
     expect(unload.defaultPrevented).toBe(true);
@@ -1423,10 +1436,17 @@ describe('campaign sessions', () => {
 
     it('moves a local save to Pages, checks reattachment, reloads and exports it back', async () => {
       catalog();
-      const doc = saved();
+      const doc = tributeCampaign();
       doc.mapReference = { ...ref, fileName: 'west/realm.png' };
-      doc.grid.originX = 184.5;
+      doc.grid.originX += 0.5;
+      async function checkLedger() {
+        await openDrawer('open-domains-panel-btn');
+        fireEvent.click(screen.getByText('Vassal', { selector: '.domain-list-name' }));
+        expect(input('domain-demo-urban').textContent).toBe('50');
+        expect(input('ledger-tribute-out').textContent).toBe('320 gp');
+      }
       const local = start(doc);
+      await checkLedger();
       await openDrawer('open-map-setup-btn');
       expect(input('setup-local-references').textContent).toContain('references/');
       const download = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:campaign');
@@ -1464,10 +1484,14 @@ describe('campaign sessions', () => {
       await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
       expect(input('setup-expected-map')).toBeNull();
       expect(input('map-reference-mismatch-notice')).toBeNull();
+      const beforeReload = window.localStorage.getItem(CAMPAIGN_STORAGE_KEY);
       hosted.unmount();
       const restored = render(<App />);
       await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
       expect(input('start-title')).toBeNull();
+      expect(flush().schemaVersion).toBe(11);
+      expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(beforeReload);
+      await checkLedger();
       const returned = await exportCampaign();
       const normalize = (raw: string) => ({ ...JSON.parse(raw), updatedAt: null });
       expect(normalize(returned)).toEqual(normalize(exported));
@@ -1480,7 +1504,65 @@ describe('campaign sessions', () => {
       render(<App />);
       await load(returned);
       expect(input('map-name-label').textContent).toBe('west/realm.png');
+      await checkLedger();
       expect(normalize(await exportCampaign())).toEqual(normalize(exported));
+    });
+
+    async function chooseSecondCopy() {
+      catalog(entry, { ...entry, id: 'two' });
+      start(saved());
+      await openDrawer('open-map-setup-btn');
+      fireEvent.change(input('browser-map-select'), { target: { value: 'two' } });
+      await act(async () => fireEvent.click(input('open-browser-map')));
+    }
+
+    it('saves the chosen namesake before pagehide returns, even if React never renders again', async () => {
+      await chooseSecondCopy();
+      fireEvent.change(input('setup-campaign-name-input'), { target: { value: 'Edited' } });
+      const storage = window.localStorage;
+      act(() => {
+        window.dispatchEvent(new Event('pagehide'));
+        const { doc, revision } = loadCampaignStartup(storage);
+        expect(doc.campaignName).toBe('Edited');
+        expect(JSON.parse(storage.getItem('c1028.map-choice.v1')!))
+          .toMatchObject({ revision, choice: { id: 'two' } });
+      });
+    });
+
+    it('requires reattachment when only the basename of a previous campaign matches', async () => {
+      catalog(entry);
+      start(saved());
+      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
+      const nested = { ...ref, fileName: 'elsewhere/realm.png' };
+      await load(serializeCampaignDocument({
+        ...saved(), mapReference: nested, calibration: { pixelsPerMile: 1 },
+      }));
+      expect(input('map-reference-mismatch-notice')?.textContent).toContain(nested.fileName);
+      expect(input('dense-grid-notice')).toBeNull();
+      expect(flush().mapReference).toEqual(nested);
+      await act(async () => chooseFile('reattach-map-input', file()));
+      expect(input('map-reference-mismatch-notice')).toBeNull();
+      expect(input('dense-grid-notice')).toBeTruthy();
+      expect(flush().mapReference).toEqual(nested);
+    });
+
+    it('keeps the previous map choice if saving an imported campaign fails', async () => {
+      // Isolate quota failures from happy-dom's shared, bound storage methods.
+      vi.spyOn(window, 'localStorage', 'get').mockReturnValue(new Storage());
+      await chooseSecondCopy();
+      flush();
+      const storage = window.localStorage;
+      const before = storage.getItem('c1028.map-choice.v1');
+      expect(JSON.parse(before!).choice.id).toBe('two');
+      const put = storage.setItem.bind(storage);
+      vi.spyOn(storage, 'setItem').mockImplementation((key, value) => {
+        if (key === CAMPAIGN_STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError');
+        put(key, value);
+      });
+      await load(serializeCampaignDocument({ ...saved(), campaignName: 'New' }));
+      expect(flush().campaignName).toBe('Base');
+      expect(input('autosave-banner').dataset.state).toBe('failed');
+      expect(storage.getItem('c1028.map-choice.v1')).toBe(before);
     });
 
     it('saves original bytes after validation and restores the chosen copy only for this autosave', async () => {

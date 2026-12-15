@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased — Web deployment review
+
+- Preserve the selected map when closing a tab and when a new campaign fails to save. Keep the reattachment prompt visible if the previous campaign used a different map with the same filename.
+
 ## Unreleased — Hosted first run and campaign transfer
 
 - Open a map, import JSON or try the sample on first visit. Existing saves and recovery warnings open directly in the editor.

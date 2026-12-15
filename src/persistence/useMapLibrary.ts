@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { loadImageFromFile, type LoadedMapImage, type LocalReferenceMapEntry } from '../map/imageLoader';
 import { hasSavedMapReference, readStoredCampaignRevision, type CampaignMapReference } from './campaignFile';
 import { describeMap, mapImageStore, matchesChosenMap, matchesMap, type MapImageInfo } from './mapImageStore';
@@ -62,10 +62,11 @@ function storageMessage(error: unknown): string {
 
 export function useMapLibrary(
   storage: Storage | null,
-  revision: string | null,
+  initialRevision: string | null,
   reference: CampaignMapReference,
 ) {
-  const [initialChoice] = useState(() => readChoice(storage, revision, reference));
+  const [initialChoice] = useState(() => readChoice(storage, initialRevision, reference));
+  const committed = useRef({ revision: initialRevision, reference });
   const [choice, setChoice] = useState<Choice>(initialChoice);
   const [items, setItems] = useState<MapImageInfo[]>([]);
   const [active, setActive] = useState<{
@@ -78,7 +79,7 @@ export function useMapLibrary(
   const reads = useRef(0);
   const writes = useRef(0);
 
-  useEffect(() => {
+  const remember = useCallback((revision: string | null) => {
     if (!storage || !revision || !hasSavedMapReference(reference)) return;
     try {
       if (readStoredCampaignRevision(storage) !== revision) return;
@@ -86,7 +87,23 @@ export function useMapLibrary(
     } catch {
       // A best-effort hint must never pause or override the campaign autosave.
     }
-  }, [storage, revision, reference, choice]);
+  }, [storage, reference, choice]);
+
+  // A pagehide flush may be the last thing this tab does. Link the hint to
+  // the new revision in that same call, without waiting for another render.
+  const onSaved = useCallback((revision: string) => {
+    if (committed.current.revision === revision && committed.current.reference === reference) return;
+    committed.current = { revision, reference };
+    remember(revision);
+  }, [reference, remember]);
+
+  // An ID can change independently of the JSON (a completed cache write,
+  // deletion or another copy with the same name and dimensions). Importing
+  // creates a new reference object even if the name and dimensions match.
+  // Wait for that document to save before replacing the old campaign's hint.
+  useLayoutEffect(() => {
+    if (choice && committed.current.reference === reference) remember(committed.current.revision);
+  }, [reference, choice, remember]);
 
   const refresh = useCallback(async () => {
     const token = ++reads.current;
@@ -176,7 +193,8 @@ export function useMapLibrary(
   }, [active]);
 
   return {
-    items, active, saving, removing, error, ambiguous, initialChoice,
+    items, active, saving, removing, error, ambiguous, initialChoice, onSaved,
+    unresolved: choice === null,
     setAmbiguous, setChoice, refresh, opened, adoptCurrentMap, cancelWrite, save, remove,
   };
 }

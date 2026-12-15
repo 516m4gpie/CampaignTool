@@ -40,6 +40,8 @@ export interface CampaignAutosaveControllerArgs {
   /** Coalescing delay in milliseconds (defaults to `AUTOSAVE_DEBOUNCE_MS`). */
   debounceMs?: number;
   onStateChange?: (state: AutosaveState) => void;
+  /** Runs synchronously on a successful save or content match, including during pagehide. */
+  onSaved?: (revision: string) => void;
   scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   cancelTimer?: (id: ReturnType<typeof setTimeout>) => void;
 }
@@ -55,7 +57,6 @@ function initialAutosaveState(
 
 export interface CampaignAutosaveController {
   getState: () => AutosaveState;
-  getRevision: () => string | null;
   hasPending: () => boolean;
   schedule: (buildDocument: () => CampaignDocument) => void;
   /** Synchronously flushes any queued debounced autosave; returns `true` when state is `ok`. */
@@ -82,6 +83,7 @@ export function createCampaignAutosaveController({
   initialStoredDocument,
   debounceMs = AUTOSAVE_DEBOUNCE_MS,
   onStateChange,
+  onSaved,
   scheduleTimer = (fn, ms) => globalThis.setTimeout(fn, ms),
   cancelTimer = (id) => globalThis.clearTimeout(id),
 }: CampaignAutosaveControllerArgs): CampaignAutosaveController {
@@ -122,6 +124,8 @@ export function createCampaignAutosaveController({
     const doc = latestBuildDocument();
     const prepared = prepareSerializedCampaign(doc);
     if (mode === 'auto' && prepared.contentKey === storedContentKey) {
+      // Choosing a different copy of the same map needn't change portable JSON.
+      if (revision !== null) onSaved?.(revision);
       return;
     }
 
@@ -136,6 +140,7 @@ export function createCampaignAutosaveController({
       lastSavedAt = result.savedAt;
       paused = false;
       setState({ kind: 'ok', lastSavedAt: result.savedAt });
+      onSaved?.(revision);
     } else if (result.reason === 'conflict') {
       paused = true;
       setState({ kind: 'paused-conflict', lastSavedAt });
@@ -202,7 +207,6 @@ export function createCampaignAutosaveController({
 
   return {
     getState: () => state,
-    getRevision: () => revision,
     hasPending: () => pendingTimer !== null,
     schedule,
     flush,
@@ -216,6 +220,7 @@ export function createCampaignAutosaveController({
 interface UseCampaignAutosaveArgs {
   /** The hosted welcome screen has no campaign edits to save yet. */
   enabled?: boolean;
+  onSaved?: CampaignAutosaveControllerArgs['onSaved'];
   storage: Storage | null;
   initialFailures: CampaignStorageReadFailure[];
   initialRevision: string | null;
@@ -232,7 +237,6 @@ interface UseCampaignAutosaveArgs {
 
 export interface CampaignAutosaveControls {
   state: AutosaveState;
-  revision: string | null;
   /** Synchronously flushes any pending debounced autosave. */
   flush: () => boolean;
   /** Retries a failed save with the normal stale-tab check. */
@@ -250,6 +254,7 @@ export interface CampaignAutosaveControls {
  */
 export function useCampaignAutosave({
   enabled = true,
+  onSaved,
   storage,
   initialFailures,
   initialRevision,
@@ -262,8 +267,10 @@ export function useCampaignAutosave({
   );
 
   const buildDocumentRef = useRef(buildDocument);
+  const onSavedRef = useRef(onSaved);
   useLayoutEffect(() => {
     buildDocumentRef.current = buildDocument;
+    onSavedRef.current = onSaved;
   });
 
   const [controller] = useState<CampaignAutosaveController>(() =>
@@ -274,6 +281,7 @@ export function useCampaignAutosave({
       initialStoredDocument,
       debounceMs,
       onStateChange: setState,
+      onSaved: (revision) => onSavedRef.current?.(revision),
     }),
   );
 
@@ -329,5 +337,5 @@ export function useCampaignAutosave({
     [controller],
   );
 
-  return { state, revision: controller.getRevision(), flush, retry, overwriteStorage };
+  return { state, flush, retry, overwriteStorage };
 }
