@@ -1,20 +1,22 @@
 # Changelog
 
-## Unreleased — Web deployment review
+## 2026-12-15 — [CampaignTool on GitHub Pages](https://516m4gpie.github.io/CampaignTool/)
+
+### Web deployment review
 
 - Preserve the selected map when closing a tab and when a new campaign fails to save. Keep the reattachment prompt visible if the previous campaign used a different map with the same filename.
 
-## Unreleased — Hosted first run and campaign transfer
+### Hosted first run and campaign transfer
 
 - Open a map, import JSON or try the sample on first visit. Existing saves and recovery warnings open directly in the editor.
 - Reattach missing images without replacing the saved reference or recalibrating. Distinguish the browser library from local reference files and document transfers in both directions.
 
-## Unreleased — Browser map library
+### Browser map library
 
 - Restore primary map files on reload and resolve duplicate names in Map Setup. Keep saved campaigns portable at schema v11.
 - Retry failed saves, use a stored map for paired calibration and confirm removal independently of the campaign.
 
-## Unreleased — GitHub Pages build
+### GitHub Pages build
 
 - Add a static build and preview at `/CampaignTool/`. Keep automatic map discovery in local mode and open images directly from the device in either mode.
 - Check pull requests and restrict Pages publishing to successful builds on `main`.

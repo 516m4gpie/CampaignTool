@@ -1,8 +1,10 @@
 # C1028 — ACKS II Campaign Map Viewer
 
+**[Launch the web app](https://516m4gpie.github.io/CampaignTool/)** · [Move an existing campaign](#moving-a-campaign) · [Run locally](#local-installation)
+
 Single-user GM application for the C1028 (Arrat) ACKS II campaign, supporting multiscale political mapping, domain administration, demographics, mining, fiscal ledgers, and campaign time tracking.
 
-Already running the local app? See [Moving a campaign](#moving-a-campaign) before switching to the web build or another device.
+Open a map, import a campaign or try the sample. Saves and map copies stay in this browser profile. If you're switching from the local app, **export your campaign JSON first** and keep your original map files.
 
 **Current increment:** Stages 0–12 + Transitional Domains, Senatorial Republics, Modifiable/Generated Features, Domain Big Brush, and Bulk Land Value Overrides (`schemaVersion: 11`). See `ROADMAP.md` for stage status and `PROJECT.md` for the long-term vision.
 
@@ -92,7 +94,11 @@ Open `http://127.0.0.1:4174/CampaignTool/`. Both builds write to `dist/`, so reb
 
 The first visit offers **Open map** to start with an image, **Import campaign** to restore a JSON save, or **Try sample** to explore the built-in map. You can also drop a single image or JSON file onto the window. Returning users go straight to their campaign or its recovery controls.
 
-The Pages workflow checks pull requests. Only a successful push build or manual run on `main` can publish `dist/`. Before the first deployment, set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. Keep private maps and saves out of the published files.
+### Publishing and recovery
+
+[GitHub Pages](https://github.com/516m4gpie/CampaignTool/settings/pages) uses **GitHub Actions** as its source. The [Pages workflow](https://github.com/516m4gpie/CampaignTool/actions/workflows/pages.yml) checks pull requests. Only a successful push build or manual run on `main` can publish `dist/`. Keep the project path at `/CampaignTool/` and private maps and saves out of published files.
+
+After an update, check the build and deploy jobs, then open the web app at the same address. With a backed-up test campaign, verify the original map, grid alignment, settlements and ledger totals after reload. If a deployment breaks the app, revert the offending change and redeploy the last working version. Preserve browser data. Export a backup before editing with an older build and check that it supports the save's schema.
 
 ## Moving a campaign
 
