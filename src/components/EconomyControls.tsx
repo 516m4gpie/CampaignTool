@@ -9,12 +9,18 @@ import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/he
 import type { DomainRecord } from '../politics/domains';
 import {
   DEFAULT_DOMAIN_FISCAL_SETTINGS,
+  DOMAIN_MONOPOLY_TIER_BY_ID,
+  DOMAIN_MONOPOLY_TIER_CATALOG,
   STRONGHOLD_MAINTENANCE_RATE_MONTHLY,
   createDefaultDomainFiscalSettings,
+  createDefaultDomainMonopolyRecord,
   createDefaultHexLandValueData,
   hasNonEmptyLandValue,
   type DomainFiscalSettings,
   type DomainFiscalLedger,
+  type DomainMonopolyRecord,
+  type DomainMonopolyScope,
+  type DomainMonopolyTier,
   type HexLandValueData,
   type HexOreMode,
   type JjOreGrade,
@@ -478,35 +484,77 @@ export function DomainFiscalLedgerSection({
   const [expandedState, setExpandedState] = useState<{
     domainId: string;
     settings: boolean;
+    monopolies: boolean;
     settlements: boolean;
     mines: boolean;
   }>({
     domainId: domain.id,
     settings: false,
+    monopolies: false,
     settlements: false,
     mines: false,
   });
   const settingsExpanded = expandedState.domainId === domain.id && expandedState.settings;
+  const monopoliesExpanded = expandedState.domainId === domain.id && expandedState.monopolies;
   const settlementsExpanded = expandedState.domainId === domain.id && expandedState.settlements;
   const minesExpanded = expandedState.domainId === domain.id && expandedState.mines;
-  const toggleLedgerSection = (key: 'settings' | 'settlements' | 'mines') => {
+  const toggleLedgerSection = (key: 'settings' | 'monopolies' | 'settlements' | 'mines') => {
     setExpandedState((prev) => {
       const base =
         prev.domainId === domain.id
           ? prev
-          : { domainId: domain.id, settings: false, settlements: false, mines: false };
+          : {
+              domainId: domain.id,
+              settings: false,
+              monopolies: false,
+              settlements: false,
+              mines: false,
+            };
       return { ...base, [key]: !base[key] };
     });
   };
 
   const fiscal: DomainFiscalSettings = domain.fiscal ?? DEFAULT_DOMAIN_FISCAL_SETTINGS;
+  const domainMonopolies: readonly DomainMonopolyRecord[] = fiscal.monopolies ?? [];
 
   const patchFiscal = (partial: Partial<DomainFiscalSettings>) => {
-    onUpdateFiscal({
+    const merged: DomainFiscalSettings = {
       ...createDefaultDomainFiscalSettings(),
       ...fiscal,
       ...partial,
+    };
+    if (!merged.monopolies || merged.monopolies.length === 0) {
+      delete merged.monopolies;
+    }
+    onUpdateFiscal(merged);
+  };
+
+  const addMonopoly = (tier: DomainMonopolyTier) => {
+    const existingIds = new Set(domainMonopolies.map((m) => m.id));
+    let idx = domainMonopolies.length + 1;
+    let id = `monop-${Date.now()}-${idx}`;
+    while (existingIds.has(id)) {
+      idx++;
+      id = `monop-${Date.now()}-${idx}`;
+    }
+    const created = createDefaultDomainMonopolyRecord({
+      id,
+      tier,
+      scope: 'personal_domain',
+      includeFreeCities: false,
     });
+    patchFiscal({ monopolies: [...domainMonopolies, created] });
+  };
+
+  const updateMonopoly = (monopolyId: string, patch: Partial<DomainMonopolyRecord>) => {
+    patchFiscal({
+      monopolies: domainMonopolies.map((m) => (m.id === monopolyId ? { ...m, ...patch } : m)),
+    });
+  };
+
+  const removeMonopoly = (monopolyId: string) => {
+    const next = domainMonopolies.filter((m) => m.id !== monopolyId);
+    patchFiscal({ monopolies: next.length > 0 ? next : undefined });
   };
 
   const parseNonNeg = (raw: string): number => {
@@ -517,24 +565,222 @@ export function DomainFiscalLedgerSection({
 
   if (!ledger) return null;
 
+  const monopolyContributionById = new Map(
+    ledger.domainMonopolyContributions.map((item) => [item.monopolyId, item]),
+  );
+
   return (
     <section id="domain-fiscal-ledger-section" className="control-section">
       <div className="section-title-row">
         <h3 className="section-heading">{domain.name} · Monthly ledger (gp)</h3>
-        <button
-          id="toggle-domain-fiscal-settings-btn"
-          type="button"
-          className={`btn btn-xs${settingsExpanded ? ' btn-toggled' : ''}`}
-          aria-expanded={settingsExpanded}
-          onClick={() => toggleLedgerSection('settings')}
-        >
-          {settingsExpanded ? 'Hide Rates' : 'Rates & Tribute'}
-        </button>
+        <div className="button-row">
+          <button
+            id="toggle-domain-monopolies-btn"
+            type="button"
+            className={`btn btn-xs${monopoliesExpanded ? ' btn-toggled' : ''}`}
+            aria-expanded={monopoliesExpanded}
+            onClick={() => toggleLedgerSection('monopolies')}
+          >
+            {monopoliesExpanded
+              ? 'Hide Monopolies'
+              : domainMonopolies.length > 0
+                ? `Monopolies (${domainMonopolies.length})`
+                : 'Monopolies'}
+          </button>
+          <button
+            id="toggle-domain-fiscal-settings-btn"
+            type="button"
+            className={`btn btn-xs${settingsExpanded ? ' btn-toggled' : ''}`}
+            aria-expanded={settingsExpanded}
+            onClick={() => toggleLedgerSection('settings')}
+          >
+            {settingsExpanded ? 'Hide Rates' : 'Rates & Tribute'}
+          </button>
+        </div>
       </div>
 
       <p className="field-hint">
         This ledger includes tribute received and paid. Vassal treasuries are separate.
       </p>
+
+      {/* Domain-Level Monopolies Editor */}
+      {monopoliesExpanded && (
+        <div id="domain-monopolies-box" className="demo-subbox fiscal-settings-box">
+          <p className="field-hint">
+            Generic monopoly presets: Common <code>0.17</code>, Generic <code>0.31</code>,
+            Precious <code>0.64</code> gp/urban fam/mo (or Custom). Additive with any
+            per-settlement monopoly overrides.
+          </p>
+
+          <div className="button-row">
+            <button
+              id="add-monopoly-common-btn"
+              type="button"
+              className="btn btn-xs"
+              onClick={() => addMonopoly('common')}
+            >
+              + Common (0.17)
+            </button>
+            <button
+              id="add-monopoly-generic-btn"
+              type="button"
+              className="btn btn-xs"
+              onClick={() => addMonopoly('generic')}
+            >
+              + Generic (0.31)
+            </button>
+            <button
+              id="add-monopoly-precious-btn"
+              type="button"
+              className="btn btn-xs"
+              onClick={() => addMonopoly('precious')}
+            >
+              + Precious (0.64)
+            </button>
+            <button
+              id="add-monopoly-custom-btn"
+              type="button"
+              className="btn btn-xs"
+              onClick={() => addMonopoly('custom')}
+            >
+              + Custom
+            </button>
+          </div>
+
+          {domainMonopolies.length === 0 ? (
+            <p className="field-hint">No domain monopoly charters configured yet.</p>
+          ) : (
+            domainMonopolies.map((monop) => {
+              const contrib = monopolyContributionById.get(monop.id);
+              return (
+                <div
+                  key={monop.id}
+                  className="monopoly-charter-card"
+                  data-monopoly-id={monop.id}
+                >
+                  <div className="monopoly-charter-header">
+                    <input
+                      id={`monop-name-${monop.id}`}
+                      type="text"
+                      className="text-input"
+                      aria-label="Monopoly merchandise name"
+                      placeholder="Merchandise (e.g. Salt, Gems)"
+                      value={monop.name}
+                      onChange={(e) => updateMonopoly(monop.id, { name: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-danger"
+                      onClick={() => removeMonopoly(monop.id)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+
+                  <div className="two-col-inputs">
+                    <div className="field-block">
+                      <label htmlFor={`monop-tier-${monop.id}`}>Category</label>
+                      <select
+                        id={`monop-tier-${monop.id}`}
+                        className="select-input"
+                        value={monop.tier}
+                        onChange={(e) => {
+                          const nextTier = e.target.value as DomainMonopolyTier;
+                          updateMonopoly(
+                            monop.id,
+                            nextTier === 'custom'
+                              ? { tier: 'custom' }
+                              : {
+                                  tier: nextTier,
+                                  ratePerFamilyGp: DOMAIN_MONOPOLY_TIER_BY_ID[nextTier].defaultRateGp,
+                                },
+                          );
+                        }}
+                      >
+                        {DOMAIN_MONOPOLY_TIER_CATALOG.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.id === 'custom'
+                              ? item.label
+                              : `${item.shortLabel} (${item.defaultRateGp.toFixed(2)})`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field-block">
+                      <label htmlFor={`monop-rate-${monop.id}`}>Rate (gp/fam/mo)</label>
+                      <DraftNumberInput
+                        id={`monop-rate-${monop.id}`}
+                        min={0}
+                        step={0.01}
+                        className="num-input"
+                        value={monop.ratePerFamilyGp}
+                        onCommit={(nextRate) => {
+                          const presetRate = DOMAIN_MONOPOLY_TIER_BY_ID[monop.tier].defaultRateGp;
+                          const matchesPreset =
+                            monop.tier !== 'custom' && Math.abs(nextRate - presetRate) < 1e-9;
+                          updateMonopoly(monop.id, {
+                            ratePerFamilyGp: nextRate,
+                            tier: matchesPreset ? monop.tier : 'custom',
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field-block">
+                    <label htmlFor={`monop-scope-${monop.id}`}>Scope</label>
+                    <select
+                      id={`monop-scope-${monop.id}`}
+                      className="select-input"
+                      value={monop.scope}
+                      onChange={(e) =>
+                        updateMonopoly(monop.id, {
+                          scope: e.target.value as DomainMonopolyScope,
+                        })
+                      }
+                    >
+                      <option value="personal_domain">Personal Domain (direct urban pops)</option>
+                      <option value="whole_realm">Whole Realm (direct + vassal urban pops)</option>
+                    </select>
+                  </div>
+
+                  <label className="checkbox-row" htmlFor={`monop-freecity-${monop.id}`}>
+                    <input
+                      id={`monop-freecity-${monop.id}`}
+                      type="checkbox"
+                      checked={monop.includeFreeCities}
+                      onChange={(e) =>
+                        updateMonopoly(monop.id, { includeFreeCities: e.target.checked })
+                      }
+                    />
+                    <span>Include Free Cities in monopoly base</span>
+                  </label>
+
+                  <div className="field-block">
+                    <label htmlFor={`monop-notes-${monop.id}`}>Notes</label>
+                    <input
+                      id={`monop-notes-${monop.id}`}
+                      type="text"
+                      className="text-input"
+                      placeholder="Charter grantor or notes (optional)"
+                      value={monop.notes}
+                      onChange={(e) => updateMonopoly(monop.id, { notes: e.target.value })}
+                    />
+                  </div>
+
+                  {contrib && (
+                    <div className="revenue-formula" data-monopoly-formula={monop.id}>
+                      {contrib.formulaSummary}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
       {/* Configurable Domain Fiscal Settings */}
       {settingsExpanded && (
         <div id="domain-fiscal-settings-box" className="demo-subbox fiscal-settings-box">
@@ -782,7 +1028,17 @@ export function DomainFiscalLedgerSection({
             </dd>
           </div>
           <div className="summary-dl-row">
-            <dt>Monopolies</dt>
+            <dt>
+              Monopolies
+              {ledger.domainMonopolyContributions.length > 0 &&
+              ledger.settlementMonopolyRevenueGp > 0
+                ? ` (${ledger.domainMonopolyContributions.length} charter${ledger.domainMonopolyContributions.length === 1 ? '' : 's'} ${formatGp(ledger.domainMonopolyRevenueGp)} + local ${formatGp(ledger.settlementMonopolyRevenueGp)})`
+                : ledger.domainMonopolyContributions.length > 0
+                  ? ` (${ledger.domainMonopolyContributions.length} charter${ledger.domainMonopolyContributions.length === 1 ? '' : 's'})`
+                  : ledger.settlementMonopolyRevenueGp > 0
+                    ? ' (local settlements)'
+                    : ''}
+            </dt>
             <dd id="ledger-monopoly-revenue" className="mono-value">
               {formatGp(ledger.monopolyRevenueGp)} gp
             </dd>
@@ -938,6 +1194,45 @@ export function DomainFiscalLedgerSection({
             {ledger.domainExtraStrongholdValueGp.toLocaleString()} gp · Min benchmark:{' '}
             <strong>{ledger.minimumStrongholdValueGp.toLocaleString()} gp</strong> (
             {ledger.effectiveSixMileHexes.toFixed(2)} × 6-mi hex)
+          </div>
+        </div>
+      )}
+
+      {/* Domain-Level Monopolies Breakdown */}
+      {ledger.domainMonopolyContributions.length > 0 && (
+        <div id="ledger-domain-monopolies-block" className="ledger-block">
+          <div className="field-label-row">
+            <h4 className="ledger-subheading">
+              Domain Monopolies ({ledger.domainMonopolyContributions.length})
+            </h4>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => toggleLedgerSection('monopolies')}
+            >
+              {monopoliesExpanded ? 'Hide Editor' : 'Edit'}
+            </button>
+          </div>
+          <div className="ledger-settlement-list">
+            {ledger.domainMonopolyContributions.map((m) => (
+              <div
+                key={m.monopolyId}
+                className="ledger-settlement-row"
+                title={m.formulaSummary}
+              >
+                <span>
+                  <strong>{m.name}</strong> (
+                  {m.ratePerFamilyGp.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 4,
+                  })}{' '}
+                  gp × {m.totalUrbanFamilies.toLocaleString()} fam ·{' '}
+                  {m.scope === 'whole_realm' ? 'Realm' : 'Domain'}
+                  {m.includeFreeCities ? ' + Free Cities' : ''})
+                </span>
+                <span className="mono-value">+{formatGp(m.monthlyRevenueGp)} gp</span>
+              </div>
+            ))}
           </div>
         </div>
       )}

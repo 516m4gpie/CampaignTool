@@ -32,8 +32,13 @@ import {
 import type { Point } from '../map/viewport';
 import {
   DEFAULT_DOMAIN_FISCAL_SETTINGS,
+  DOMAIN_MONOPOLY_TIER_BY_ID,
   createDefaultDomainFiscalSettings,
+  isDomainMonopolyScope,
+  isDomainMonopolyTier,
   type DomainFiscalSettings,
+  type DomainMonopolyRecord,
+  type DomainMonopolyTier,
 } from '../simulation/economyTypes';
 import type { MineRecord } from '../simulation/miningTypes';
 import {
@@ -1409,12 +1414,51 @@ function sanitizeNonNegNumber(raw: unknown, fallback: number): number {
   return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : fallback;
 }
 
+export function sanitizeDomainMonopolies(raw: unknown): DomainMonopolyRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const result: DomainMonopolyRecord[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const rawId = typeof obj.id === 'string' && obj.id.trim().length > 0 ? obj.id.trim() : '';
+    let id = rawId || `monop-${i + 1}`;
+    let suffix = 2;
+    while (seenIds.has(id)) {
+      id = `${rawId || `monop-${i + 1}`}-${suffix}`;
+      suffix++;
+    }
+    seenIds.add(id);
+
+    const tier: DomainMonopolyTier = isDomainMonopolyTier(obj.tier) ? obj.tier : 'common';
+    const fallbackRate = DOMAIN_MONOPOLY_TIER_BY_ID[tier].defaultRateGp;
+    const ratePerFamilyGp = sanitizeNonNegNumber(obj.ratePerFamilyGp, fallbackRate);
+    const scope = isDomainMonopolyScope(obj.scope) ? obj.scope : 'personal_domain';
+    const includeFreeCities = obj.includeFreeCities === true;
+    const name = typeof obj.name === 'string' ? obj.name : '';
+    const notes = typeof obj.notes === 'string' ? obj.notes : '';
+
+    result.push({
+      id,
+      name,
+      tier,
+      ratePerFamilyGp,
+      scope,
+      includeFreeCities,
+      notes,
+    });
+  }
+  return result;
+}
+
 export function sanitizeDomainFiscalSettings(raw: unknown): DomainFiscalSettings {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return createDefaultDomainFiscalSettings();
   }
   const obj = raw as Record<string, unknown>;
   const d = DEFAULT_DOMAIN_FISCAL_SETTINGS;
+  const monopolies = sanitizeDomainMonopolies(obj.monopolies);
   return {
     ruralTaxRateGp: sanitizeNonNegNumber(obj.ruralTaxRateGp, d.ruralTaxRateGp),
     defaultUrbanTaxRateGp: sanitizeNonNegNumber(
@@ -1435,6 +1479,7 @@ export function sanitizeDomainFiscalSettings(raw: unknown): DomainFiscalSettings
       obj.manualMiningRevenueGp,
       d.manualMiningRevenueGp,
     ),
+    ...(monopolies.length > 0 ? { monopolies } : {}),
   };
 }
 

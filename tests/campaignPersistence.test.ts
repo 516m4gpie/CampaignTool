@@ -1285,4 +1285,134 @@ describe('schema migration', () => {
     expect(rep.senate?.leadingSenators[1]!.domainId).toBeUndefined();
     expect(rep.senate?.leadingSenators[1]!.factionId).toBeUndefined();
   });
+
+  it('v11 · persists and sanitizes domain-level monopoly charters cleanly', () => {
+    const baseDoc = JSON.parse(
+      serializeCampaignDocument(
+        createInitialCampaignDocument({
+          campaignName: 'Monopoly Test',
+          mapReference: { fileName: 'hexless map.webp', width: 5800, height: 6200 },
+        }),
+      ),
+    ) as Record<string, unknown>;
+    const raw = JSON.stringify({
+      ...baseDoc,
+      domains: [
+        {
+          id: 'dom-roth',
+          name: 'Rothslovien',
+          kind: 'duchy',
+          customKindLabel: '',
+          classification: 'civilized',
+          color: '#3e78b2',
+          seatSettlementId: null,
+          fiscal: {
+            ruralTaxRateGp: 1,
+            defaultUrbanTaxRateGp: 1,
+            liturgyRateGp: 1,
+            titheRateGp: 1,
+            upkeepRateGp: 1,
+            garrisonRateGp: 2,
+            strongholdValueGp: 0,
+            manualTributeReceivedGp: 0,
+            manualTributePaidGp: 0,
+            manualMiningRevenueGp: 0,
+            monopolies: [
+              {
+                id: 'mon-gems',
+                name: 'Gems',
+                tier: 'precious',
+                ratePerFamilyGp: 0.64,
+                scope: 'personal_domain',
+                includeFreeCities: false,
+                notes: 'Ducal gem charter',
+              },
+              {
+                id: 'mon-salt',
+                name: 'Salt',
+                tier: 'common',
+                ratePerFamilyGp: 0.17,
+                scope: 'whole_realm',
+                includeFreeCities: true,
+                notes: '',
+              },
+              {
+                // Duplicate ID + invalid rate/tier should sanitize deterministically
+                id: 'mon-salt',
+                name: 'Fallback Charter',
+                tier: 'invalid_tier',
+                ratePerFamilyGp: -5,
+                scope: 'unknown_scope',
+                includeFreeCities: 'yes',
+                notes: 123,
+              },
+            ],
+          },
+          tags: [],
+          notes: '',
+        },
+        {
+          id: 'dom-plain',
+          name: 'Plain Barony',
+          kind: 'barony',
+          customKindLabel: '',
+          classification: 'civilized',
+          color: '#4e9a63',
+          seatSettlementId: null,
+          fiscal: {
+            ruralTaxRateGp: 2,
+            defaultUrbanTaxRateGp: 2,
+            liturgyRateGp: 1,
+            titheRateGp: 1,
+            upkeepRateGp: 1,
+            garrisonRateGp: 2,
+            strongholdValueGp: 0,
+            manualTributeReceivedGp: 0,
+            manualTributePaidGp: 0,
+            manualMiningRevenueGp: 0,
+            monopolies: [],
+          },
+          tags: [],
+          notes: '',
+        },
+      ],
+    });
+
+    const parsed = parseAndMigrateCampaignDocument(raw);
+    const roundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(parsed));
+
+    const roth = roundTrip.domains.find((d) => d.id === 'dom-roth')!;
+    const plain = roundTrip.domains.find((d) => d.id === 'dom-plain')!;
+
+    expect(plain.fiscal?.monopolies).toBeUndefined();
+    expect(roth.fiscal?.monopolies).toEqual([
+      {
+        id: 'mon-gems',
+        name: 'Gems',
+        tier: 'precious',
+        ratePerFamilyGp: 0.64,
+        scope: 'personal_domain',
+        includeFreeCities: false,
+        notes: 'Ducal gem charter',
+      },
+      {
+        id: 'mon-salt',
+        name: 'Salt',
+        tier: 'common',
+        ratePerFamilyGp: 0.17,
+        scope: 'whole_realm',
+        includeFreeCities: true,
+        notes: '',
+      },
+      {
+        id: 'mon-salt-2',
+        name: 'Fallback Charter',
+        tier: 'common',
+        ratePerFamilyGp: 0,
+        scope: 'personal_domain',
+        includeFreeCities: false,
+        notes: '',
+      },
+    ]);
+  });
 });

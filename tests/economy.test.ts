@@ -1065,4 +1065,304 @@ describe('revenue attribution', () => {
     expect(villageLedger.netMonthlyIncomeGp).toBe(villageCard.netMonthlyGp);
     expect(villageLedger.includedSettlements[0]!.netContributionGp).toBe(300);
   });
+
+  it('calculates domain-level monopolies with Helgeran presets (0.17/0.31/0.64), custom rates, and additive local overrides', () => {
+    const domain = makeDomain('dom-roth', 'Rothslovien (Sloven Pass)', {
+      fiscal: {
+        ...createDefaultDomainFiscalSettings(),
+        monopolies: [
+          {
+            id: 'mon-gems',
+            name: 'Gems',
+            tier: 'precious',
+            ratePerFamilyGp: 0.64,
+            scope: 'personal_domain',
+            includeFreeCities: false,
+            notes: 'Precious gem charter',
+          },
+          {
+            id: 'mon-salt',
+            name: 'Salt',
+            tier: 'common',
+            ratePerFamilyGp: 0.17,
+            scope: 'personal_domain',
+            includeFreeCities: false,
+            notes: 'Common salt charter',
+          },
+        ],
+      },
+    });
+    const grid6 = gridConfigForResolution(BASE_GRID, 6);
+    const pt = (q: number) => hexToImagePoint({ q, r: 0 }, grid6, CALIBRATION);
+    const territories = assignTerritoryPieces([], domain.id, [
+      cell(6, 0),
+      cell(6, 1),
+      cell(6, 2),
+      cell(6, 3),
+    ]);
+
+    const settlements: SettlementRecord[] = [
+      makeSettlement('stl-sp', pt(0).x, pt(0).y, 2600, {
+        name: 'Sloven Pass',
+        settlementType: 'city',
+        monopolyRatePerFamilyGp: 0,
+      }),
+      makeSettlement('stl-brod', pt(1).x, pt(1).y, 700, {
+        name: 'Brod & Towns',
+        settlementType: 'large_town',
+        monopolyRatePerFamilyGp: 0.1, // additive local settlement charter = +70 gp
+      }),
+      makeSettlement('stl-fort', pt(2).x, pt(2).y, 33, {
+        name: 'Stronghold Hamlet',
+        settlementType: 'hamlet',
+        isFortified: true,
+      }),
+      // Non-fortified <75 hamlet dissolves into rural peasantry (RR p. 352) -> excluded from monopoly base
+      makeSettlement('stl-unfort', pt(3).x, pt(3).y, 50, {
+        name: 'Unfortified Hamlet',
+        settlementType: 'hamlet',
+        isFortified: false,
+      }),
+    ];
+
+    const ledger = computeDomainEconomies(
+      simulationWorld(createEmptyMultiscaleLayers(), [domain], territories, DEMO_RULES, settlements),
+    ).get(domain.id)!;
+
+    // Qualifying urban families = 2600 + 700 + 33 = 3333 (50-fam unfortified hamlet excluded)
+    expect(ledger.domainMonopolyContributions).toHaveLength(2);
+    expect(ledger.domainMonopolyContributions[0]).toMatchObject({
+      monopolyId: 'mon-gems',
+      name: 'Gems',
+      tier: 'precious',
+      ratePerFamilyGp: 0.64,
+      totalUrbanFamilies: 3333,
+    });
+    expect(ledger.domainMonopolyContributions[0]!.monthlyRevenueGp).toBeCloseTo(3333 * 0.64, 6);
+    expect(ledger.domainMonopolyContributions[1]!.monthlyRevenueGp).toBeCloseTo(3333 * 0.17, 6);
+
+    // Domain charters = 3333 * (0.64 + 0.17) = 2699.73 gp; local settlement monopoly = 700 * 0.1 = 70 gp
+    expect(ledger.domainMonopolyRevenueGp).toBeCloseTo(2699.73, 4);
+    expect(ledger.settlementMonopolyRevenueGp).toBeCloseTo(70, 6);
+    expect(ledger.monopolyRevenueGp).toBeCloseTo(2769.73, 4);
+    expect(ledger.totalRevenueGp).toBeCloseTo(
+      ledger.landRevenueGp +
+        ledger.serviceRevenueGp +
+        ledger.taxRevenueGp +
+        ledger.tradeRevenueGp +
+        ledger.monopolyRevenueGp,
+      6,
+    );
+    expect(ledger.incomeForXpPurposesGp).toBeCloseTo(ledger.netMonthlyIncomeGp, 6);
+  });
+
+  it('supports personal_domain vs whole_realm monopoly scopes and optional Free Cities across vassal tiers', () => {
+    const duchy = makeDomain('dom-duchy', 'Grand Duchy', {
+      fiscal: {
+        ...createDefaultDomainFiscalSettings(),
+        monopolies: [
+          {
+            id: 'm-dom-nofc',
+            name: 'Timber',
+            tier: 'common',
+            ratePerFamilyGp: 0.17,
+            scope: 'personal_domain',
+            includeFreeCities: false,
+            notes: '',
+          },
+          {
+            id: 'm-dom-fc',
+            name: 'Wool',
+            tier: 'generic',
+            ratePerFamilyGp: 0.31,
+            scope: 'personal_domain',
+            includeFreeCities: true,
+            notes: '',
+          },
+          {
+            id: 'm-realm-nofc',
+            name: 'Gems',
+            tier: 'precious',
+            ratePerFamilyGp: 0.64,
+            scope: 'whole_realm',
+            includeFreeCities: false,
+            notes: '',
+          },
+          {
+            id: 'm-realm-fc',
+            name: 'Spices',
+            tier: 'custom',
+            ratePerFamilyGp: 0.5,
+            scope: 'whole_realm',
+            includeFreeCities: true,
+            notes: 'Custom imperial spice charter',
+          },
+        ],
+      },
+    });
+    const county = makeDomain('dom-county', 'Vassal County', {
+      liegeDomainId: duchy.id,
+      fiscal: createDefaultDomainFiscalSettings(),
+    });
+    const barony = makeDomain('dom-barony', 'Sub-Vassal Barony', {
+      liegeDomainId: county.id,
+      fiscal: createDefaultDomainFiscalSettings(),
+    });
+
+    const grid6 = gridConfigForResolution(BASE_GRID, 6);
+    const pt = (q: number) => hexToImagePoint({ q, r: 0 }, grid6, CALIBRATION);
+    let territories = assignTerritoryPieces([], duchy.id, [cell(6, 0)]);
+    territories = assignTerritoryPieces(territories, county.id, [cell(6, 1)]);
+    territories = assignTerritoryPieces(territories, barony.id, [cell(6, 2)]);
+
+    const settlements: SettlementRecord[] = [
+      makeSettlement('s-d-reg', pt(0).x, pt(0).y, 1000, { name: 'Ducal Seat', settlementType: 'large_town' }),
+      makeSettlement('s-d-fc', pt(0).x, pt(0).y, 400, {
+        name: 'Ducal Free City',
+        settlementType: 'large_village',
+        isFreeCity: true,
+      }),
+      makeSettlement('s-c-reg', pt(1).x, pt(1).y, 500, { name: 'County Town', settlementType: 'small_town' }),
+      makeSettlement('s-c-fc', pt(1).x, pt(1).y, 200, {
+        name: 'County Free City',
+        settlementType: 'village',
+        isFreeCity: true,
+      }),
+      makeSettlement('s-b-reg', pt(2).x, pt(2).y, 300, { name: 'Barony Town', settlementType: 'large_village' }),
+    ];
+
+    const state = computeDomainFiscalState(
+      simulationWorld(
+        createEmptyMultiscaleLayers(),
+        [duchy, county, barony],
+        territories,
+        DEMO_RULES,
+        settlements,
+      ),
+    );
+
+    const duchyLedger = state.domainEconomies.get(duchy.id)!;
+    const countyLedger = state.domainEconomies.get(county.id)!;
+    const baronyLedger = state.domainEconomies.get(barony.id)!;
+
+    // 1. Personal Domain (no Free Cities): 1000 * 0.17 = 170
+    expect(duchyLedger.domainMonopolyContributions[0]).toMatchObject({
+      directUrbanFamilies: 1000,
+      subordinateUrbanFamilies: 0,
+      freeCityUrbanFamilies: 0,
+      totalUrbanFamilies: 1000,
+    });
+    expect(duchyLedger.domainMonopolyContributions[0]!.monthlyRevenueGp).toBeCloseTo(170, 6);
+
+    // 2. Personal Domain (+ Free Cities): (1000 + 400) * 0.31 = 434
+    expect(duchyLedger.domainMonopolyContributions[1]).toMatchObject({
+      directUrbanFamilies: 1000,
+      subordinateUrbanFamilies: 0,
+      freeCityUrbanFamilies: 400,
+      totalUrbanFamilies: 1400,
+    });
+    expect(duchyLedger.domainMonopolyContributions[1]!.monthlyRevenueGp).toBeCloseTo(434, 6);
+
+    // 3. Whole Realm (no Free Cities): (1000 + 500 + 300) * 0.64 = 1152
+    expect(duchyLedger.domainMonopolyContributions[2]).toMatchObject({
+      directUrbanFamilies: 1000,
+      subordinateUrbanFamilies: 800,
+      freeCityUrbanFamilies: 0,
+      totalUrbanFamilies: 1800,
+    });
+    expect(duchyLedger.domainMonopolyContributions[2]!.monthlyRevenueGp).toBeCloseTo(1152, 6);
+
+    // 4. Whole Realm (+ Free Cities): (1000 + 800 + 400 + 200) * 0.50 = 1200
+    expect(duchyLedger.domainMonopolyContributions[3]).toMatchObject({
+      directUrbanFamilies: 1000,
+      subordinateUrbanFamilies: 800,
+      freeCityUrbanFamilies: 600,
+      totalUrbanFamilies: 2400,
+    });
+    expect(duchyLedger.domainMonopolyContributions[3]!.monthlyRevenueGp).toBeCloseTo(1200, 6);
+
+    expect(duchyLedger.domainMonopolyRevenueGp).toBeCloseTo(170 + 434 + 1152 + 1200, 6);
+    expect(duchyLedger.monopolyRevenueGp).toBeCloseTo(2956, 6);
+
+    // Vassals do not receive the sovereign's monopoly revenue (zero double-counting)
+    expect(countyLedger.monopolyRevenueGp).toBe(0);
+    expect(baronyLedger.monopolyRevenueGp).toBe(0);
+  });
+
+  it('handles cyclic liege links, unfortified <75 Free City hamlets, and 0-urban domains safely', () => {
+    const domA = makeDomain('dom-cyc-a', 'Cycle A', {
+      liegeDomainId: 'dom-cyc-b',
+      fiscal: {
+        ...createDefaultDomainFiscalSettings(),
+        monopolies: [
+          {
+            id: 'm-cyc',
+            name: 'Silk',
+            tier: 'custom',
+            ratePerFamilyGp: 0.125,
+            scope: 'whole_realm',
+            includeFreeCities: true,
+            notes: '',
+          },
+        ],
+      },
+    });
+    const domB = makeDomain('dom-cyc-b', 'Cycle B', {
+      liegeDomainId: 'dom-cyc-a',
+      fiscal: createDefaultDomainFiscalSettings(),
+    });
+    const domEmpty = makeDomain('dom-zero-urban', 'Rural Only', {
+      fiscal: {
+        ...createDefaultDomainFiscalSettings(),
+        monopolies: [
+          {
+            id: 'm-zero',
+            name: 'Salt',
+            tier: 'common',
+            ratePerFamilyGp: 0.17,
+            scope: 'personal_domain',
+            includeFreeCities: true,
+            notes: '',
+          },
+        ],
+      },
+    });
+
+    const grid6 = gridConfigForResolution(BASE_GRID, 6);
+    const pt = (q: number) => hexToImagePoint({ q, r: 0 }, grid6, CALIBRATION);
+    let territories = assignTerritoryPieces([], domA.id, [cell(6, 0)]);
+    territories = assignTerritoryPieces(territories, domB.id, [cell(6, 1)]);
+    territories = assignTerritoryPieces(territories, domEmpty.id, [cell(6, 2)]);
+
+    const settlements: SettlementRecord[] = [
+      makeSettlement('s-a-town', pt(0).x, pt(0).y, 400, { name: 'A Town', settlementType: 'large_village' }),
+      // Unfortified <75 hamlet marked Free City still dissolves per RR p. 352 -> 0 monopoly families
+      makeSettlement('s-a-tiny-fc', pt(0).x, pt(0).y, 40, {
+        name: 'Tiny Free Hamlet',
+        settlementType: 'hamlet',
+        isFortified: false,
+        isFreeCity: true,
+      }),
+      makeSettlement('s-b-town', pt(1).x, pt(1).y, 200, { name: 'B Town', settlementType: 'village' }),
+    ];
+
+    const ledgers = computeDomainEconomies(
+      simulationWorld(
+        createEmptyMultiscaleLayers(),
+        [domA, domB, domEmpty],
+        territories,
+        DEMO_RULES,
+        settlements,
+      ),
+    );
+
+    const ledgerA = ledgers.get(domA.id)!;
+    const ledgerEmpty = ledgers.get(domEmpty.id)!;
+    expect(Number.isFinite(ledgerA.monopolyRevenueGp)).toBe(true);
+    // Unfortified <75 Free City hamlet excluded (0 freeCityUrbanFamilies); exact 3-decimal rate preserved in formula
+    expect(ledgerA.domainMonopolyContributions[0]!.freeCityUrbanFamilies).toBe(0);
+    expect(ledgerA.domainMonopolyContributions[0]!.formulaSummary).toContain('0.125 gp');
+    expect(ledgerEmpty.domainMonopolyContributions[0]!.totalUrbanFamilies).toBe(0);
+    expect(ledgerEmpty.monopolyRevenueGp).toBe(0);
+  });
 });

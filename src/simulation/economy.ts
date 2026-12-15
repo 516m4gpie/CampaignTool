@@ -48,6 +48,7 @@ import {
 } from '../politics/politicsTypes';
 import {
   computeFeudalRealmNetwork,
+  sanitizeDomainVassalLinks,
   type DomainFeudalDirectMetrics,
   type FeudalRealmNetwork,
 } from '../politics/rulers';
@@ -64,12 +65,14 @@ import {
 } from './demographics';
 import {
   DEFAULT_DOMAIN_FISCAL_SETTINGS,
+  DOMAIN_MONOPOLY_TIER_BY_ID,
   STRONGHOLD_MAINTENANCE_RATE_MONTHLY,
   computeMinimumStrongholdValueGp,
   createDefaultHexLandValueData,
   getTerrainLandValueDice,
   type DomainFiscalLedger,
   type DomainFiscalSettings,
+  type DomainMonopolyLineItem,
   type HexLandValueBreakdown,
   type HexLandValueData,
   type HexOreMode,
@@ -508,6 +511,7 @@ interface DomainLedgerAccumulator {
   urbanFamilies: number;
   /** Urban families in included settlements meeting the >= 75 family urban fiscal threshold (RR p. 352). */
   fiscalUrbanFamilies: number;
+  freeCityFiscalUrbanFamilies: number;
   domainPaidLiturgyUrbanFamilies: number;
   ruralLandRevenueGp: number;
   miningRevenueGp: number;
@@ -521,7 +525,8 @@ interface DomainLedgerAccumulator {
   urbanServiceRevenueGp: number;
   urbanTaxRevenueGp: number;
   tradeRevenueGp: number;
-  monopolyRevenueGp: number;
+  settlementMonopolyRevenueGp: number;
+  domainMonopolyRevenueGp: number;
   settlementStrongholdValueGp: number;
   effectiveSixMileHexes: number;
   freeholderXpAdjustmentGp: number;
@@ -531,6 +536,7 @@ interface DomainLedgerAccumulator {
   churchMiningErbkuxGp: number;
   includedSettlements: SettlementFiscalLineItem[];
   excludedFreeCities: SettlementFiscalLineItem[];
+  domainMonopolyContributions: DomainMonopolyLineItem[];
   mineContributions: DomainMineFiscalLineItem[];
   ruralContributions: HexRuralFiscalContribution[];
 }
@@ -539,8 +545,8 @@ interface DomainLedgerAccumulator {
  * Computes exact, non-overlapping monthly fiscal ledgers for every domain across
  * 6-mi, 3-mi, and 1-mi territory pieces, full/half-hex splits (50/50 or customized
  * `halfOverrides`), finer enclaves, finer demographic overrides, direct settlements,
- * free cities, Stage 9 mines/quarries/Bergrecht charters, ecclesiastical estates
- * side-readout, stronghold maintenance, and XP income.
+ * free cities, Stage 9 mines/quarries/Bergrecht charters, domain-level monopolies,
+ * ecclesiastical estates side-readout, stronghold maintenance, and XP income.
  */
 export function computeDomainFiscalState(params: {
   domains: readonly DomainRecord[];
@@ -601,6 +607,7 @@ export function computeDomainFiscalState(params: {
       mineRecordFamilies: 0,
       urbanFamilies: 0,
       fiscalUrbanFamilies: 0,
+      freeCityFiscalUrbanFamilies: 0,
       domainPaidLiturgyUrbanFamilies: 0,
       ruralLandRevenueGp: 0,
       miningRevenueGp: 0,
@@ -614,7 +621,8 @@ export function computeDomainFiscalState(params: {
       urbanServiceRevenueGp: 0,
       urbanTaxRevenueGp: 0,
       tradeRevenueGp: 0,
-      monopolyRevenueGp: 0,
+      settlementMonopolyRevenueGp: 0,
+      domainMonopolyRevenueGp: 0,
       settlementStrongholdValueGp: 0,
       effectiveSixMileHexes: 0,
       freeholderXpAdjustmentGp: 0,
@@ -624,6 +632,7 @@ export function computeDomainFiscalState(params: {
       churchMiningErbkuxGp: 0,
       includedSettlements: [],
       excludedFreeCities: [],
+      domainMonopolyContributions: [],
       mineContributions: [],
       ruralContributions: [],
     });
@@ -1076,6 +1085,9 @@ export function computeDomainFiscalState(params: {
 
     if (isFreeCity) {
       acc.excludedFreeCities.push(lineItem);
+      if (qualifiesUrbanFiscal) {
+        acc.freeCityFiscalUrbanFamilies += n;
+      }
     } else {
       acc.includedSettlements.push(lineItem);
       acc.urbanFamilies += n;
@@ -1088,7 +1100,7 @@ export function computeDomainFiscalState(params: {
       acc.urbanServiceRevenueGp += serviceRevenueGp;
       acc.urbanTaxRevenueGp += taxRevenueGp;
       acc.tradeRevenueGp += tradeRevenueGp;
-      acc.monopolyRevenueGp += monopolyRevenueGp;
+      acc.settlementMonopolyRevenueGp += monopolyRevenueGp;
       acc.settlementStrongholdValueGp += settlementStrongholdGp;
     }
   }
@@ -1271,6 +1283,102 @@ export function computeDomainFiscalState(params: {
     };
   };
 
+  // 4b-ii. Domain-Level Monopoly Charters (Personal Domain vs. Whole Realm; optional Free Cities)
+  const cleanVassalDomains = sanitizeDomainVassalLinks(domains);
+  const childrenByLiege = new Map<string, string[]>();
+  for (const d of cleanVassalDomains) {
+    childrenByLiege.set(d.id, []);
+  }
+  for (const d of cleanVassalDomains) {
+    if (d.liegeDomainId && childrenByLiege.has(d.liegeDomainId)) {
+      childrenByLiege.get(d.liegeDomainId)!.push(d.id);
+    }
+  }
+  const descendantsByDomainId = new Map<string, string[]>();
+  const collectDescendants = (domainId: string, activePath: Set<string>): string[] => {
+    const cached = descendantsByDomainId.get(domainId);
+    if (cached) return cached;
+    if (activePath.has(domainId)) return [];
+    activePath.add(domainId);
+    const all: string[] = [];
+    const seen = new Set<string>();
+    for (const childId of childrenByLiege.get(domainId) ?? []) {
+      if (!seen.has(childId)) {
+        seen.add(childId);
+        all.push(childId);
+      }
+      for (const grandId of collectDescendants(childId, activePath)) {
+        if (!seen.has(grandId)) {
+          seen.add(grandId);
+          all.push(grandId);
+        }
+      }
+    }
+    activePath.delete(domainId);
+    descendantsByDomainId.set(domainId, all);
+    return all;
+  };
+
+  for (const domain of domains) {
+    const acc = accByDomain.get(domain.id)!;
+    const monopolies = acc.fiscal.monopolies ?? [];
+    if (monopolies.length === 0) continue;
+
+    const subordinateIds = collectDescendants(domain.id, new Set());
+    for (const m of monopolies) {
+      const directUrbanFamilies = acc.fiscalUrbanFamilies;
+      let subordinateUrbanFamilies = 0;
+      let freeCityUrbanFamilies = m.includeFreeCities ? acc.freeCityFiscalUrbanFamilies : 0;
+
+      if (m.scope === 'whole_realm') {
+        for (const subId of subordinateIds) {
+          const subAcc = accByDomain.get(subId);
+          if (!subAcc) continue;
+          subordinateUrbanFamilies += subAcc.fiscalUrbanFamilies;
+          if (m.includeFreeCities) {
+            freeCityUrbanFamilies += subAcc.freeCityFiscalUrbanFamilies;
+          }
+        }
+      }
+
+      const totalUrbanFamilies =
+        directUrbanFamilies + subordinateUrbanFamilies + freeCityUrbanFamilies;
+      const monthlyRevenueGp = normalizeZero(totalUrbanFamilies * m.ratePerFamilyGp);
+      const tierLabel = DOMAIN_MONOPOLY_TIER_BY_ID[m.tier].shortLabel;
+      const displayName = m.name.trim() || DOMAIN_MONOPOLY_TIER_BY_ID[m.tier].label;
+      const scopeTag = m.scope === 'whole_realm' ? 'Whole Realm' : 'Personal Domain';
+      const freeCityTag = m.includeFreeCities ? ' + Free Cities' : '';
+      const breakdownParts: string[] = [`${directUrbanFamilies.toLocaleString()} direct`];
+      if (m.scope === 'whole_realm') {
+        breakdownParts.push(`${subordinateUrbanFamilies.toLocaleString()} vassals`);
+      }
+      if (m.includeFreeCities) {
+        breakdownParts.push(`${freeCityUrbanFamilies.toLocaleString()} free cities`);
+      }
+      const famDetail =
+        breakdownParts.length > 1 ? ` (${breakdownParts.join(' + ')})` : '';
+      const formattedRate = Number(m.ratePerFamilyGp.toFixed(4)).toString();
+      const formulaSummary = `${displayName} (${tierLabel} · ${scopeTag}${freeCityTag}): ${totalUrbanFamilies.toLocaleString()} urban fam${famDetail} × ${formattedRate} gp = ${formatCompact(monthlyRevenueGp)} gp/mo`;
+
+      acc.domainMonopolyContributions.push({
+        monopolyId: m.id,
+        name: displayName,
+        tier: m.tier,
+        ratePerFamilyGp: normalizeZero(m.ratePerFamilyGp),
+        scope: m.scope,
+        includeFreeCities: m.includeFreeCities,
+        directUrbanFamilies,
+        subordinateUrbanFamilies,
+        freeCityUrbanFamilies,
+        totalUrbanFamilies,
+        monthlyRevenueGp,
+        notes: m.notes,
+        formulaSummary,
+      });
+      acc.domainMonopolyRevenueGp += monthlyRevenueGp;
+    }
+  }
+
   // 4c. Stage 7 Feudal Realm Network (bottom-up tribute 18×F^0.6 & RR p. 347 inefficiency)
   const directMetricsByDomainId = new Map<string, DomainFeudalDirectMetrics>();
   const transitionalAdjByDomainId = new Map<
@@ -1305,7 +1413,8 @@ export function computeDomainFiscalState(params: {
         rFam * fiscal.ruralTaxRateGp +
         acc.urbanTaxRevenueGp +
         acc.tradeRevenueGp +
-        acc.monopolyRevenueGp,
+        acc.settlementMonopolyRevenueGp +
+        acc.domainMonopolyRevenueGp,
     );
     const garrisonBase = rFam + fiscalUFam + hexMFam;
     const titheBase = sEq + fiscalUFam + hexMFam;
@@ -1403,7 +1512,11 @@ export function computeDomainFiscalState(params: {
     const urbanTaxRevenueGp = normalizeZero(acc.urbanTaxRevenueGp);
     const taxRevenueGp = normalizeZero(ruralTaxRevenueGp + urbanTaxRevenueGp);
     const tradeRevenueGp = normalizeZero(acc.tradeRevenueGp);
-    const monopolyRevenueGp = normalizeZero(acc.monopolyRevenueGp);
+    const settlementMonopolyRevenueGp = normalizeZero(acc.settlementMonopolyRevenueGp);
+    const domainMonopolyRevenueGp = normalizeZero(acc.domainMonopolyRevenueGp);
+    const monopolyRevenueGp = normalizeZero(
+      settlementMonopolyRevenueGp + domainMonopolyRevenueGp,
+    );
     const autoTributeReceivedGp = normalizeZero(realmNode?.autoTributeReceivedGp ?? 0);
     const manualTributeReceivedGp = normalizeZero(fiscal.manualTributeReceivedGp);
     const tributeReceivedGp = normalizeZero(autoTributeReceivedGp + manualTributeReceivedGp);
@@ -1502,7 +1615,7 @@ export function computeDomainFiscalState(params: {
           } = ${formatCompact(incomeForXpPurposesGp)} gp/mo`
         : `Net ${formatCompact(netMonthlyIncomeGp)} gp (0 freeholder-eq fam) = ${formatCompact(incomeForXpPurposesGp)} gp/mo`;
 
-    // Ecclesiastical Estates Side-Readout (strictly excluded from secular treasury)
+    // Ecclesiastical Estates Side-Readout (strictly separate from secular treasury)
     const churchSerfEquivalent =
       acc.churchSerfEquivalent <= EPS ? 0 : normalizeZero(acc.churchSerfEquivalent);
     const churchFreeholderEquivalent =
@@ -1555,6 +1668,8 @@ export function computeDomainFiscalState(params: {
       urbanTaxRevenueGp,
       taxRevenueGp,
       tradeRevenueGp,
+      settlementMonopolyRevenueGp,
+      domainMonopolyRevenueGp,
       monopolyRevenueGp,
       autoTributeReceivedGp,
       manualTributeReceivedGp,
@@ -1597,6 +1712,7 @@ export function computeDomainFiscalState(params: {
       },
       includedSettlements: acc.includedSettlements,
       excludedFreeCities: acc.excludedFreeCities,
+      domainMonopolyContributions: acc.domainMonopolyContributions,
       mineContributions: acc.mineContributions,
       ruralContributions: acc.ruralContributions,
     });

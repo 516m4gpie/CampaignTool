@@ -214,8 +214,85 @@ export interface HexLandValueBreakdown {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Domain Fiscal Settings (DomainRecord.fiscal)
+// 2. Domain Fiscal Settings & Domain Monopolies (DomainRecord.fiscal)
 // ---------------------------------------------------------------------------
+
+export type DomainMonopolyTier = 'common' | 'generic' | 'precious' | 'custom';
+
+export type DomainMonopolyScope = 'personal_domain' | 'whole_realm';
+
+export interface DomainMonopolyTierMeta {
+  id: DomainMonopolyTier;
+  label: string;
+  shortLabel: string;
+  defaultRateGp: number;
+}
+
+/**
+ * Community homebrew presets for generic Charters of Monopoly (Helgeran):
+ * - Common Merchandise: 0.17 gp / urban family / month
+ * - Generic Merchandise: 0.31 gp / urban family / month
+ * - Precious Merchandise: 0.64 gp / urban family / month
+ * - Custom: GM-specified gp / urban family / month
+ */
+export const DOMAIN_MONOPOLY_TIER_CATALOG: readonly DomainMonopolyTierMeta[] = [
+  { id: 'common', label: 'Common Merchandise', shortLabel: 'Common', defaultRateGp: 0.17 },
+  { id: 'generic', label: 'Generic Merchandise', shortLabel: 'Generic', defaultRateGp: 0.31 },
+  { id: 'precious', label: 'Precious Merchandise', shortLabel: 'Precious', defaultRateGp: 0.64 },
+  { id: 'custom', label: 'Custom Rate', shortLabel: 'Custom', defaultRateGp: 0 },
+] as const;
+
+export const DOMAIN_MONOPOLY_TIER_BY_ID: Record<DomainMonopolyTier, DomainMonopolyTierMeta> =
+  Object.fromEntries(
+    DOMAIN_MONOPOLY_TIER_CATALOG.map((item) => [item.id, item]),
+  ) as Record<DomainMonopolyTier, DomainMonopolyTierMeta>;
+
+export function isDomainMonopolyTier(value: unknown): value is DomainMonopolyTier {
+  return typeof value === 'string' && value in DOMAIN_MONOPOLY_TIER_BY_ID;
+}
+
+export function isDomainMonopolyScope(value: unknown): value is DomainMonopolyScope {
+  return value === 'personal_domain' || value === 'whole_realm';
+}
+
+export interface DomainMonopolyRecord {
+  /** Stable identifier for this charter within the domain. */
+  id: string;
+  /** Merchandise or charter label (e.g. "Salt", "Gems"). */
+  name: string;
+  /** Preset tier: 'common' (0.17), 'generic' (0.31), 'precious' (0.64), or 'custom'. */
+  tier: DomainMonopolyTier;
+  /** Monthly revenue rate in gp per qualifying urban family. */
+  ratePerFamilyGp: number;
+  /** Scope: 'personal_domain' (direct domain only) or 'whole_realm' (direct + subordinate vassals). */
+  scope: DomainMonopolyScope;
+  /** Optional: when true, qualifying Free Cities within scope are included (default false). */
+  includeFreeCities: boolean;
+  /** Optional GM notes describing the charter, grantor, or terms. */
+  notes: string;
+}
+
+export function createDefaultDomainMonopolyRecord(
+  overrides: Partial<DomainMonopolyRecord> & { id: string },
+): DomainMonopolyRecord {
+  const tier: DomainMonopolyTier = isDomainMonopolyTier(overrides.tier)
+    ? overrides.tier
+    : 'common';
+  const defaultRate = DOMAIN_MONOPOLY_TIER_BY_ID[tier].defaultRateGp;
+  const ratePerFamilyGp =
+    typeof overrides.ratePerFamilyGp === 'number' && Number.isFinite(overrides.ratePerFamilyGp)
+      ? Math.max(0, overrides.ratePerFamilyGp)
+      : defaultRate;
+  return {
+    id: overrides.id,
+    name: typeof overrides.name === 'string' ? overrides.name : '',
+    tier,
+    ratePerFamilyGp,
+    scope: isDomainMonopolyScope(overrides.scope) ? overrides.scope : 'personal_domain',
+    includeFreeCities: overrides.includeFreeCities === true,
+    notes: typeof overrides.notes === 'string' ? overrides.notes : '',
+  };
+}
 
 export interface DomainFiscalSettings {
   /** Monthly tax per rural peasant family in gp (default 2, ACKS II RR p. 341). */
@@ -243,6 +320,11 @@ export interface DomainFiscalSettings {
   manualTributePaidGp: number;
   /** Manual monthly mining labor revenue in gp (Stage 9 medieval mining placeholder, default 0). */
   manualMiningRevenueGp: number;
+  /**
+   * Optional list of domain-level monopoly charters (e.g. Salt 0.17, Gems 0.64 gp/urban fam/mo).
+   * Additive alongside any per-settlement local `monopolyRatePerFamilyGp` overrides.
+   */
+  monopolies?: DomainMonopolyRecord[];
 }
 
 export function createDefaultDomainFiscalSettings(): DomainFiscalSettings {
@@ -339,6 +421,27 @@ export interface SettlementFiscalLineItem {
   netContributionGp: number;
 }
 
+export interface DomainMonopolyLineItem {
+  monopolyId: string;
+  name: string;
+  tier: DomainMonopolyTier;
+  ratePerFamilyGp: number;
+  scope: DomainMonopolyScope;
+  includeFreeCities: boolean;
+  /** Qualifying non-Free-City urban families in the charter holder's personal domain. */
+  directUrbanFamilies: number;
+  /** Qualifying non-Free-City urban families in subordinate vassal domains (0 when scope === 'personal_domain'). */
+  subordinateUrbanFamilies: number;
+  /** Qualifying Free City urban families included when includeFreeCities === true (0 otherwise). */
+  freeCityUrbanFamilies: number;
+  /** Total qualifying urban families taxed by this monopoly charter. */
+  totalUrbanFamilies: number;
+  /** Monthly monopoly revenue in gp (totalUrbanFamilies × ratePerFamilyGp). */
+  monthlyRevenueGp: number;
+  notes: string;
+  formulaSummary: string;
+}
+
 export interface HexRuralFiscalContribution {
   resolution: HexResolutionMiles;
   cellKey: string;
@@ -397,6 +500,11 @@ export interface DomainFiscalLedger {
   urbanTaxRevenueGp: number;
   taxRevenueGp: number;
   tradeRevenueGp: number;
+  /** Monthly revenue from per-settlement local monopolyRatePerFamilyGp overrides. */
+  settlementMonopolyRevenueGp: number;
+  /** Monthly revenue from domain-level monopoly charters (DomainFiscalSettings.monopolies). */
+  domainMonopolyRevenueGp: number;
+  /** Combined monthly monopoly revenue = settlementMonopolyRevenueGp + domainMonopolyRevenueGp. */
   monopolyRevenueGp: number;
   /** Stage 7 automatic feudal tribute received from direct vassal domains after RR p. 347 inefficiency. */
   autoTributeReceivedGp: number;
@@ -466,6 +574,7 @@ export interface DomainFiscalLedger {
   // Inspectable line items
   includedSettlements: SettlementFiscalLineItem[];
   excludedFreeCities: SettlementFiscalLineItem[];
+  domainMonopolyContributions: DomainMonopolyLineItem[];
   mineContributions: import('./miningTypes').DomainMineFiscalLineItem[];
   ruralContributions: HexRuralFiscalContribution[];
 }

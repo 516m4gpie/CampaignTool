@@ -17,8 +17,13 @@ import type { DraftNumberInputProps } from '../../src/components/DraftNumberInpu
 import { DraftNumberInput, clampDraftNumber, parseDraftNumber } from '../../src/components/DraftNumberInput';
 import { DomainFiscalLedgerSection, HexLandValueSection } from '../../src/components/EconomyControls';
 import { RulersPanel } from '../../src/components/RulersPanel';
-import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID } from '../../src/geometry/hexGrid';
-import { type DomainRecord } from '../../src/politics/domains';
+import {
+  ARRAT_DEFAULT_CALIBRATION,
+  ARRAT_DEFAULT_HEX_GRID,
+  hexToImagePoint,
+} from '../../src/geometry/hexGrid';
+import { gridConfigForResolution } from '../../src/geometry/multiscale';
+import { assignTerritoryPieces, type DomainRecord } from '../../src/politics/domains';
 import { DEFAULT_POLITICS_RULES } from '../../src/politics/politicsTypes';
 import {
   computeFeudalRealmNetwork,
@@ -27,7 +32,7 @@ import {
 } from '../../src/politics/rulers';
 import { DEFAULT_DEMOGRAPHIC_RULES, type RaceComposition } from '../../src/simulation/demographicTypes';
 import { computeDomainEconomies } from '../../src/simulation/economy';
-import { geometry } from '../fixtures';
+import { geometry, makeSettlement } from '../fixtures';
 
 function makeTestDomain(id: string, name: string, color: string): DomainRecord {
   return {
@@ -515,6 +520,146 @@ describe('drawer controls', () => {
       <DomainFiscalLedgerSection domain={domB} ledger={economies.get('dom-b')!} onUpdateFiscal={vi.fn()} />,
     );
     expect(document.getElementById('domain-fiscal-settings-box')).toBeNull();
+  });
+
+  it('adds, edits, and renders domain-level monopolies with scope and Free City toggles', () => {
+    const dom = makeTestDomain('dom-monop', 'Rothslovien', '#3e78b2');
+    const grid6 = gridConfigForResolution(geometry.baseConfig, 6);
+    const pt = hexToImagePoint({ q: 0, r: 0 }, grid6, geometry.calibration);
+    const territories = assignTerritoryPieces([], dom.id, [{ resolution: 6, coord: { q: 0, r: 0 }, part: { kind: 'full' } }]);
+    const settlement = makeSettlement('stl-sp', pt.x, pt.y, 1000, { name: 'Sloven Pass' });
+
+    const onUpdateFiscal = vi.fn();
+    const initialEconomies = computeDomainEconomies({
+      ...geometry,
+      domains: [dom],
+      territories,
+      settlements: [settlement],
+      features: [],
+      hexLayers: createEmptyMultiscaleLayers(),
+      demographicRules: DEFAULT_DEMOGRAPHIC_RULES,
+    });
+
+    const { rerender } = render(
+      <DomainFiscalLedgerSection
+        domain={dom}
+        ledger={initialEconomies.get(dom.id)!}
+        onUpdateFiscal={onUpdateFiscal}
+      />,
+    );
+
+    fireEvent.click(document.getElementById('toggle-domain-monopolies-btn')!);
+    expect(document.getElementById('domain-monopolies-box')).not.toBeNull();
+
+    // Add a Precious (0.64) charter
+    fireEvent.click(document.getElementById('add-monopoly-precious-btn')!);
+    expect(onUpdateFiscal).toHaveBeenCalledTimes(1);
+    const addedFiscal = onUpdateFiscal.mock.calls[0]![0];
+    expect(addedFiscal.monopolies).toHaveLength(1);
+    expect(addedFiscal.monopolies[0]).toMatchObject({
+      tier: 'precious',
+      ratePerFamilyGp: 0.64,
+      scope: 'personal_domain',
+      includeFreeCities: false,
+    });
+
+    // Re-render with two charters (Gems 0.64 + Salt 0.17) and verify ledger readout + toggles
+    const updatedDomain = {
+      ...dom,
+      fiscal: {
+        ...addedFiscal,
+        monopolies: [
+          {
+            id: 'mon-1',
+            name: 'Gems',
+            tier: 'precious' as const,
+            ratePerFamilyGp: 0.64,
+            scope: 'personal_domain' as const,
+            includeFreeCities: false,
+            notes: '',
+          },
+          {
+            id: 'mon-2',
+            name: 'Salt',
+            tier: 'common' as const,
+            ratePerFamilyGp: 0.17,
+            scope: 'personal_domain' as const,
+            includeFreeCities: false,
+            notes: '',
+          },
+        ],
+      },
+    };
+    const updatedEconomies = computeDomainEconomies({
+      ...geometry,
+      domains: [updatedDomain],
+      territories,
+      settlements: [settlement],
+      features: [],
+      hexLayers: createEmptyMultiscaleLayers(),
+      demographicRules: DEFAULT_DEMOGRAPHIC_RULES,
+    });
+
+    rerender(
+      <DomainFiscalLedgerSection
+        domain={updatedDomain}
+        ledger={updatedEconomies.get(dom.id)!}
+        onUpdateFiscal={onUpdateFiscal}
+      />,
+    );
+
+    expect(document.getElementById('ledger-monopoly-revenue')?.textContent).toContain('810');
+    expect(document.getElementById('ledger-domain-monopolies-block')).not.toBeNull();
+
+    // Switch scope to Whole Realm and toggle Free Cities on Gems charter
+    fireEvent.change(document.getElementById('monop-scope-mon-1')!, {
+      target: { value: 'whole_realm' },
+    });
+    expect(onUpdateFiscal.mock.calls[1]![0].monopolies[0].scope).toBe('whole_realm');
+
+    fireEvent.click(document.getElementById('monop-freecity-mon-1')!);
+    expect(onUpdateFiscal.mock.calls[2]![0].monopolies[0].includeFreeCities).toBe(true);
+
+    // Switch category preset from precious -> generic (updates rate to 0.31)
+    fireEvent.change(document.getElementById('monop-tier-mon-1')!, {
+      target: { value: 'generic' },
+    });
+    expect(onUpdateFiscal.mock.calls[3]![0].monopolies[0]).toMatchObject({
+      tier: 'generic',
+      ratePerFamilyGp: 0.31,
+    });
+
+    // Edit rate to a custom 3-decimal value (switches tier to custom)
+    const rateInput = document.getElementById('monop-rate-mon-1') as HTMLInputElement;
+    fireEvent.focus(rateInput);
+    fireEvent.change(rateInput, { target: { value: '0.125' } });
+    fireEvent.blur(rateInput);
+    const customCall = onUpdateFiscal.mock.calls[onUpdateFiscal.mock.calls.length - 1]![0];
+    expect(customCall.monopolies[0]).toMatchObject({
+      tier: 'custom',
+      ratePerFamilyGp: 0.125,
+    });
+
+    // Remove the only charter on a 1-charter domain -> monopolies field omitted
+    const singleCharterDomain = {
+      ...updatedDomain,
+      fiscal: {
+        ...updatedDomain.fiscal,
+        monopolies: [updatedDomain.fiscal.monopolies[0]!],
+      },
+    };
+    const onRemoveFiscal = vi.fn();
+    rerender(
+      <DomainFiscalLedgerSection
+        domain={singleCharterDomain}
+        ledger={updatedEconomies.get(dom.id)!}
+        onUpdateFiscal={onRemoveFiscal}
+      />,
+    );
+    const removeBtn = document.querySelector('[data-monopoly-id="mon-1"] .btn-danger') as HTMLButtonElement;
+    fireEvent.click(removeBtn);
+    expect(onRemoveFiscal).toHaveBeenCalledTimes(1);
+    expect(onRemoveFiscal.mock.calls[0]![0].monopolies).toBeUndefined();
   });
 
   it('requires ruler deletion confirmation and exposes radio semantics', () => {

@@ -2,6 +2,7 @@
 
 ## Unreleased — Post-deployment polish
 
+- Add domain-level monopoly charters (`DomainFiscalSettings.monopolies`, backwards-compatible `schemaVersion: 11`) with Helgeran presets (**Common `0.17`**, **Generic `0.31`**, **Precious `0.64`** gp/urban family/mo, plus **Custom**), selectable **Personal Domain** vs. **Whole Realm** scope, optional **Include Free Cities** toggle (off by default), inspectable ledger breakdown, and additive compatibility with existing per-settlement monopoly overrides.
 - Preserve nested saved map references when dragging and dropping a matching image onto a campaign awaiting reattachment, while still letting non-matching drops replace the map.
 - Normalize backslash path separators when matching local map references and extracting basenames.
 - Let the domain target label in the map tool strip truncate earlier (`min-width: 72px`) so selection counts stay visible at 1280 px with both side panels open, and remove duplicate punctuation in the sample-sheet notice.

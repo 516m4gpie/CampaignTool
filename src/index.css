@@ -2343,6 +2343,27 @@ body,
   gap: 7px;
 }
 
+.monopoly-charter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.monopoly-charter-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.monopoly-charter-header .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
 .ledger-basis-strip {
   display: flex;
   flex-wrap: wrap;
