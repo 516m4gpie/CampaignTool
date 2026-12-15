@@ -118,6 +118,7 @@ interface DomainsPanelProps {
     liegeDomainId?: string;
   }) => void;
   onUpdateDomain: (id: string, patch: Partial<DomainRecord>) => void;
+  onLockRealmVassalTributes?: (overlordDomainId: string) => void;
   onDeleteDomain: (id: string) => void;
   onFocusDomain: (id: string) => void;
   onFocusRealm: (id: string) => void;
@@ -173,6 +174,7 @@ export const DomainsPanel = memo(function DomainsPanel({
   onSelectDomain,
   onCreateDomain,
   onUpdateDomain,
+  onLockRealmVassalTributes,
   onDeleteDomain,
   onFocusDomain,
   onFocusRealm,
@@ -1676,6 +1678,33 @@ export const DomainsPanel = memo(function DomainsPanel({
                             </strong>{' '}
                             ({Math.round(activeRealmNode.tributeEfficiencyRate * 100)}% eff)
                           </div>
+                          {onLockRealmVassalTributes &&
+                            (() => {
+                              const formulaCount = activeRealmNode.allSubordinateDomainIds.filter(
+                                (subId) => {
+                                  const subNode = realmNetwork?.byDomainId.get(subId);
+                                  return (
+                                    Boolean(subNode?.liegeDomainId) &&
+                                    subNode?.tributeMode === 'rr_formula'
+                                  );
+                                },
+                              ).length;
+                              if (formulaCount === 0) return null;
+                              return (
+                                <div className="action-row" style={{ marginTop: 4 }}>
+                                  <button
+                                    id="lock-realm-vassal-tributes-btn"
+                                    type="button"
+                                    className="btn btn-xs"
+                                    title="Snapshot the current RR p. 344 estimate into fixed negotiated tribute for every formula-driven vassal in this realm (already-fixed and exempt vassals are untouched)"
+                                    onClick={() => onLockRealmVassalTributes(activeDomain.id)}
+                                  >
+                                    Lock all {formulaCount} RR vassal
+                                    {formulaCount === 1 ? '' : 's'} at current estimates
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           <div className="mini-entity-list" style={{ marginTop: 4 }}>
                             {activeRealmNode.directVassalDomainIds.map((vId) => {
                               const vDom = domains.find((d) => d.id === vId);

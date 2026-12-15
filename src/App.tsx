@@ -152,6 +152,7 @@ import {
   evaluateDomainBaseMorale,
   createDefaultRulerRecord,
   isPoliticalOverlayMode,
+  lockFormulaVassalTributes,
   projectPoliticalMapGeometries,
   resolveDomainTributePatch,
   wouldCreateVassalCycle,
@@ -2753,6 +2754,51 @@ export function App() {
     [],
   );
 
+  const handleLockVassalTributes = useCallback((overlordDomainId?: string) => {
+    const net = feudalRealmNetworkRef.current;
+    const targetDomainIds = overlordDomainId
+      ? net.byDomainId.get(overlordDomainId)?.allSubordinateDomainIds ?? []
+      : undefined;
+    const preview = lockFormulaVassalTributes({
+      domains: worldPresentRef.current.domains,
+      realmNetwork: net,
+      targetDomainIds,
+    });
+    if (preview.lockedCount === 0) {
+      setStatusToast('All vassals in scope already have locked or exempt tributes.');
+      return;
+    }
+    const overlordName = overlordDomainId
+      ? worldPresentRef.current.domains.find((d) => d.id === overlordDomainId)?.name ??
+        overlordDomainId
+      : null;
+    setWorldHistory((prev) => {
+      const result = lockFormulaVassalTributes({
+        domains: prev.present.domains,
+        realmNetwork: feudalRealmNetworkRef.current,
+        targetDomainIds,
+      });
+      if (result.lockedCount === 0) return prev;
+      return pushHistoryState(prev, {
+        ...prev.present,
+        domains: result.domains,
+        campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+          category: 'politics',
+          title: overlordName
+            ? `Locked ${result.lockedCount} vassal tribute${result.lockedCount === 1 ? '' : 's'} in ${overlordName}`
+            : `Locked ${result.lockedCount} vassal tribute${result.lockedCount === 1 ? '' : 's'} across campaign`,
+          details: 'Snapshotted current RR p. 344 estimates into fixed negotiated tributes',
+          domainId: overlordDomainId,
+        }),
+      });
+    });
+    setStatusToast(
+      overlordName
+        ? `Locked ${preview.lockedCount} vassal tribute${preview.lockedCount === 1 ? '' : 's'} in ${overlordName} at current RR estimates.`
+        : `Locked ${preview.lockedCount} vassal tribute${preview.lockedCount === 1 ? '' : 's'} across the campaign at current RR estimates.`,
+    );
+  }, []);
+
   const handleApplyDomainBigBrush = useCallback(
     (request: DomainBigBrushRequest) => {
       const curWorld = worldPresentRef.current;
@@ -3944,6 +3990,13 @@ export function App() {
             demographicRules={demographicRules}
             miningRules={miningRules}
             politicsRules={politicsRules}
+            formulaVassalCount={
+              domains.filter((d) => {
+                const n = feudalRealmNetwork.byDomainId.get(d.id);
+                return Boolean(n?.liegeDomainId) && n?.tributeMode === 'rr_formula';
+              }).length
+            }
+            onLockAllVassalTributes={() => handleLockVassalTributes()}
             onChangeDemographicRules={handleChangeDemographicRules}
             onChangeMiningRules={handleChangeMiningRules}
             onChangePoliticsRules={handleChangePoliticsRules}
@@ -4151,6 +4204,7 @@ export function App() {
             onSelectDomain={handleSelectDomain}
             onCreateDomain={handleCreateDomain}
             onUpdateDomain={handleUpdateDomain}
+            onLockRealmVassalTributes={handleLockVassalTributes}
             onDeleteDomain={handleDeleteDomain}
             onFocusDomain={handleFocusDomain}
             onFocusRealm={handleFocusRealm}

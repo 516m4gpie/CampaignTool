@@ -403,6 +403,39 @@ export function resolveDomainTributePatch(params: {
 }
 
 /**
+ * Snapshots every formula-driven (`tributeMode === 'rr_formula'`) vassal domain in scope
+ * into fixed negotiated tribute (`tributeMode: 'custom_gp'`) using its current RR p. 344
+ * benchmark estimate, clearing any pending `tributeNeedsRenegotiation` flag.
+ * Already-fixed (`custom_gp`), `exempt`, and independent sovereign domains are left untouched.
+ */
+export function lockFormulaVassalTributes(params: {
+  domains: readonly DomainRecord[];
+  realmNetwork: FeudalRealmNetwork;
+  targetDomainIds?: readonly string[];
+}): { domains: DomainRecord[]; lockedCount: number } {
+  const { domains, realmNetwork, targetDomainIds } = params;
+  const targetSet = targetDomainIds ? new Set(targetDomainIds) : null;
+  let lockedCount = 0;
+
+  const nextDomains = domains.map((dom) => {
+    if (targetSet && !targetSet.has(dom.id)) return dom;
+    const node = realmNetwork.byDomainId.get(dom.id);
+    if (!node || !node.liegeDomainId) return dom;
+    if ((dom.tributeMode ?? 'rr_formula') !== 'rr_formula') return dom;
+    lockedCount += 1;
+    const next: DomainRecord = {
+      ...dom,
+      tributeMode: 'custom_gp',
+      customTributeGp: Math.max(0, node.rrBenchmarkTributeGp),
+    };
+    delete next.tributeNeedsRenegotiation;
+    return next;
+  });
+
+  return { domains: nextDomains, lockedCount };
+}
+
+/**
  * Strips dangling `liegeDomainId` references and breaks any cycles deterministically
  * (keeping earlier-ordered links intact).
  */

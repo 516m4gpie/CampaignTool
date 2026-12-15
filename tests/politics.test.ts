@@ -34,6 +34,7 @@ import {
   getRulerMonthlyXpThreshold,
   getSenateCharacteristics,
   getTributeEfficiencyRate,
+  lockFormulaVassalTributes,
   projectPoliticalMapGeometries,
   resolveDomainTributePatch,
   sanitizeDomainVassalLinks,
@@ -1287,6 +1288,63 @@ describe('government', () => {
       customTributeGp: undefined,
       tributeNotes: undefined,
       tributeNeedsRenegotiation: undefined,
+    });
+
+    // Bulk locking snapshots only formula-driven vassals in scope and leaves fixed/exempt untouched
+    const domFormula = sanitizeDomainRecord(
+      {
+        id: 'dom-f',
+        name: 'Formula Barony',
+        liegeDomainId: domLiegeA.id,
+        tributeNeedsRenegotiation: true,
+      },
+      '#5b8fd9',
+    );
+    const domExempt = sanitizeDomainRecord(
+      {
+        id: 'dom-ex',
+        name: 'Exempt March',
+        liegeDomainId: domLiegeA.id,
+        tributeMode: 'exempt',
+      },
+      '#888888',
+    );
+    const domOtherVassal = sanitizeDomainRecord(
+      { id: 'dom-other-v', name: 'Southern Barony', liegeDomainId: domLiegeB.id },
+      '#aa66cc',
+    );
+    const bulkDomains = [domLiegeA, domLiegeB, domVassal, domFormula, domExempt, domOtherVassal];
+    const bulkNet = computeFeudalRealmNetwork({
+      domains: bulkDomains,
+      rulers: [],
+      directMetricsByDomainId: new Map([
+        [domFormula.id, { directFamilies: 100, directSixMileHexes: 1, directGrossRevenueGp: 1000, directNetIncomeBeforeTributeGp: 500 }],
+        [domOtherVassal.id, { directFamilies: 200, directSixMileHexes: 1, directGrossRevenueGp: 2000, directNetIncomeBeforeTributeGp: 1000 }],
+      ]),
+    });
+    const realmLocked = lockFormulaVassalTributes({
+      domains: bulkDomains,
+      realmNetwork: bulkNet,
+      targetDomainIds: bulkNet.byDomainId.get(domLiegeA.id)!.allSubordinateDomainIds,
+    });
+    expect(realmLocked.lockedCount).toBe(1);
+    expect(realmLocked.domains.find((d) => d.id === domFormula.id)).toMatchObject({
+      tributeMode: 'custom_gp',
+      customTributeGp: 285,
+    });
+    expect(realmLocked.domains.find((d) => d.id === domFormula.id)?.tributeNeedsRenegotiation).toBeUndefined();
+    expect(realmLocked.domains.find((d) => d.id === domVassal.id)?.customTributeGp).toBe(500);
+    expect(realmLocked.domains.find((d) => d.id === domExempt.id)?.tributeMode).toBe('exempt');
+    expect(realmLocked.domains.find((d) => d.id === domOtherVassal.id)?.tributeMode).toBeUndefined();
+
+    const allLocked = lockFormulaVassalTributes({
+      domains: realmLocked.domains,
+      realmNetwork: bulkNet,
+    });
+    expect(allLocked.lockedCount).toBe(1);
+    expect(allLocked.domains.find((d) => d.id === domOtherVassal.id)).toMatchObject({
+      tributeMode: 'custom_gp',
+      customTributeGp: 430,
     });
   });
 });

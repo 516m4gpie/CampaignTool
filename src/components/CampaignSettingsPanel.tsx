@@ -14,9 +14,16 @@ import { MiningRulesSection } from './MiningControls';
 interface PoliticsProps {
   politicsRules: PoliticsRulesConfig;
   onChangePoliticsRules: (next: PoliticsRulesConfig) => void;
+  formulaVassalCount?: number;
+  onLockAllVassalTributes?: () => void;
 }
 
-function PoliticsRulesSection({ politicsRules, onChangePoliticsRules }: PoliticsProps) {
+function PoliticsRulesSection({
+  politicsRules,
+  onChangePoliticsRules,
+  formulaVassalCount = 0,
+  onLockAllVassalTributes,
+}: PoliticsProps) {
   const [rulesExpanded, setRulesExpanded] = useState(false);
   return (
     <section className="drawer-section">
@@ -267,6 +274,23 @@ function PoliticsRulesSection({ politicsRules, onChangePoliticsRules }: Politics
               </select>
             </div>
           </div>
+
+          {onLockAllVassalTributes && (
+            <div className="action-row" style={{ alignItems: 'center' }}>
+              <button
+                id="lock-all-campaign-tributes-btn"
+                type="button"
+                className="btn btn-xs"
+                disabled={formulaVassalCount === 0}
+                title="Snapshot the current RR p. 344 estimate into fixed negotiated tribute for every formula-driven vassal in the campaign (already-fixed and exempt vassals are untouched)"
+                onClick={onLockAllVassalTributes}
+              >
+                {formulaVassalCount > 0
+                  ? `Lock all ${formulaVassalCount} RR vassal tribute${formulaVassalCount === 1 ? '' : 's'} at current estimates`
+                  : 'All vassal tributes already locked or exempt'}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -282,8 +306,15 @@ interface CampaignSettingsProps extends PoliticsProps {
 }
 
 export function CampaignSettingsPanel({
-  demographicRules, miningRules, politicsRules, onChangeDemographicRules,
-  onChangeMiningRules, onChangePoliticsRules, onClose,
+  demographicRules,
+  miningRules,
+  politicsRules,
+  formulaVassalCount,
+  onLockAllVassalTributes,
+  onChangeDemographicRules,
+  onChangeMiningRules,
+  onChangePoliticsRules,
+  onClose,
 }: CampaignSettingsProps) {
   return (
     <aside id="campaign-settings-panel" className="controls-drawer controls-drawer--wide" aria-label="Campaign settings">
@@ -295,7 +326,12 @@ export function CampaignSettingsPanel({
         <p className="field-hint">Changes apply across the campaign. For maps and backups, open File.</p>
         <DemographicRulesSection rules={demographicRules} onChangeRules={onChangeDemographicRules} />
         <MiningRulesSection rules={miningRules} onChange={onChangeMiningRules} />
-        <PoliticsRulesSection politicsRules={politicsRules} onChangePoliticsRules={onChangePoliticsRules} />
+        <PoliticsRulesSection
+          politicsRules={politicsRules}
+          onChangePoliticsRules={onChangePoliticsRules}
+          formulaVassalCount={formulaVassalCount}
+          onLockAllVassalTributes={onLockAllVassalTributes}
+        />
       </div>
     </aside>
   );

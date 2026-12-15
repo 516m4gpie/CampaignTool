@@ -1353,6 +1353,47 @@ describe('campaign sessions', () => {
     });
   });
 
+  it('bulk-locks formula vassals from both the overlord realm panel and Campaign Settings in a single undoable step', async () => {
+    const doc = tributeCampaign();
+    // Make East (d) also a vassal of Liege (a) so Liege has two formula-driven vassals
+    doc.domains = doc.domains.map((d) => (d.id === 'd' ? { ...d, liegeDomainId: 'a' } : d));
+    start(doc);
+    const select = (name: string) =>
+      fireEvent.click(screen.getByText(name, { selector: '.domain-list-name' }));
+
+    await openDrawer('open-domains-panel-btn');
+    select('Liege');
+    fireEvent.click(input('lock-realm-vassal-tributes-btn'));
+    expect(flush().domains.find((d) => d.id === 'b')).toMatchObject({
+      tributeMode: 'custom_gp',
+      customTributeGp: 320,
+    });
+    expect(flush().domains.find((d) => d.id === 'd')).toMatchObject({
+      tributeMode: 'custom_gp',
+      customTributeGp: 0,
+    });
+    expect(document.getElementById('lock-realm-vassal-tributes-btn')).toBeNull();
+
+    // Single Undo restores both vassals back to RR formula mode
+    fireEvent.click(screen.getByTitle('Undo (Ctrl+Z)'));
+    expect(flush().domains.find((d) => d.id === 'b')?.tributeMode).toBeUndefined();
+    expect(flush().domains.find((d) => d.id === 'd')?.tributeMode).toBeUndefined();
+
+    // Campaign Settings bulk button locks all formula vassals across the campaign
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const settings = await waitForControl('campaign-settings-panel');
+    const politics = within(settings).getByText('Feudal & Allegiance Rules').parentElement!;
+    fireEvent.click(within(politics).getByRole('button'));
+    const lockAllBtn = input('lock-all-campaign-tributes-btn');
+    expect(lockAllBtn.disabled).toBe(false);
+    fireEvent.click(lockAllBtn);
+    expect(flush().domains.find((d) => d.id === 'b')).toMatchObject({
+      tributeMode: 'custom_gp',
+      customTributeGp: 320,
+    });
+    expect(input('lock-all-campaign-tributes-btn').disabled).toBe(true);
+  });
+
   it('advances without a checkpoint when automatic snapshots are off and stops at the last month', async () => {
     const doc = campaign();
     doc.campaignClock.autoSnapshotOnMonthAdvance = false;
