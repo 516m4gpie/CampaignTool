@@ -74,7 +74,18 @@ export function PlanningSummary({
                   <dl className="planning-metrics">
                     <Metric label="Net income" value={formatGp(ledger.netMonthlyIncomeGp)} />
                     <Metric label="Tribute in" value={formatGp(ledger.tributeReceivedGp)} />
-                    <Metric label="Tribute out" value={formatGp(ledger.tributePaidGp)} />
+                    <Metric
+                      label="Tribute out"
+                      value={
+                        ledger.hasLiege && ledger.tributeNeedsRenegotiation
+                          ? `${formatGp(ledger.tributePaidGp)} (renegotiate)`
+                          : ledger.hasLiege && ledger.tributeMode === 'exempt'
+                            ? `${formatGp(ledger.tributePaidGp)} (exempt)`
+                            : ledger.hasLiege && ledger.tributeMode === 'custom_gp'
+                              ? `${formatGp(ledger.tributePaidGp)} (fixed)`
+                              : formatGp(ledger.tributePaidGp)
+                      }
+                    />
                   </dl>
                 ) : <p className="field-hint">Ledger unavailable</p>}
                 <div className="action-row">

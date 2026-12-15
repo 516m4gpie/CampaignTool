@@ -896,14 +896,14 @@ export function DomainFiscalLedgerSection({
 
           <div className="two-col-inputs">
             <div className="field-block">
-              <label htmlFor="fiscal-tribute-in">Tribute Received (gp)</label>
+              <label htmlFor="fiscal-tribute-in">External Tribute Received (gp)</label>
               <input
                 id="fiscal-tribute-in"
                 type="number"
                 min={0}
                 step={50}
                 className="num-input"
-                title="Manual Stage 7 vassalage placeholder"
+                title="Additive off-map or non-vassal tribute received (subsidies, foreign treaties). In-realm vassal tribute is edited in Allegiance / Realm Totals."
                 value={fiscal.manualTributeReceivedGp}
                 onChange={(e) =>
                   patchFiscal({ manualTributeReceivedGp: parseNonNeg(e.target.value) })
@@ -911,14 +911,14 @@ export function DomainFiscalLedgerSection({
               />
             </div>
             <div className="field-block">
-              <label htmlFor="fiscal-tribute-out">Tribute Paid (gp)</label>
+              <label htmlFor="fiscal-tribute-out">External Tribute Paid (gp)</label>
               <input
                 id="fiscal-tribute-out"
                 type="number"
                 min={0}
                 step={50}
                 className="num-input"
-                title="Manual Stage 7 liege tribute placeholder"
+                title="Additive off-map or non-vassal tribute paid (Danegeld, foreign overlord). In-realm liege tribute override is edited in Allegiance."
                 value={fiscal.manualTributePaidGp}
                 onChange={(e) =>
                   patchFiscal({ manualTributePaidGp: parseNonNeg(e.target.value) })
@@ -1115,15 +1115,33 @@ export function DomainFiscalLedgerSection({
               {formatGp(ledger.upkeepExpenseGp)} gp
             </dd>
           </div>
-          {ledger.tributePaidGp > 0 && (
-            <div className="summary-dl-row" title={ledger.tributePaidFormula}>
+          {(ledger.tributePaidGp > 0 || ledger.hasLiege) && (
+            <div
+              className="summary-dl-row"
+              title={
+                ledger.tributeNotes
+                  ? `${ledger.tributePaidFormula} · Notes: ${ledger.tributeNotes}`
+                  : ledger.tributePaidFormula
+              }
+            >
               <dt>
                 Tribute Paid
-                {ledger.autoTributePaidGp > 0 && ledger.manualTributePaidGp > 0
-                  ? ` (${formatGp(ledger.autoTributePaidGp)} liege + ${formatGp(ledger.manualTributePaidGp)} manual)`
-                  : ledger.autoTributePaidGp > 0
-                    ? ' (feudal liege)'
-                    : ' (manual)'}
+                {(() => {
+                  const feudalTag =
+                    ledger.tributeMode === 'exempt'
+                      ? 'exempt'
+                      : ledger.tributeMode === 'custom_gp'
+                        ? 'negotiated'
+                        : 'feudal liege';
+                  const renegSuffix = ledger.tributeNeedsRenegotiation ? ' · renegotiate' : '';
+                  if (ledger.hasLiege && ledger.manualTributePaidGp > 0) {
+                    return ` (${formatGp(ledger.autoTributePaidGp)} ${feudalTag} + ${formatGp(ledger.manualTributePaidGp)} external${renegSuffix})`;
+                  }
+                  if (ledger.hasLiege) {
+                    return ` (${feudalTag}${renegSuffix})`;
+                  }
+                  return ' (external)';
+                })()}
               </dt>
               <dd id="ledger-tribute-out" className="mono-value">
                 {formatGp(ledger.tributePaidGp)} gp

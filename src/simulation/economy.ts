@@ -1574,6 +1574,16 @@ export function computeDomainFiscalState(params: {
         ? normalizeZero(totalStrongholdValueGp * STRONGHOLD_MAINTENANCE_RATE_MONTHLY)
         : 0;
     const upkeepExpenseGp = normalizeZero(familyUpkeepExpenseGp + strongholdMaintenanceGp);
+    const hasLiege = Boolean(realmNode?.liegeDomainId);
+    const tributeMode = realmNode?.tributeMode ?? (domain.tributeMode ?? 'rr_formula');
+    const rrBenchmarkTributeGp = normalizeZero(realmNode?.rrBenchmarkTributeGp ?? 0);
+    const tributeDeltaFromBenchmarkGp = normalizeZero(
+      realmNode?.tributeDeltaFromBenchmarkGp ?? 0,
+    );
+    const tributeDeviationPct = realmNode?.tributeDeviationPct ?? null;
+    const tributeDeviationWarning = realmNode?.tributeDeviationWarning ?? null;
+    const tributeNeedsRenegotiation = realmNode?.tributeNeedsRenegotiation ?? false;
+    const tributeNotes = domain.tributeNotes ?? '';
     const autoTributePaidGp = normalizeZero(realmNode?.tributePaidToLiegeGp ?? 0);
     const manualTributePaidGp = normalizeZero(fiscal.manualTributePaidGp);
     const tributePaidGp = normalizeZero(autoTributePaidGp + manualTributePaidGp);
@@ -1691,6 +1701,14 @@ export function computeDomainFiscalState(params: {
       strongholdBenchmarkDeltaGp,
       strongholdMaintenanceGp,
       upkeepExpenseGp,
+      hasLiege,
+      tributeMode,
+      rrBenchmarkTributeGp,
+      tributeDeltaFromBenchmarkGp,
+      tributeDeviationPct,
+      tributeDeviationWarning,
+      tributeNeedsRenegotiation,
+      tributeNotes,
       autoTributePaidGp,
       manualTributePaidGp,
       tributePaidGp,

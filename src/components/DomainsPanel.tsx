@@ -72,6 +72,7 @@ import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/he
 import { DomainOverview } from './DomainOverview';
 import { LandTransfer } from './LandTransfer';
 import { DomainBigBrushControls } from './DomainBigBrushControls';
+import { DraftNumberInput } from './DraftNumberInput';
 import { DomainFiscalLedgerSection } from './EconomyControls';
 import type { MapInteractionMode } from './MapViewport';
 import type { SectionRequest } from './workspaceNavigation';
@@ -1351,38 +1352,173 @@ export const DomainsPanel = memo(function DomainsPanel({
                                 id="edit-domain-tribute-mode"
                                 className="select-input"
                                 value={activeDomain.tributeMode ?? 'rr_formula'}
-                                onChange={(e) =>
-                                  onUpdateDomain(activeDomain.id, {
-                                    tributeMode: e.target.value as TributeMode,
-                                  })
-                                }
+                                onChange={(e) => {
+                                  const nextMode = e.target.value as TributeMode;
+                                  const rrBench = activeRealmNode?.rrBenchmarkTributeGp ?? 0;
+                                  if (nextMode === 'custom_gp') {
+                                    const shouldSeed =
+                                      (activeDomain.tributeMode ?? 'rr_formula') === 'rr_formula' &&
+                                      !(typeof activeDomain.customTributeGp === 'number' && activeDomain.customTributeGp > 0);
+                                    onUpdateDomain(activeDomain.id, {
+                                      tributeMode: 'custom_gp',
+                                      ...(shouldSeed ? { customTributeGp: rrBench } : {}),
+                                      tributeNeedsRenegotiation: undefined,
+                                    });
+                                  } else {
+                                    onUpdateDomain(activeDomain.id, {
+                                      tributeMode: nextMode,
+                                      tributeNeedsRenegotiation: undefined,
+                                    });
+                                  }
+                                }}
                               >
-                                <option value="rr_formula">RR p. 344 (18 × F^0.6)</option>
-                                <option value="custom_gp">Custom gp/mo</option>
-                                <option value="exempt">Exempt (0 gp)</option>
+                                <option value="rr_formula">RR p. 344 Estimate (18 × F^0.6)</option>
+                                <option value="custom_gp">Negotiated / Override (fixed gp/mo)</option>
+                                <option value="exempt">Exempt (0 gp/mo)</option>
                               </select>
                             </label>
                           </div>
 
+                          {activeRealmNode?.tributeNeedsRenegotiation && (
+                            <div
+                              id="domain-tribute-renegotiate-banner"
+                              className="demo-warning-box"
+                              role="alert"
+                            >
+                              <div>
+                                ⚠ Allegiance changed to {activeLiegeObj.name}: prior tribute terms
+                                were reset pending renegotiation.
+                              </div>
+                              <div className="button-row" style={{ marginTop: 4 }}>
+                                <button
+                                  id="renegotiate-lock-tribute-btn"
+                                  type="button"
+                                  className="btn btn-xs btn-primary"
+                                  onClick={() =>
+                                    onUpdateDomain(activeDomain.id, {
+                                      tributeMode: 'custom_gp',
+                                      customTributeGp: activeRealmNode.rrBenchmarkTributeGp,
+                                      tributeNeedsRenegotiation: undefined,
+                                    })
+                                  }
+                                >
+                                  Lock at RR ({activeRealmNode.rrBenchmarkTributeGp.toLocaleString()}{' '}
+                                  gp)
+                                </button>
+                                <button
+                                  id="renegotiate-confirm-tribute-btn"
+                                  type="button"
+                                  className="btn btn-xs"
+                                  onClick={() =>
+                                    onUpdateDomain(activeDomain.id, {
+                                      tributeNeedsRenegotiation: undefined,
+                                    })
+                                  }
+                                >
+                                  Confirm Current Terms
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {(activeDomain.tributeMode ?? 'rr_formula') === 'rr_formula' &&
+                            activeRealmNode && (
+                              <div className="action-row" style={{ alignItems: 'center' }}>
+                                <button
+                                  id="lock-domain-tribute-btn"
+                                  type="button"
+                                  className="btn btn-xs"
+                                  title="Snapshot the current RR p. 344 estimate into a fixed negotiated tribute so population drift does not alter it"
+                                  onClick={() =>
+                                    onUpdateDomain(activeDomain.id, {
+                                      tributeMode: 'custom_gp',
+                                      customTributeGp: activeRealmNode.rrBenchmarkTributeGp,
+                                      tributeNeedsRenegotiation: undefined,
+                                    })
+                                  }
+                                >
+                                  Lock at RR estimate (
+                                  {activeRealmNode.rrBenchmarkTributeGp.toLocaleString()} gp/mo)
+                                </button>
+                                <span className="field-hint">
+                                  Insulates tribute from unmeasured population changes.
+                                </span>
+                              </div>
+                            )}
+
                           {(activeDomain.tributeMode ?? 'rr_formula') === 'custom_gp' && (
-                            <label className="field-stack">
-                              <span className="field-label">Custom Monthly Tribute (gp/mo)</span>
-                              <input
+                            <div className="field-stack">
+                              <div className="field-label-row">
+                                <label
+                                  className="field-label"
+                                  htmlFor="edit-domain-custom-tribute"
+                                >
+                                  Negotiated Monthly Tribute (gp/mo)
+                                </label>
+                                {activeRealmNode && (
+                                  <div className="button-row">
+                                    <button
+                                      id="match-rr-tribute-btn"
+                                      type="button"
+                                      className="btn btn-xs"
+                                      onClick={() =>
+                                        onUpdateDomain(activeDomain.id, {
+                                          customTributeGp: activeRealmNode.rrBenchmarkTributeGp,
+                                          tributeNeedsRenegotiation: undefined,
+                                        })
+                                      }
+                                    >
+                                      Match RR (
+                                      {activeRealmNode.rrBenchmarkTributeGp.toLocaleString()} gp)
+                                    </button>
+                                    <button
+                                      id="reset-rr-tribute-btn"
+                                      type="button"
+                                      className="btn btn-xs"
+                                      onClick={() =>
+                                        onUpdateDomain(activeDomain.id, {
+                                          tributeMode: 'rr_formula',
+                                          tributeNeedsRenegotiation: undefined,
+                                        })
+                                      }
+                                    >
+                                      Use Formula
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                              <DraftNumberInput
                                 id="edit-domain-custom-tribute"
-                                type="number"
                                 min={0}
                                 step={50}
+                                commitOnValidLive={false}
                                 className="num-input"
                                 value={activeDomain.customTributeGp ?? 0}
-                                onChange={(e) => {
-                                  const v = Number.parseFloat(e.target.value);
+                                onCommit={(v) =>
                                   onUpdateDomain(activeDomain.id, {
-                                    customTributeGp: Number.isFinite(v) && v > 0 ? v : 0,
-                                  });
-                                }}
+                                    customTributeGp: Math.max(0, v),
+                                    tributeNeedsRenegotiation: undefined,
+                                  })
+                                }
                               />
-                            </label>
+                            </div>
                           )}
+
+                          <label className="field-stack">
+                            <span className="field-label">Treaty / Tribute Notes (optional)</span>
+                            <input
+                              id="edit-domain-tribute-notes"
+                              type="text"
+                              className="text-input"
+                              placeholder="e.g. Fixed 450 gp/mo by Treaty of 1024; review every 5 yrs"
+                              value={activeDomain.tributeNotes ?? ''}
+                              onChange={(e) =>
+                                onUpdateDomain(activeDomain.id, {
+                                  tributeNotes: e.target.value,
+                                })
+                              }
+                            />
+                          </label>
 
                           {activeRealmNode?.vassalLoyalty && (
                             <div className="lv-summary-box">
@@ -1405,6 +1541,37 @@ export const DomainsPanel = memo(function DomainsPanel({
                               <div className="field-hint">
                                 {activeRealmNode.tributePaidFormula}
                               </div>
+                              {activeRealmNode.tributeMode !== 'rr_formula' && (
+                                <div className="field-hint" id="domain-tribute-benchmark-hint">
+                                  GM RR p. 344 benchmark:{' '}
+                                  <strong>
+                                    {activeRealmNode.rrBenchmarkTributeGp.toLocaleString()} gp/mo
+                                  </strong>
+                                  {activeRealmNode.tributeDeltaFromBenchmarkGp !== 0 && (
+                                    <>
+                                      {' '}
+                                      (
+                                      {activeRealmNode.tributeDeltaFromBenchmarkGp > 0 ? '+' : '−'}
+                                      {Math.abs(
+                                        activeRealmNode.tributeDeltaFromBenchmarkGp,
+                                      ).toLocaleString()}{' '}
+                                      gp
+                                      {activeRealmNode.tributeDeviationPct !== null
+                                        ? ` / ${activeRealmNode.tributeDeviationPct > 0 ? '+' : ''}${Math.round(activeRealmNode.tributeDeviationPct)}%`
+                                        : ''}
+                                      )
+                                    </>
+                                  )}
+                                  {activeRealmNode.tributeDeviationWarning && (
+                                    <>
+                                      {' · '}
+                                      {politicsRules.enableTributeDeviationLoyaltyMod
+                                        ? 'Loyalty modifier active'
+                                        : 'Advisory only (enable loyalty mod in Campaign Rules)'}
+                                    </>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           )}
                         </>
@@ -1514,24 +1681,124 @@ export const DomainsPanel = memo(function DomainsPanel({
                               const vDom = domains.find((d) => d.id === vId);
                               const vNode = realmNetwork?.byDomainId.get(vId);
                               if (!vDom || !vNode) return null;
+                              const vMode = vNode.tributeMode;
                               return (
-                                <button
+                                <div
                                   key={vId}
-                                  type="button"
-                                  className="mini-entity-pill"
-                                  onClick={() => onSelectDomain(vId)}
+                                  className="vassal-tribute-row"
+                                  data-vassal-tribute-row={vId}
                                 >
-                                  <span>
-                                    <strong>{vDom.name}</strong> ({vNode.effectiveTitleLabel})
-                                  </span>
-                                  <span className="muted-inline">
-                                    Loy{' '}
-                                    {vNode.vassalLoyalty
-                                      ? `${vNode.vassalLoyalty.effectiveLoyalty >= 0 ? '+' : ''}${vNode.vassalLoyalty.effectiveLoyalty}`
-                                      : '0'}{' '}
-                                    · {vNode.tributePaidToLiegeGp.toLocaleString()} gp
-                                  </span>
-                                </button>
+                                  <button
+                                    type="button"
+                                    className="vassal-tribute-header"
+                                    onClick={() => onSelectDomain(vId)}
+                                  >
+                                    <span>
+                                      <strong>{vDom.name}</strong> ({vNode.effectiveTitleLabel})
+                                    </span>
+                                    <span className="muted-inline">
+                                      Loy{' '}
+                                      {vNode.vassalLoyalty
+                                        ? `${vNode.vassalLoyalty.effectiveLoyalty >= 0 ? '+' : ''}${vNode.vassalLoyalty.effectiveLoyalty}`
+                                        : '0'}{' '}
+                                      · {vNode.tributePaidToLiegeGp.toLocaleString()} gp
+                                      {vNode.tributeNeedsRenegotiation && (
+                                        <>
+                                          {' '}
+                                          <span className="domain-pill domain-pill--danger">
+                                            Renegotiate
+                                          </span>
+                                        </>
+                                      )}
+                                      {!vNode.tributeNeedsRenegotiation && vMode !== 'rr_formula' && (
+                                        <>
+                                          {' '}
+                                          <span className="domain-pill domain-pill--mixed">
+                                            {vMode === 'exempt' ? 'Exempt' : 'Fixed'}
+                                          </span>
+                                        </>
+                                      )}
+                                    </span>
+                                  </button>
+                                  <div className="vassal-tribute-controls">
+                                    <select
+                                      id={`liege-vassal-tribute-mode-${vId}`}
+                                      aria-label={`Tribute mode for ${vDom.name}`}
+                                      className="select-input"
+                                      value={vMode}
+                                      onChange={(e) => {
+                                        const nextMode = e.target.value as TributeMode;
+                                        if (nextMode === 'custom_gp') {
+                                          const shouldSeed =
+                                            vMode === 'rr_formula' &&
+                                            !(
+                                              typeof vDom.customTributeGp === 'number' &&
+                                              vDom.customTributeGp > 0
+                                            );
+                                          onUpdateDomain(vId, {
+                                            tributeMode: 'custom_gp',
+                                            ...(shouldSeed
+                                              ? { customTributeGp: vNode.rrBenchmarkTributeGp }
+                                              : {}),
+                                            tributeNeedsRenegotiation: undefined,
+                                          });
+                                        } else {
+                                          onUpdateDomain(vId, {
+                                            tributeMode: nextMode,
+                                            tributeNeedsRenegotiation: undefined,
+                                          });
+                                        }
+                                      }}
+                                    >
+                                      <option value="rr_formula">RR est.</option>
+                                      <option value="custom_gp">Fixed gp</option>
+                                      <option value="exempt">Exempt</option>
+                                    </select>
+                                    <DraftNumberInput
+                                      id={`liege-vassal-tribute-gp-${vId}`}
+                                      aria-label={`Monthly tribute for ${vDom.name} (gp)`}
+                                      title={vNode.tributePaidFormula}
+                                      min={0}
+                                      step={50}
+                                      commitOnValidLive={false}
+                                      disabled={vMode === 'exempt'}
+                                      className="num-input"
+                                      value={vNode.tributePaidToLiegeGp}
+                                      onCommit={(val) =>
+                                        onUpdateDomain(vId, {
+                                          tributeMode: 'custom_gp',
+                                          customTributeGp: Math.max(0, val),
+                                          tributeNeedsRenegotiation: undefined,
+                                        })
+                                      }
+                                    />
+                                    {vMode === 'rr_formula' ? (
+                                      <button
+                                        id={`liege-vassal-tribute-lock-${vId}`}
+                                        type="button"
+                                        className="btn btn-xs"
+                                        title={`Lock ${vDom.name} at current RR estimate (${vNode.rrBenchmarkTributeGp.toLocaleString()} gp/mo)`}
+                                        onClick={() =>
+                                          onUpdateDomain(vId, {
+                                            tributeMode: 'custom_gp',
+                                            customTributeGp: vNode.rrBenchmarkTributeGp,
+                                            tributeNeedsRenegotiation: undefined,
+                                          })
+                                        }
+                                      >
+                                        Lock
+                                      </button>
+                                    ) : (
+                                      <span
+                                        className="field-hint"
+                                        style={{ margin: 0, whiteSpace: 'nowrap' }}
+                                        title={`RR p. 344 estimate: ${vNode.rrBenchmarkTributeGp.toLocaleString()} gp/mo`}
+                                      >
+                                        RR {vNode.rrBenchmarkTributeGp.toLocaleString()}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
                               );
                             })}
                           </div>

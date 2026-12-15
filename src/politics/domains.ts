@@ -204,8 +204,12 @@ export interface DomainRecord {
   vassalageRelationship?: VassalageRelationship;
   /** Stage 7: How monthly feudal tribute to liege is determined ('rr_formula' | 'custom_gp' | 'exempt'). */
   tributeMode?: TributeMode;
-  /** Stage 7: Explicit monthly tribute gp when tributeMode === 'custom_gp' (RR p. 343). */
+  /** Stage 7: Negotiated / GM-overridden monthly tribute gp when tributeMode === 'custom_gp' (RR p. 343). */
   customTributeGp?: number;
+  /** Optional treaty or negotiation terms for this domain's tribute agreement with its liege. */
+  tributeNotes?: string;
+  /** True when the domain switched lieges and its tribute terms were reset pending renegotiation. */
+  tributeNeedsRenegotiation?: boolean;
   /** Stage 7: Ceremonial Office granted by liege (RR p. 346: +1 loyalty to own vassals). */
   holdsCeremonialOffice?: boolean;
   /** Stage 7: Predominant domain religion/alignment for RR pp. 347–348 ruler-vs-domain morale checks. */
@@ -684,7 +688,17 @@ export function removeDomainCascade(
     domains: domains
       .filter((d) => d.id !== domainId)
       .map((d) => {
-        let next = d.liegeDomainId === domainId ? { ...d, liegeDomainId: null } : d;
+        let next: DomainRecord =
+          d.liegeDomainId === domainId
+            ? {
+                ...d,
+                liegeDomainId: null,
+                tributeMode: undefined,
+                customTributeGp: undefined,
+                tributeNotes: undefined,
+                tributeNeedsRenegotiation: undefined,
+              }
+            : d;
         if (next.senate?.leadingSenators.some((s) => s.domainId === domainId)) {
           next = {
             ...next,
@@ -1658,6 +1672,8 @@ export function sanitizeDomainRecord(
     : 'henchman';
   const tributeMode = isTributeMode(raw.tributeMode) ? raw.tributeMode : 'rr_formula';
   const customTributeGp = sanitizeNonNegNumber(raw.customTributeGp, 0);
+  const tributeNotes = typeof raw.tributeNotes === 'string' ? raw.tributeNotes.trim() : '';
+  const tributeNeedsRenegotiation = Boolean(liegeDomainId) && raw.tributeNeedsRenegotiation === true;
   const holdsCeremonialOffice = raw.holdsCeremonialOffice === true;
   const domainAlignment = isCharacterAlignment(raw.domainAlignment)
     ? raw.domainAlignment
@@ -1695,7 +1711,9 @@ export function sanitizeDomainRecord(
     ...(liegeDomainId ? { liegeDomainId } : {}),
     ...(vassalageRelationship !== 'henchman' ? { vassalageRelationship } : {}),
     ...(tributeMode !== 'rr_formula' ? { tributeMode } : {}),
-    ...(customTributeGp > 0 ? { customTributeGp } : {}),
+    ...(tributeMode === 'custom_gp' || customTributeGp > 0 ? { customTributeGp } : {}),
+    ...(tributeNotes.length > 0 ? { tributeNotes } : {}),
+    ...(tributeNeedsRenegotiation ? { tributeNeedsRenegotiation: true } : {}),
     ...(holdsCeremonialOffice ? { holdsCeremonialOffice: true } : {}),
     ...(domainAlignment !== 'lawful' ? { domainAlignment } : {}),
     ...(titleTierOverride ? { titleTierOverride } : {}),

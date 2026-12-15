@@ -1,5 +1,10 @@
 import { useState } from 'react';
-import { TITLE_CULTURE_SETS, type PoliticsRulesConfig, type TitleCultureSet } from '../politics/politicsTypes';
+import {
+  TITLE_CULTURE_SETS,
+  type PoliticsRulesConfig,
+  type TitleCultureSet,
+  type TributeMode,
+} from '../politics/politicsTypes';
 import type { DemographicRulesConfig } from '../simulation/demographicTypes';
 import type { MiningRulesConfig } from '../simulation/miningTypes';
 import { DemographicRulesSection } from './DemographicControls';
@@ -157,7 +162,7 @@ function PoliticsRulesSection({ politicsRules, onChangePoliticsRules }: Politics
 
           <div className="two-col-inputs">
             <div className="field-block">
-              <label htmlFor="politics-tribute-rounding">Tribute Formula (RR p. 344)</label>
+              <label htmlFor="politics-tribute-rounding">Tribute Reference Formula (RR p. 344)</label>
               <select
                 id="politics-tribute-rounding"
                 className="select-input"
@@ -172,6 +177,73 @@ function PoliticsRulesSection({ politicsRules, onChangePoliticsRules }: Politics
                 <option value="nearest_5">Nearest 5 gp (RR table)</option>
                 <option value="exact">Exact 18 × F^0.6</option>
               </select>
+            </div>
+
+            <div className="field-block">
+              <label
+                htmlFor="politics-default-tribute-mode"
+                title="Mode applied automatically when a domain swears fealty or resets tribute on liege change"
+              >
+                Default New Vassal Tribute
+              </label>
+              <select
+                id="politics-default-tribute-mode"
+                className="select-input"
+                value={politicsRules.defaultVassalTributeMode}
+                onChange={(e) =>
+                  onChangePoliticsRules({
+                    ...politicsRules,
+                    defaultVassalTributeMode: e.target.value as TributeMode,
+                  })
+                }
+              >
+                <option value="rr_formula">RR Formula Estimate (default)</option>
+                <option value="custom_gp">Lock at current RR estimate</option>
+                <option value="exempt">Exempt (0 gp/mo)</option>
+              </select>
+            </div>
+          </div>
+
+          <label className="toggle-row" htmlFor="politics-tribute-deviation-loyalty-toggle">
+            <span>
+              Optional: Tribute deviation loyalty modifier (±1 at 1×, ±2 at 2× threshold vs. RR estimate)
+            </span>
+            <input
+              id="politics-tribute-deviation-loyalty-toggle"
+              type="checkbox"
+              checked={politicsRules.enableTributeDeviationLoyaltyMod}
+              onChange={(e) =>
+                onChangePoliticsRules({
+                  ...politicsRules,
+                  enableTributeDeviationLoyaltyMod: e.target.checked,
+                })
+              }
+            />
+          </label>
+
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label
+                htmlFor="politics-tribute-deviation-threshold"
+                title="Deviation from the RR p. 344 estimate that surfaces a GM warning (and optional loyalty step if enabled)"
+              >
+                Tribute Deviation Threshold (%)
+              </label>
+              <DraftNumberInput
+                id="politics-tribute-deviation-threshold"
+                min={5}
+                max={100}
+                step={5}
+                integer
+                className="num-input"
+                value={politicsRules.tributeDeviationThresholdPct}
+                onCommit={(val) =>
+                  onChangePoliticsRules({
+                    ...politicsRules,
+                    tributeDeviationThresholdPct: val,
+                  })
+                }
+              />
             </div>
 
             <div className="field-block">

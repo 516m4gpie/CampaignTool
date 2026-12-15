@@ -1,5 +1,6 @@
 import type { HexResolutionMiles, TerrainType } from '../campaign/hexData';
 import type { HexSplitAxis } from '../geometry/polygonIntersection';
+import type { TributeMode } from '../politics/politicsTypes';
 
 // ---------------------------------------------------------------------------
 // 1. Hex Land Value Data & Breakdown Contracts (RULES.md §3.2)
@@ -314,9 +315,9 @@ export interface DomainFiscalSettings {
    * RR p. 338 tracks Minimum Stronghold Value (15k/22.5k/30k per 6-mi hex).
    */
   strongholdValueGp: number;
-  /** Manual monthly tribute received in gp (Stage 7 vassalage placeholder, default 0). */
+  /** External / off-map monthly tribute received in gp (additive with in-realm vassal tribute, default 0). */
   manualTributeReceivedGp: number;
-  /** Manual monthly tribute paid to liege in gp (Stage 7 vassalage placeholder, default 0). */
+  /** External / off-map monthly tribute paid in gp (additive with in-realm liege tribute, default 0). */
   manualTributePaidGp: number;
   /** Manual monthly mining labor revenue in gp (Stage 9 medieval mining placeholder, default 0). */
   manualMiningRevenueGp: number;
@@ -538,13 +539,29 @@ export interface DomainFiscalLedger {
   strongholdBenchmarkDeltaGp: number;
   strongholdMaintenanceGp: number;
   upkeepExpenseGp: number;
-  /** Stage 7 automatic feudal tribute paid to liege domain (RR p. 344 18×F^0.6 or custom override). */
+  /** True when this domain is a vassal of another domain in the feudal network. */
+  hasLiege: boolean;
+  /** Effective feudal tribute mode ('rr_formula' | 'custom_gp' | 'exempt'). */
+  tributeMode: TributeMode;
+  /** ACKS II RR p. 344 reference tribute estimate (18 × realmFiscalFamilies^0.6), always computed for vassals. */
+  rrBenchmarkTributeGp: number;
+  /** Signed difference between feudal tribute paid and RR p. 344 benchmark (paid − benchmark). */
+  tributeDeltaFromBenchmarkGp: number;
+  /** Percentage deviation from positive RR benchmark ((paid − benchmark) / benchmark × 100), or null. */
+  tributeDeviationPct: number | null;
+  /** GM advisory when negotiated/exempt tribute deviates from RR benchmark by >= configured threshold. */
+  tributeDeviationWarning: string | null;
+  /** True when the domain switched lieges and its tribute agreement was reset pending renegotiation. */
+  tributeNeedsRenegotiation: boolean;
+  /** Optional negotiated treaty / tribute terms note stored on DomainRecord. */
+  tributeNotes: string;
+  /** Stage 7 automatic feudal tribute paid to liege domain (RR p. 344 18×F^0.6 or negotiated override). */
   autoTributePaidGp: number;
-  /** Manual / external tribute paid (DomainFiscalSettings.manualTributePaidGp). */
+  /** External / off-map tribute paid (DomainFiscalSettings.manualTributePaidGp). */
   manualTributePaidGp: number;
   /** Combined tribute paid = autoTributePaidGp + manualTributePaidGp. */
   tributePaidGp: number;
-  /** Inspectable formula describing automatic feudal tribute paid to liege. */
+  /** Inspectable formula describing feudal tribute paid to liege. */
   tributePaidFormula: string;
   totalExpensesGp: number;
   totalExpensesExcludingGarrisonGp: number;

@@ -1007,6 +1007,8 @@ function sanitizeDomains(
         tributeMode: obj.tributeMode as DomainRecord['tributeMode'],
         customTributeGp:
           typeof obj.customTributeGp === 'number' ? obj.customTributeGp : undefined,
+        tributeNotes: typeof obj.tributeNotes === 'string' ? obj.tributeNotes : undefined,
+        tributeNeedsRenegotiation: obj.tributeNeedsRenegotiation === true ? true : undefined,
         holdsCeremonialOffice: obj.holdsCeremonialOffice === true ? true : undefined,
         domainAlignment: obj.domainAlignment as DomainRecord['domainAlignment'],
         titleTierOverride: obj.titleTierOverride as DomainRecord['titleTierOverride'],

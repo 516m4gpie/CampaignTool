@@ -22,6 +22,7 @@ import {
   computePersonalAuthorityModifier,
   computeRrTributeGp,
   computeRulerSummaries,
+  computeTributeDeviationAssessment,
   createDefaultRulerRecord,
   deriveNobleTitleTier,
   evaluateDomainBaseMorale,
@@ -34,6 +35,7 @@ import {
   getSenateCharacteristics,
   getTributeEfficiencyRate,
   projectPoliticalMapGeometries,
+  resolveDomainTributePatch,
   sanitizeDomainVassalLinks,
   wouldCreateVassalCycle,
 } from '../src/politics/rulers';
@@ -1106,5 +1108,185 @@ describe('government', () => {
     expect(overAllocated.tiedLeadingFactionIds).toEqual([]);
     expect(overAllocated.factionTallies.every((f) => !f.isRulingFaction)).toBe(true);
     expect(overAllocated.warnings.some((w) => w.includes('exceed total senate seats'))).toBe(true);
+  });
+
+  it('tracks negotiated tribute overrides, RR benchmarks, deviation loyalty opt-in, and liege-switch resets', () => {
+    const domLiegeA = sanitizeDomainRecord({ id: 'dom-a', name: 'Duchy North' }, '#3e78b2');
+    const domLiegeB = sanitizeDomainRecord({ id: 'dom-b', name: 'Duchy South' }, '#4e9a63');
+    const domVassal = sanitizeDomainRecord(
+      {
+        id: 'dom-v',
+        name: 'River Barony',
+        liegeDomainId: domLiegeA.id,
+        tributeMode: 'custom_gp',
+        customTributeGp: 500,
+        tributeNotes: 'Charter of 1024',
+      },
+      '#c94c4c',
+    );
+
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi['0,0'] = revenueHex(0, 0, 500, 6);
+    layers.hexes6mi['1,0'] = revenueHex(1, 0, 100, 6); // 100 fam -> RR benchmark 285 gp
+    let territories = assignTerritoryPieces([], domLiegeA.id, [cell(6, 0)]);
+    territories = assignTerritoryPieces(territories, domVassal.id, [cell(6, 1)]);
+
+    // Negotiated tribute stays fixed at 500 gp even when underlying population doubles to 200 fam (RR 435 gp)
+    const rulesOff = createDefaultPoliticsRules();
+    const econ100 = computeDomainEconomies({
+      ...simulationWorld(layers, [domLiegeA, domLiegeB, domVassal], territories, createDefaultDemographicRules()),
+      politicsRules: rulesOff,
+    });
+    const v100 = econ100.get(domVassal.id)!;
+    expect(v100.autoTributePaidGp).toBe(500);
+    expect(v100.rrBenchmarkTributeGp).toBe(285);
+    expect(v100.tributeDeltaFromBenchmarkGp).toBe(215);
+    expect(v100.tributeDeviationWarning).toContain('above the RR p. 344 estimate');
+    expect(econ100.get(domLiegeA.id)!.autoTributeReceivedGp).toBe(500);
+
+    layers.hexes6mi['1,0'] = revenueHex(1, 0, 200, 6); // RR benchmark jumps to 430 gp (18 * 200^0.6 = 432.4)
+    const econ200 = computeDomainEconomies({
+      ...simulationWorld(layers, [domLiegeA, domLiegeB, domVassal], territories, createDefaultDemographicRules()),
+      politicsRules: rulesOff,
+    });
+    const v200 = econ200.get(domVassal.id)!;
+    expect(v200.autoTributePaidGp).toBe(500); // fixed negotiated tribute did NOT drift
+    expect(v200.rrBenchmarkTributeGp).toBe(430);
+    expect(v200.tributeDeltaFromBenchmarkGp).toBe(70);
+    expect(v200.tributeDeviationWarning).toBeNull(); // +16.3% < 25% threshold
+
+    // Deviation assessment & opt-in loyalty modifier (-2..+2 stepped by 1x / 2x threshold)
+    const rulesOn = {
+      ...rulesOff,
+      enableTributeDeviationLoyaltyMod: true,
+      tributeDeviationThresholdPct: 25,
+    };
+    expect(
+      computeTributeDeviationAssessment({
+        tributeMode: 'custom_gp',
+        tributePaidToLiegeGp: 500,
+        rrBenchmarkTributeGp: 285,
+        politicsRules: rulesOff,
+      }).loyaltyMod,
+    ).toBe(0);
+    expect(
+      computeTributeDeviationAssessment({
+        tributeMode: 'custom_gp',
+        tributePaidToLiegeGp: 500,
+        rrBenchmarkTributeGp: 285,
+        politicsRules: rulesOn,
+      }).loyaltyMod,
+    ).toBe(-2); // +75% >= 50% (2×25%)
+    expect(
+      computeTributeDeviationAssessment({
+        tributeMode: 'custom_gp',
+        tributePaidToLiegeGp: 370,
+        rrBenchmarkTributeGp: 285,
+        politicsRules: rulesOn,
+      }).loyaltyMod,
+    ).toBe(-1); // +29.8% >= 25%
+    expect(
+      computeTributeDeviationAssessment({
+        tributeMode: 'exempt',
+        tributePaidToLiegeGp: 0,
+        rrBenchmarkTributeGp: 285,
+        politicsRules: rulesOn,
+      }).loyaltyMod,
+    ).toBe(2); // -100% >= 50%
+    expect(
+      computeTributeDeviationAssessment({
+        tributeMode: 'custom_gp',
+        tributePaidToLiegeGp: 100,
+        rrBenchmarkTributeGp: 0,
+        politicsRules: rulesOn,
+      }).loyaltyMod,
+    ).toBe(-1);
+
+    const loyOff = evaluateVassalLoyalty({
+      vassalDomain: domVassal,
+      liegeDomain: domLiegeA,
+      vassalRuler: null,
+      liegeRuler: null,
+      tributeMode: 'custom_gp',
+      tributePaidToLiegeGp: 500,
+      rrBenchmarkTributeGp: 285,
+      politicsRules: rulesOff,
+    });
+    expect(loyOff.tributeDeviationMod).toBe(0);
+    expect(loyOff.effectiveLoyalty).toBe(0);
+
+    const loyOn = evaluateVassalLoyalty({
+      vassalDomain: domVassal,
+      liegeDomain: domLiegeA,
+      vassalRuler: null,
+      liegeRuler: null,
+      tributeMode: 'custom_gp',
+      tributePaidToLiegeGp: 500,
+      rrBenchmarkTributeGp: 285,
+      politicsRules: rulesOn,
+    });
+    expect(loyOn.tributeDeviationMod).toBe(-2);
+    expect(loyOn.effectiveLoyalty).toBe(-2);
+    expect(loyOn.formulaSummary).toContain('Tribute -2');
+
+    // Switching liege resets tribute terms & flags renegotiation
+    const switchPatch = resolveDomainTributePatch({
+      existing: domVassal,
+      patch: { liegeDomainId: domLiegeB.id },
+      currentRrBenchmarkGp: 435,
+      politicsRules: rulesOff,
+    });
+    expect(switchPatch).toMatchObject({
+      liegeDomainId: domLiegeB.id,
+      tributeMode: undefined,
+      customTributeGp: undefined,
+      tributeNotes: undefined,
+      tributeNeedsRenegotiation: true,
+    });
+
+    // Newly swearing fealty respects campaign defaultVassalTributeMode === 'custom_gp'
+    const swearLocked = resolveDomainTributePatch({
+      existing: sanitizeDomainRecord({ id: 'dom-free', name: 'Freehold' }, '#666666'),
+      patch: { liegeDomainId: domLiegeA.id },
+      currentRrBenchmarkGp: 435,
+      politicsRules: { defaultVassalTributeMode: 'custom_gp' },
+    });
+    expect(swearLocked).toMatchObject({
+      liegeDomainId: domLiegeA.id,
+      tributeMode: 'custom_gp',
+      customTributeGp: 435,
+      tributeNeedsRenegotiation: undefined,
+    });
+
+    // Becoming independent clears tribute terms & renegotiation flag
+    const indepPatch = resolveDomainTributePatch({
+      existing: { ...domVassal, tributeNeedsRenegotiation: true },
+      patch: { liegeDomainId: null },
+      currentRrBenchmarkGp: 435,
+      politicsRules: rulesOff,
+    });
+    expect(indepPatch).toMatchObject({
+      liegeDomainId: null,
+      tributeMode: undefined,
+      customTributeGp: undefined,
+      tributeNotes: undefined,
+      tributeNeedsRenegotiation: undefined,
+    });
+
+    // Deleting a liege clears stale tribute terms on former vassals
+    const cascade = removeDomainCascade(
+      [domLiegeA, { ...domVassal, tributeNeedsRenegotiation: true }],
+      territories,
+      [],
+      domLiegeA.id,
+    );
+    expect(cascade.domains[0]).toMatchObject({
+      id: domVassal.id,
+      liegeDomainId: null,
+      tributeMode: undefined,
+      customTributeGp: undefined,
+      tributeNotes: undefined,
+      tributeNeedsRenegotiation: undefined,
+    });
   });
 });

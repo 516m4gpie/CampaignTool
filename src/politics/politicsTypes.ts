@@ -256,9 +256,9 @@ export function isVassalageRelationship(value: unknown): value is VassalageRelat
 }
 
 /**
- * How a vassal domain's monthly feudal tribute to its liege domain is calculated:
- * - 'rr_formula': ACKS II RR p. 344 formula `18 × realmFamilies^0.6` (rounded per PoliticsRulesConfig)
- * - 'custom_gp': Explicit GM/liege-set monthly tribute gp override (`customTributeGp`)
+ * How a vassal domain's monthly feudal tribute to its liege domain is determined:
+ * - 'rr_formula': ACKS II RR p. 344 reference estimate `18 × realmFamilies^0.6` (rounded per PoliticsRulesConfig)
+ * - 'custom_gp': Negotiated / GM-overridden fixed monthly tribute (`customTributeGp`), insulated from unmeasured population drift
  * - 'exempt': 0 gp monthly tribute (e.g. autonomous march or tributary-free ally)
  */
 export type TributeMode = 'rr_formula' | 'custom_gp' | 'exempt';
@@ -462,6 +462,21 @@ export interface PoliticsRulesConfig {
   enableTributeInefficiency: boolean;
   /** ACKS II RR p. 344: Round `18 × realmFamilies^0.6` to nearest 5 gp (matching RR table) or keep exact. */
   tributeRoundingMode: 'nearest_5' | 'exact';
+  /**
+   * Default tribute mode applied when a domain newly swears fealty or switches lieges:
+   * - 'rr_formula' (default): follow RR p. 344 reference formula until GM locks/overrides
+   * - 'custom_gp': automatically lock at the current RR p. 344 estimate upon swearing fealty
+   * - 'exempt': start exempt (0 gp/mo)
+   */
+  defaultVassalTributeMode: TributeMode;
+  /**
+   * C1028 optional homebrew: apply a stepped vassal loyalty modifier (-2..+2) when a vassal's
+   * negotiated/exempt tribute deviates from the RR p. 344 benchmark by >= tributeDeviationThresholdPct.
+   * OFF by default; GM advisories/warnings are always exposed regardless of this toggle.
+   */
+  enableTributeDeviationLoyaltyMod: boolean;
+  /** Percentage deviation from RR p. 344 benchmark that triggers a tribute warning & optional loyalty step (5..100, default 25). */
+  tributeDeviationThresholdPct: number;
   /** Cultural naming set for derived Titles of Nobility (RR p. 343). */
   titleCultureSet: TitleCultureSet;
 }
@@ -475,6 +490,9 @@ export function createDefaultPoliticsRules(): PoliticsRulesConfig {
     enableClanholdOverOrdinaryMoralePenalty: true,
     enableTributeInefficiency: true,
     tributeRoundingMode: 'nearest_5',
+    defaultVassalTributeMode: 'rr_formula',
+    enableTributeDeviationLoyaltyMod: false,
+    tributeDeviationThresholdPct: 25,
     titleCultureSet: 'common',
   };
 }

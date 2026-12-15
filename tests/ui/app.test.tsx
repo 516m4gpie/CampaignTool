@@ -1287,6 +1287,72 @@ describe('campaign sessions', () => {
     expect(resolved.hexes3mi['0,0']?.demographics?.halfOverrides?.positive.ruralFamilies).toBe(0);
   });
 
+  it('locks negotiated tribute against population drift, supports inline liege edits, resets on liege switch, and exposes deviation loyalty', async () => {
+    start(tributeCampaign());
+    const select = (name: string) =>
+      fireEvent.click(screen.getByText(name, { selector: '.domain-list-name' }));
+
+    await openDrawer('open-domains-panel-btn');
+    select('Vassal');
+    // Starts on RR estimate: 120 rural fam (<75 hamlet excluded) -> 320 gp
+    expect(input('ledger-tribute-out').textContent).toBe('320 gp');
+    fireEvent.click(input('lock-domain-tribute-btn'));
+    expect(flush().domains.find((d) => d.id === 'b')).toMatchObject({
+      tributeMode: 'custom_gp',
+      customTributeGp: 320,
+    });
+
+    // Grow settlement population to 100 urban fam (RR estimate jumps to 460 gp),
+    // but locked negotiated tribute remains fixed at 320 gp!
+    await openDrawer('open-settlements-panel-btn');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.change(input('stl-fam-town'), { target: { value: '100' } });
+    await openDrawer('open-domains-panel-btn');
+    select('Vassal');
+    expect(input('ledger-tribute-out').textContent).toBe('320 gp');
+    expect(input('domain-tribute-benchmark-hint').textContent).toContain('460 gp/mo');
+
+    // Edit the vassal's negotiated tribute inline from the Liege's Realm Totals panel
+    select('Liege');
+    const inlineInput = input('liege-vassal-tribute-gp-b');
+    fireEvent.focus(inlineInput);
+    fireEvent.change(inlineInput, { target: { value: '700' } });
+    fireEvent.blur(inlineInput);
+    expect(input('ledger-tribute-in').textContent).toBe('700 gp');
+    expect(input('domains-panel').textContent).toContain('Actual tribute received: 700 gp/mo');
+    select('Vassal');
+    expect(input('ledger-tribute-out').textContent).toBe('700 gp');
+
+    // 700 gp vs 460 gp benchmark is +52% (>= 2× 25% threshold): advisory only until opted in
+    expect(input('domains-panel').textContent).toContain('Advisory only');
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const settings = await waitForControl('campaign-settings-panel');
+    const politics = within(settings).getByText('Feudal & Allegiance Rules').parentElement!;
+    fireEvent.click(within(politics).getByRole('button'));
+    fireEvent.click(input('politics-tribute-deviation-loyalty-toggle'));
+    await openDrawer('open-domains-panel-btn');
+    select('Vassal');
+    expect(input('domains-panel').textContent).toContain('Tribute -2');
+    expect(input('domains-panel').textContent).toContain('Loyalty modifier active');
+
+    // Switching liege from Liege (a) to East (d) resets custom tribute & flags renegotiation
+    fireEvent.change(input('edit-domain-liege-select'), { target: { value: 'd' } });
+    expect(flush().domains.find((d) => d.id === 'b')).toMatchObject({
+      liegeDomainId: 'd',
+      tributeNeedsRenegotiation: true,
+    });
+    expect(input('domain-tribute-renegotiate-banner')).toBeTruthy();
+    expect(input('ledger-tribute-out').textContent).toBe('460 gp');
+
+    // Confirming or locking clears the renegotiation banner
+    fireEvent.click(input('renegotiate-lock-tribute-btn'));
+    expect(document.getElementById('domain-tribute-renegotiate-banner')).toBeNull();
+    expect(flush().domains.find((d) => d.id === 'b')).toMatchObject({
+      tributeMode: 'custom_gp',
+      customTributeGp: 460,
+    });
+  });
+
   it('advances without a checkpoint when automatic snapshots are off and stops at the last month', async () => {
     const doc = campaign();
     doc.campaignClock.autoSnapshotOnMonthAdvance = false;

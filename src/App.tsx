@@ -147,11 +147,13 @@ import {
   type RulerCharacterRecord,
 } from './politics/politicsTypes';
 import {
+  computeRrTributeGp,
   computeRulerSummaries,
   evaluateDomainBaseMorale,
   createDefaultRulerRecord,
   isPoliticalOverlayMode,
   projectPoliticalMapGeometries,
+  resolveDomainTributePatch,
   wouldCreateVassalCycle,
 } from './politics/rulers';
 import {
@@ -478,6 +480,8 @@ export function App() {
       politicsRules,
     ],
   );
+  const feudalRealmNetworkRef = useRef(feudalRealmNetwork);
+  feudalRealmNetworkRef.current = feudalRealmNetwork;
 
   const [settlementScope, setSettlementScope] = useState<SettlementScope>({ kind: 'all' });
   const settlementIndex = useMemo(
@@ -2657,34 +2661,73 @@ export function App() {
         ) {
           return prev;
         }
-        const isFiscalOnly = Object.keys(patch).length === 1 && 'fiscal' in patch;
+        const curNode = feudalRealmNetworkRef.current.byDomainId.get(id);
+        const currentRrBenchmarkGp = curNode
+          ? computeRrTributeGp(
+              curNode.realmFiscalFamilies,
+              prev.present.politicsRules.tributeRoundingMode,
+            )
+          : 0;
+        const effectivePatch = resolveDomainTributePatch({
+          existing,
+          patch,
+          currentRrBenchmarkGp,
+          politicsRules: prev.present.politicsRules,
+        });
+        const isFiscalOnly = Object.keys(effectivePatch).length === 1 && 'fiscal' in effectivePatch;
         const bits: string[] = [];
-        if ('liegeDomainId' in patch && patch.liegeDomainId !== (existing.liegeDomainId ?? null)) {
-          const liegeName = patch.liegeDomainId
-            ? prev.present.domains.find((d) => d.id === patch.liegeDomainId)?.name ??
-              patch.liegeDomainId
+        if (
+          'liegeDomainId' in effectivePatch &&
+          effectivePatch.liegeDomainId !== (existing.liegeDomainId ?? null)
+        ) {
+          const liegeName = effectivePatch.liegeDomainId
+            ? prev.present.domains.find((d) => d.id === effectivePatch.liegeDomainId)?.name ??
+              effectivePatch.liegeDomainId
             : 'Independent Sovereign';
           bits.push(`Allegiance → ${liegeName}`);
+          if (effectivePatch.tributeNeedsRenegotiation) {
+            bits.push('Tribute reset (pending renegotiation)');
+          }
+        } else if (
+          'tributeMode' in effectivePatch ||
+          'customTributeGp' in effectivePatch ||
+          'tributeNeedsRenegotiation' in effectivePatch
+        ) {
+          const nextMode = effectivePatch.tributeMode ?? existing.tributeMode ?? 'rr_formula';
+          if (nextMode === 'exempt') {
+            bits.push('Tribute → Exempt (0 gp/mo)');
+          } else if (nextMode === 'custom_gp') {
+            const nextGp = effectivePatch.customTributeGp ?? existing.customTributeGp ?? 0;
+            bits.push(`Tribute → ${nextGp.toLocaleString()} gp/mo (negotiated)`);
+          } else if ('tributeNeedsRenegotiation' in effectivePatch && !effectivePatch.tributeNeedsRenegotiation && existing.tributeNeedsRenegotiation) {
+            bits.push('Tribute confirmed (RR estimate)');
+          } else {
+            bits.push('Tribute → RR estimate');
+          }
         }
-        if ('rulerId' in patch && patch.rulerId !== (existing.rulerId ?? null)) {
-          const rulerName = patch.rulerId
-            ? prev.present.rulers.find((r) => r.id === patch.rulerId)?.name ?? patch.rulerId
+        if (
+          'rulerId' in effectivePatch &&
+          effectivePatch.rulerId !== (existing.rulerId ?? null)
+        ) {
+          const rulerName = effectivePatch.rulerId
+            ? prev.present.rulers.find((r) => r.id === effectivePatch.rulerId)?.name ??
+              effectivePatch.rulerId
             : 'Unassigned';
           bits.push(`Ruler → ${rulerName}`);
         }
-        if (patch.domainType && patch.domainType !== existing.domainType) {
-          bits.push(`Type → ${patch.domainType}`);
+        if (effectivePatch.domainType && effectivePatch.domainType !== existing.domainType) {
+          bits.push(`Type → ${effectivePatch.domainType}`);
         }
-        const changedFields = Object.keys(patch).sort().join(',');
+        const changedFields = Object.keys(effectivePatch).sort().join(',');
         return pushHistoryState(prev, {
           ...prev.present,
           domains: prev.present.domains.map((d) => {
             if (d.id !== id) return d;
-            const next: DomainRecord = { ...d, ...patch };
-            if ('domainType' in patch && !('isDwarvenDomain' in patch)) {
-              next.isDwarvenDomain = patch.domainType === 'dwarven' ? true : undefined;
-            } else if ('isDwarvenDomain' in patch && !('domainType' in patch)) {
-              if (patch.isDwarvenDomain) {
+            const next: DomainRecord = { ...d, ...effectivePatch };
+            if ('domainType' in effectivePatch && !('isDwarvenDomain' in effectivePatch)) {
+              next.isDwarvenDomain = effectivePatch.domainType === 'dwarven' ? true : undefined;
+            } else if ('isDwarvenDomain' in effectivePatch && !('domainType' in effectivePatch)) {
+              if (effectivePatch.isDwarvenDomain) {
                 next.domainType = 'dwarven';
               } else if (d.domainType === 'dwarven') {
                 next.domainType = 'regular';
@@ -2699,7 +2742,7 @@ export function App() {
             category: isFiscalOnly ? 'economy' : 'politics',
             title: isFiscalOnly
               ? `Updated fiscal policy for ${existing.name}`
-              : `Updated domain ${patch.name?.trim() || existing.name}`,
+              : `Updated domain ${effectivePatch.name?.trim() || existing.name}`,
             details: bits.join(' · '),
             domainId: id,
             coalesceKey: isFiscalOnly ? `domain-fiscal:${id}` : `domain:${id}:${changedFields}`,

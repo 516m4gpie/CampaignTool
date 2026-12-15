@@ -21,6 +21,7 @@ import {
   isCharacterAlignment,
   isCharacterRace,
   isTitleCultureSet,
+  isTributeMode,
   type CharacterAlignment,
   type DomainSenateConfig,
   type DomainType,
@@ -31,6 +32,7 @@ import {
   type SenateCharacteristicsTier,
   type SenateSizeBracket,
   type TitleCultureSet,
+  type TributeMode,
 } from './politicsTypes';
 
 const EPS = 1e-6;
@@ -243,6 +245,163 @@ export function wouldCreateVassalCycle(
   return false;
 }
 
+export interface TributeDeviationAssessment {
+  /** Signed percentage deviation ((paid - benchmark) / benchmark * 100), or null when benchmark is 0. */
+  deviationPct: number | null;
+  /** Inspectable GM warning when negotiated/exempt tribute deviates >= threshold from RR p. 344 benchmark. */
+  warning: string | null;
+  /**
+   * Optional C1028 homebrew loyalty modifier (-2..+2) when `politicsRules.enableTributeDeviationLoyaltyMod` is true.
+   * Always 0 when the toggle is off or in 'rr_formula' mode.
+   */
+  loyaltyMod: number;
+}
+
+/**
+ * Evaluates how a vassal's negotiated/exempt tribute compares to the ACKS II RR p. 344
+ * reference estimate (`18 × F^0.6`), exposing an advisory warning whenever the deviation
+ * meets or exceeds `politicsRules.tributeDeviationThresholdPct` and an optional stepped
+ * loyalty modifier (`±1` at ≥ 1× threshold, `±2` at ≥ 2× threshold) when opted in.
+ */
+export function computeTributeDeviationAssessment(params: {
+  tributeMode: TributeMode;
+  tributePaidToLiegeGp: number;
+  rrBenchmarkTributeGp: number;
+  politicsRules?: Pick<
+    PoliticsRulesConfig,
+    'enableTributeDeviationLoyaltyMod' | 'tributeDeviationThresholdPct'
+  >;
+}): TributeDeviationAssessment {
+  const {
+    tributeMode,
+    tributePaidToLiegeGp,
+    rrBenchmarkTributeGp,
+    politicsRules = DEFAULT_POLITICS_RULES,
+  } = params;
+
+  const thresholdPct = Number.isFinite(politicsRules.tributeDeviationThresholdPct)
+    ? clampInt(politicsRules.tributeDeviationThresholdPct, 5, 100)
+    : 25;
+  const optInLoyalty = politicsRules.enableTributeDeviationLoyaltyMod === true;
+
+  if (tributeMode === 'rr_formula') {
+    return { deviationPct: 0, warning: null, loyaltyMod: 0 };
+  }
+
+  const paid = Math.max(0, Number.isFinite(tributePaidToLiegeGp) ? tributePaidToLiegeGp : 0);
+  const bench = Math.max(0, Number.isFinite(rrBenchmarkTributeGp) ? rrBenchmarkTributeGp : 0);
+
+  if (bench <= EPS) {
+    if (paid > EPS) {
+      const loyaltyMod = optInLoyalty ? -1 : 0;
+      return {
+        deviationPct: null,
+        warning: `Negotiated tribute (${paid.toLocaleString()} gp/mo) is demanded from a domain with 0 gp RR p. 344 benchmark (no fiscal families).`,
+        loyaltyMod,
+      };
+    }
+    return { deviationPct: null, warning: null, loyaltyMod: 0 };
+  }
+
+  const rawPct = ((paid - bench) / bench) * 100;
+  const deviationPct = normalizeZero(Math.round(rawPct * 10) / 10);
+  const absPct = Math.abs(rawPct);
+
+  if (absPct + EPS < thresholdPct) {
+    return { deviationPct, warning: null, loyaltyMod: 0 };
+  }
+
+  const direction = rawPct > 0 ? 'above' : 'below';
+  const roundedPct = Math.round(absPct);
+  const steps = absPct + EPS >= thresholdPct * 2 ? 2 : 1;
+  const signedSteps = rawPct > 0 ? -steps : steps;
+  const loyaltyMod = optInLoyalty ? signedSteps : 0;
+
+  const modeLabel = tributeMode === 'exempt' ? 'Exempt tribute (0 gp/mo)' : `Negotiated tribute (${paid.toLocaleString()} gp/mo)`;
+  const warning = `${modeLabel} is ${roundedPct}% ${direction} the RR p. 344 estimate (${bench.toLocaleString()} gp/mo)${
+    optInLoyalty
+      ? ` -> ${loyaltyMod > 0 ? '+' : ''}${loyaltyMod} vassal loyalty`
+      : ''
+  }.`;
+
+  return { deviationPct, warning, loyaltyMod };
+}
+
+/**
+ * Resolves tribute reset/seeding/flagging rules whenever a domain patch updates `liegeDomainId`
+ * or tribute fields:
+ * - Switching from one liege to a different liege resets tribute to `politicsRules.defaultVassalTributeMode`
+ *   (seeding `customTributeGp` from `currentRrBenchmarkGp` when default is `'custom_gp'`), clears old
+ *   `tributeNotes`, and flags `tributeNeedsRenegotiation = true`.
+ * - Becoming independent clears tribute override, notes, and renegotiation flag.
+ * - Newly swearing fealty applies `politicsRules.defaultVassalTributeMode` cleanly.
+ * - Explicitly updating `tributeMode` or `customTributeGp` automatically clears `tributeNeedsRenegotiation`.
+ */
+export function resolveDomainTributePatch(params: {
+  existing: Pick<
+    DomainRecord,
+    'liegeDomainId' | 'tributeMode' | 'customTributeGp' | 'tributeNotes' | 'tributeNeedsRenegotiation'
+  >;
+  patch: Partial<DomainRecord>;
+  currentRrBenchmarkGp: number;
+  politicsRules?: Pick<PoliticsRulesConfig, 'defaultVassalTributeMode'>;
+}): Partial<DomainRecord> {
+  const {
+    existing,
+    patch,
+    currentRrBenchmarkGp,
+    politicsRules = DEFAULT_POLITICS_RULES,
+  } = params;
+
+  const nextPatch: Partial<DomainRecord> = { ...patch };
+  const prevLiegeId = existing.liegeDomainId ?? null;
+  const liegeChanged =
+    'liegeDomainId' in patch && (patch.liegeDomainId ?? null) !== prevLiegeId;
+  const nextLiegeId = liegeChanged ? (patch.liegeDomainId ?? null) : prevLiegeId;
+  const defaultMode: TributeMode = isTributeMode(politicsRules.defaultVassalTributeMode)
+    ? politicsRules.defaultVassalTributeMode
+    : 'rr_formula';
+  const benchmark = Math.max(0, Number.isFinite(currentRrBenchmarkGp) ? currentRrBenchmarkGp : 0);
+
+  if (liegeChanged) {
+    if (!nextLiegeId) {
+      // Became independent sovereign: clear prior liege's tribute terms & renegotiation flag
+      if (!('tributeMode' in patch)) nextPatch.tributeMode = undefined;
+      if (!('customTributeGp' in patch)) nextPatch.customTributeGp = undefined;
+      if (!('tributeNotes' in patch)) nextPatch.tributeNotes = undefined;
+      if (!('tributeNeedsRenegotiation' in patch)) nextPatch.tributeNeedsRenegotiation = undefined;
+    } else if (prevLiegeId) {
+      // Switched from one liege to another: reset tribute & flag for renegotiation
+      if (!('tributeMode' in patch)) {
+        nextPatch.tributeMode = defaultMode === 'rr_formula' ? undefined : defaultMode;
+        if (!('customTributeGp' in patch)) {
+          nextPatch.customTributeGp = defaultMode === 'custom_gp' ? benchmark : undefined;
+        }
+      }
+      if (!('tributeNotes' in patch)) nextPatch.tributeNotes = undefined;
+      if (!('tributeNeedsRenegotiation' in patch)) nextPatch.tributeNeedsRenegotiation = true;
+    } else {
+      // Newly sworn vassal (was independent): apply campaign default tribute mode
+      if (!('tributeMode' in patch)) {
+        nextPatch.tributeMode = defaultMode === 'rr_formula' ? undefined : defaultMode;
+        if (!('customTributeGp' in patch)) {
+          nextPatch.customTributeGp = defaultMode === 'custom_gp' ? benchmark : undefined;
+        }
+      }
+      if (!('tributeNeedsRenegotiation' in patch)) nextPatch.tributeNeedsRenegotiation = undefined;
+    }
+  } else if (
+    ('tributeMode' in patch || 'customTributeGp' in patch) &&
+    !('tributeNeedsRenegotiation' in patch) &&
+    existing.tributeNeedsRenegotiation
+  ) {
+    // Explicit tribute confirmation/override clears the pending renegotiation flag
+    nextPatch.tributeNeedsRenegotiation = undefined;
+  }
+
+  return nextPatch;
+}
+
 /**
  * Strips dangling `liegeDomainId` references and breaks any cycles deterministically
  * (keeping earlier-ordered links intact).
@@ -253,9 +412,13 @@ export function sanitizeDomainVassalLinks(domains: readonly DomainRecord[]): Dom
   const byId = new Map(working.map((d) => [d.id, d]));
 
   for (const dom of working) {
-    if (!dom.liegeDomainId) continue;
+    if (!dom.liegeDomainId) {
+      if (dom.tributeNeedsRenegotiation) delete dom.tributeNeedsRenegotiation;
+      continue;
+    }
     if (!validIds.has(dom.liegeDomainId) || dom.liegeDomainId === dom.id) {
       delete dom.liegeDomainId;
+      delete dom.tributeNeedsRenegotiation;
       continue;
     }
     // Check if walking ancestors hits dom.id or a cycle
@@ -272,6 +435,7 @@ export function sanitizeDomainVassalLinks(domains: readonly DomainRecord[]): Dom
     }
     if (cyclic) {
       delete dom.liegeDomainId;
+      delete dom.tributeNeedsRenegotiation;
     }
   }
   return working;
@@ -433,6 +597,15 @@ export function sanitizePoliticsRules(raw: unknown): PoliticsRulesConfig {
         ? obj.enableTributeInefficiency
         : def.enableTributeInefficiency,
     tributeRoundingMode: obj.tributeRoundingMode === 'exact' ? 'exact' : 'nearest_5',
+    defaultVassalTributeMode: isTributeMode(obj.defaultVassalTributeMode)
+      ? obj.defaultVassalTributeMode
+      : def.defaultVassalTributeMode,
+    enableTributeDeviationLoyaltyMod: obj.enableTributeDeviationLoyaltyMod === true,
+    tributeDeviationThresholdPct:
+      typeof obj.tributeDeviationThresholdPct === 'number' &&
+      Number.isFinite(obj.tributeDeviationThresholdPct)
+        ? clampInt(obj.tributeDeviationThresholdPct, 5, 100)
+        : def.tributeDeviationThresholdPct,
     titleCultureSet: isTitleCultureSet(obj.titleCultureSet)
       ? obj.titleCultureSet
       : def.titleCultureSet,
@@ -454,6 +627,10 @@ export interface VassalLoyaltyBreakdown {
   /** Optional GM opt-in penalty when an Elven vassal serves a Human overlord (default 0 / OFF). */
   elvenUnderHumanMod: number;
   elvenUnderHumanApplicable: boolean;
+  /** Optional GM opt-in modifier (-2..+2) when negotiated/exempt tribute deviates from RR p. 344 benchmark. */
+  tributeDeviationMod: number;
+  /** Signed percentage deviation of feudal tribute from RR p. 344 benchmark, or null. */
+  tributeDeviationPct: number | null;
   rawTotal: number;
   /** ACKS II loyalty is clamped to [-4, +4] (RR p. 166). */
   effectiveLoyalty: number;
@@ -467,6 +644,10 @@ export function evaluateVassalLoyalty(params: {
   liegeRuler: RulerCharacterRecord | null;
   /** True when the domain belongs to a Senatorial Republic whose senate is NOT in dispute (RR pp. 355, 358). */
   inActiveSenatorialRealm?: boolean;
+  /** Optional feudal tribute figures used when politicsRules.enableTributeDeviationLoyaltyMod is enabled. */
+  tributeMode?: TributeMode;
+  tributePaidToLiegeGp?: number;
+  rrBenchmarkTributeGp?: number;
   politicsRules?: PoliticsRulesConfig;
 }): VassalLoyaltyBreakdown {
   const {
@@ -475,6 +656,9 @@ export function evaluateVassalLoyalty(params: {
     vassalRuler,
     liegeRuler,
     inActiveSenatorialRealm = false,
+    tributeMode = vassalDomain.tributeMode ?? 'rr_formula',
+    tributePaidToLiegeGp,
+    rrBenchmarkTributeGp,
     politicsRules = DEFAULT_POLITICS_RULES,
   } = params;
 
@@ -512,6 +696,18 @@ export function evaluateVassalLoyalty(params: {
       ? politicsRules.elvenUnderHumanLoyaltyPenalty
       : 0;
 
+  const tributeAssessment =
+    typeof tributePaidToLiegeGp === 'number' && typeof rrBenchmarkTributeGp === 'number'
+      ? computeTributeDeviationAssessment({
+          tributeMode,
+          tributePaidToLiegeGp,
+          rrBenchmarkTributeGp,
+          politicsRules,
+        })
+      : { deviationPct: null, warning: null, loyaltyMod: 0 };
+  const tributeDeviationMod = tributeAssessment.loyaltyMod;
+  const tributeDeviationPct = tributeAssessment.deviationPct;
+
   const rawTotal =
     baseRelationshipMod +
     senateLoyaltyMod +
@@ -519,7 +715,8 @@ export function evaluateVassalLoyalty(params: {
     bloodOfAncientKingsMod +
     ceremonialOfficeMod +
     liegeCustomMod +
-    elvenUnderHumanMod;
+    elvenUnderHumanMod +
+    tributeDeviationMod;
   const effectiveLoyalty = Math.max(-4, Math.min(4, rawTotal));
 
   const parts: string[] = [`Base ${baseRelationshipMod >= 0 ? '+' : ''}${baseRelationshipMod}`];
@@ -537,6 +734,15 @@ export function evaluateVassalLoyalty(params: {
   if (elvenUnderHumanMod !== 0) {
     parts.push(`Elven under Human (opt-in) ${elvenUnderHumanMod}`);
   }
+  if (tributeDeviationMod !== 0) {
+    const pctNote =
+      tributeDeviationPct !== null
+        ? ` (${tributeDeviationPct > 0 ? '+' : ''}${Math.round(tributeDeviationPct)}% vs RR)`
+        : '';
+    parts.push(
+      `Tribute ${tributeDeviationMod > 0 ? '+' : ''}${tributeDeviationMod}${pctNote}`,
+    );
+  }
   const formulaSummary = `${parts.join(' ')} = ${effectiveLoyalty >= 0 ? '+' : ''}${effectiveLoyalty}${
     rawTotal !== effectiveLoyalty ? ` (raw ${rawTotal >= 0 ? '+' : ''}${rawTotal}, clamped ±4)` : ''
   }`;
@@ -550,6 +756,8 @@ export function evaluateVassalLoyalty(params: {
     liegeCustomMod,
     elvenUnderHumanMod,
     elvenUnderHumanApplicable,
+    tributeDeviationMod,
+    tributeDeviationPct,
     rawTotal,
     effectiveLoyalty,
     formulaSummary,
@@ -980,7 +1188,13 @@ export interface DomainRealmNode {
   /** Gross economic revenue generated by subordinate vassals (informational only; NOT liege treasury!). */
   subordinateGrossRevenueGp: number;
 
-  // Automatic Feudal Tribute Flow (RR pp. 344, 347)
+  // Feudal Tribute Flow & Negotiated Benchmark Comparison (RR pp. 344, 347)
+  tributeMode: TributeMode;
+  rrBenchmarkTributeGp: number;
+  tributeDeltaFromBenchmarkGp: number;
+  tributeDeviationPct: number | null;
+  tributeDeviationWarning: string | null;
+  tributeNeedsRenegotiation: boolean;
   tributePaidToLiegeGp: number;
   tributePaidFormula: string;
   grossVassalTributeOwedGp: number;
@@ -1158,24 +1372,43 @@ export function computeFeudalRealmNetwork(params: {
 
     // Tribute paid to liege (only if this domain has a liege domain)
     const liegeDomain = dom.liegeDomainId ? domainById.get(dom.liegeDomainId) ?? null : null;
+    const tributeMode: TributeMode = liegeDomain ? (dom.tributeMode ?? 'rr_formula') : 'rr_formula';
+    const rrBenchmarkTributeGp = liegeDomain
+      ? computeRrTributeGp(realmFiscalFamilies, politicsRules.tributeRoundingMode)
+      : 0;
     let tributePaidToLiegeGp = 0;
     let tributePaidFormula = 'Independent sovereign (no liege tribute)';
     if (liegeDomain) {
-      const mode = dom.tributeMode ?? 'rr_formula';
-      if (mode === 'exempt') {
+      if (tributeMode === 'exempt') {
         tributePaidToLiegeGp = 0;
-        tributePaidFormula = `Exempt from tribute to ${liegeDomain.name}`;
-      } else if (mode === 'custom_gp') {
+        tributePaidFormula = `Exempt (0 gp/mo) -> ${liegeDomain.name} (RR benchmark ${rrBenchmarkTributeGp.toLocaleString()} gp/mo)`;
+      } else if (tributeMode === 'custom_gp') {
         tributePaidToLiegeGp = Math.max(0, dom.customTributeGp ?? 0);
-        tributePaidFormula = `Custom tribute ${tributePaidToLiegeGp.toLocaleString()} gp/mo -> ${liegeDomain.name}`;
-      } else {
-        tributePaidToLiegeGp = computeRrTributeGp(
-          realmFiscalFamilies,
-          politicsRules.tributeRoundingMode,
+        const rawDelta = normalizeZero(
+          Math.round((tributePaidToLiegeGp - rrBenchmarkTributeGp) * 100) / 100,
         );
+        const deltaText =
+          rawDelta === 0
+            ? 'matches RR benchmark'
+            : `${rawDelta > 0 ? '+' : '−'}${Math.abs(rawDelta).toLocaleString()} gp vs RR ${rrBenchmarkTributeGp.toLocaleString()} gp`;
+        tributePaidFormula = `Negotiated ${tributePaidToLiegeGp.toLocaleString()} gp/mo -> ${liegeDomain.name} (${deltaText})`;
+      } else {
+        tributePaidToLiegeGp = rrBenchmarkTributeGp;
         tributePaidFormula = `18 × ${Math.round(realmFiscalFamilies).toLocaleString()}^0.6 = ${tributePaidToLiegeGp.toLocaleString()} gp/mo -> ${liegeDomain.name}`;
       }
     }
+    const tributeDeltaFromBenchmarkGp = liegeDomain
+      ? normalizeZero(Math.round((tributePaidToLiegeGp - rrBenchmarkTributeGp) * 100) / 100)
+      : 0;
+    const tributeDeviation = liegeDomain
+      ? computeTributeDeviationAssessment({
+          tributeMode,
+          tributePaidToLiegeGp,
+          rrBenchmarkTributeGp,
+          politicsRules,
+        })
+      : { deviationPct: null, warning: null, loyaltyMod: 0 };
+    const tributeNeedsRenegotiation = Boolean(liegeDomain && dom.tributeNeedsRenegotiation);
 
     const derivedTitleTier = deriveNobleTitleTier(realmTotalFamilies, totalDomainsInRealm);
     const effectiveTitleTier = dom.titleTierOverride ?? derivedTitleTier;
@@ -1200,6 +1433,9 @@ export function computeFeudalRealmNetwork(params: {
           vassalRuler,
           liegeRuler,
           inActiveSenatorialRealm: liegeSenateActive,
+          tributeMode,
+          tributePaidToLiegeGp,
+          rrBenchmarkTributeGp,
           politicsRules,
         })
       : null;
@@ -1209,7 +1445,7 @@ export function computeFeudalRealmNetwork(params: {
         ? evaluateSenateSummary(dom.senate, realmTotalFamilies, vassalRuler?.level ?? null)
         : null;
 
-    // Domain-type & Senate rules advisories (RR pp. 353–358)
+    // Domain-type, Senate & negotiated tribute advisories (RR pp. 344, 353–358)
     const warnings: string[] = [];
     if (domainType === 'barbarian') {
       if (dom.classification !== 'outlands') {
@@ -1250,6 +1486,14 @@ export function computeFeudalRealmNetwork(params: {
     if (senateSummary) {
       warnings.push(...senateSummary.warnings);
     }
+    if (tributeNeedsRenegotiation && liegeDomain) {
+      warnings.push(
+        `Allegiance changed to ${liegeDomain.name}: previous tribute terms were reset pending renegotiation.`,
+      );
+    }
+    if (tributeDeviation.warning) {
+      warnings.push(tributeDeviation.warning);
+    }
 
     byDomainId.set(id, {
       domainId: id,
@@ -1274,6 +1518,12 @@ export function computeFeudalRealmNetwork(params: {
       directSixMileHexes,
       realmTotalSixMileHexes,
       subordinateGrossRevenueGp: normalizeZero(subordinateGrossRevenueGp),
+      tributeMode,
+      rrBenchmarkTributeGp: normalizeZero(rrBenchmarkTributeGp),
+      tributeDeltaFromBenchmarkGp,
+      tributeDeviationPct: tributeDeviation.deviationPct,
+      tributeDeviationWarning: tributeDeviation.warning,
+      tributeNeedsRenegotiation,
       tributePaidToLiegeGp: normalizeZero(tributePaidToLiegeGp),
       tributePaidFormula,
       grossVassalTributeOwedGp: normalizeZero(grossVassalTributeOwedGp),

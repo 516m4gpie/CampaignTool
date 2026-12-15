@@ -975,6 +975,9 @@ describe('schema migration', () => {
       distantVassalLoyaltyPenalty: -1,
       enableElvenUnderHumanLoyaltyPenalty: true,
       elvenUnderHumanLoyaltyPenalty: -2,
+      defaultVassalTributeMode: 'custom_gp',
+      enableTributeDeviationLoyaltyMod: true,
+      tributeDeviationThresholdPct: 30,
       titleCultureSet: 'auran',
     };
     migrated.domains = migrated.domains.map((d) =>
@@ -987,11 +990,13 @@ describe('schema migration', () => {
             vassalageRelationship: 'non_henchman',
             tributeMode: 'custom_gp',
             customTributeGp: 1500,
+            tributeNotes: 'Treaty of 1024; fixed 5-year assessment',
+            tributeNeedsRenegotiation: true,
             holdsCeremonialOffice: true,
             domainAlignment: 'neutral',
             titleTierOverride: 'duke',
           }
-        : { ...d, rulerId: 'rlr-1' },
+        : { ...d, rulerId: 'rlr-1', tributeMode: 'custom_gp', customTributeGp: 0 },
     );
 
     const roundTrip = parseAndMigrateCampaignDocument(serializeCampaignDocument(migrated));
@@ -1002,6 +1007,9 @@ describe('schema migration', () => {
     expect(roundTrip.politicsRules.nonHenchmanBaseLoyalty).toBe(0);
     expect(roundTrip.politicsRules.distantVassalLoyaltyPenalty).toBe(-1);
     expect(roundTrip.politicsRules.enableElvenUnderHumanLoyaltyPenalty).toBe(true);
+    expect(roundTrip.politicsRules.defaultVassalTributeMode).toBe('custom_gp');
+    expect(roundTrip.politicsRules.enableTributeDeviationLoyaltyMod).toBe(true);
+    expect(roundTrip.politicsRules.tributeDeviationThresholdPct).toBe(30);
     expect(roundTrip.politicsRules.titleCultureSet).toBe('auran');
     const elfDom = roundTrip.domains.find((d) => d.id === 'dom-elf')!;
     expect(elfDom.domainType).toBe('elven');
@@ -1011,11 +1019,17 @@ describe('schema migration', () => {
       vassalageRelationship: 'non_henchman',
       tributeMode: 'custom_gp',
       customTributeGp: 1500,
+      tributeNotes: 'Treaty of 1024; fixed 5-year assessment',
+      tributeNeedsRenegotiation: true,
       holdsCeremonialOffice: true,
       domainAlignment: 'neutral',
       titleTierOverride: 'duke',
     });
-    expect(roundTrip.domains.find((d) => d.id === 'dom-dwarf')?.rulerId).toBe('rlr-1');
+    const dwarfDom = roundTrip.domains.find((d) => d.id === 'dom-dwarf')!;
+    expect(dwarfDom.rulerId).toBe('rlr-1');
+    expect(dwarfDom.tributeMode).toBe('custom_gp');
+    expect(dwarfDom.customTributeGp).toBe(0);
+    expect(dwarfDom.tributeNeedsRenegotiation).toBeUndefined();
   });
 
   it('v8 · adds the campaign clock and snapshots', () => {
@@ -1032,6 +1046,9 @@ describe('schema migration', () => {
 
     const migrated = parseAndMigrateCampaignDocument(legacy);
     expect(migrated.schemaVersion).toBe(CAMPAIGN_SCHEMA_VERSION);
+    expect(migrated.politicsRules.defaultVassalTributeMode).toBe('rr_formula');
+    expect(migrated.politicsRules.enableTributeDeviationLoyaltyMod).toBe(false);
+    expect(migrated.politicsRules.tributeDeviationThresholdPct).toBe(25);
     expect(migrated.campaignClock.workspaceMode).toBe('generative');
     expect(migrated.campaignClock.currentDate).toEqual({ day: 1, month: 1, year: 1028 });
     expect(migrated.campaignClock.baselineSnapshot).toBeNull();
