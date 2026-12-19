@@ -167,6 +167,15 @@ export function getMineAgCapSlotsDeducted(
   }
 }
 
+/** Only human mines with charters enabled can use the stored charter tier. */
+export function getEffectiveMineCharterTier(
+  mine: Pick<MineRecord, 'laborRegime' | 'charterTier'>,
+  rules: MiningRulesConfig,
+): BergrechtCharterTier {
+  const isHuman = mine.laborRegime === 'human_full_time' || mine.laborRegime === 'human_seasonal';
+  return isHuman && rules.enableBergrechtCharters ? mine.charterTier : 1;
+}
+
 /**
  * Exact integer freedom weight (0..3) for a mine's families when pooling into
  * domain FreedomMoraleBreakdown (RULES.md §3.7).
@@ -179,7 +188,7 @@ export function getMineFreedomWeight(
   if (mine.laborRegime === 'dwarf_bta' || mine.laborRegime === 'work_gang') {
     return null;
   }
-  const effectiveTier: BergrechtCharterTier = rules.enableBergrechtCharters ? mine.charterTier : 1;
+  const effectiveTier = getEffectiveMineCharterTier(mine, rules);
   return BERGRECHT_CHARTER_BY_TIER[effectiveTier].freedomWeight;
 }
 
@@ -579,8 +588,7 @@ export function evaluateMine(
   const isHuman =
     mine.laborRegime === 'human_full_time' || mine.laborRegime === 'human_seasonal';
   const isSeasonal = mine.laborRegime === 'human_seasonal';
-  const effectiveCharterTier: BergrechtCharterTier =
-    isHuman && rules.enableBergrechtCharters ? mine.charterTier : 1;
+  const effectiveCharterTier = getEffectiveMineCharterTier(mine, rules);
 
   // Compute effective FT gross & base LR
   const effectiveFtGrossGp = isHuman

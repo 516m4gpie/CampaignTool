@@ -1,5 +1,6 @@
 import {
   createDefaultHexRecord,
+  createEmptyMultiscaleLayers,
   getLayerForResolution,
   hasAnyKeys,
   hexKey,
@@ -1597,6 +1598,86 @@ export function buildDemographicAtoms(
   }
 
   return { byRes, cellKeysByRes };
+}
+
+/**
+ * Project the same farming population as the regional ledger onto the 6-mile grid.
+ * A finer profile replaces the covered part of each coarser one, even at zero
+ * families. Clip halves individually since their densities need not match.
+ */
+export function ruralFamiliesBy6MiHex(
+  layers: MultiscaleHexLayers,
+  baseConfig: HexGridConfig,
+  calibration: ScaleCalibration,
+): Map<string, number> {
+  const totals = new Map<string, number>();
+  const grid = gridConfigForResolution(baseConfig, 6);
+  // Church rounding only affects how the rural total is divided between owners.
+  const { byRes } = buildDemographicAtoms({ ...layers, hexes6mi: {} }, grid, calibration, 'round');
+  type Fragment = PolyEntry & { ruralFamilies: number };
+  const byCell = new Map<string, Record<HexResolutionMiles, Fragment[]>>();
+  function add(key: string, resolution: HexResolutionMiles, part: Fragment) {
+    let cell = byCell.get(key);
+    if (!cell) {
+      cell = { 6: [], 3: [], 1: [] };
+      byCell.set(key, cell);
+    }
+    cell[resolution].push(part);
+  }
+
+  for (const res of [3, 1] as const) {
+    for (const atom of byRes[res]) {
+      const coord = parseHexKey(atom.cellKey)!;
+      const targets = findIntersectingHexes(coord, res, 6, grid, calibration);
+      for (const target of targets) {
+        if (targets.length === 1) {
+          add(target.key, res, atom);
+          continue;
+        }
+        const boundary = getHexVertices(target.coord, grid, calibration);
+        const clipped = makePolyEntry(clipConvexPolygon(atom.polygon, boundary));
+        if (clipped) {
+          add(target.key, res, {
+            ...clipped,
+            ruralFamilies: atom.ruralFamilies * (clipped.areaPx2 / atom.areaPx2),
+          });
+        }
+      }
+    }
+  }
+
+  // Only coarse cells that actually intersect an override need polygons.
+  const overlapping = createEmptyMultiscaleLayers();
+  const count = (p: RuralDemographicProfile) => Math.round(safeNonNeg(p.ruralFamilies));
+  for (const [key, hex] of Object.entries(layers.hexes6mi)) {
+    const demo = hex?.demographics;
+    if (!demo) continue;
+    if (byCell.has(key)) {
+      overlapping.hexes6mi[key] = hex;
+      continue;
+    }
+    const halves = demo.halfOverrides;
+    const total = halves ? count(halves.negative) + count(halves.positive) : count(demo.whole);
+    if (total > 0) totals.set(key, total);
+  }
+  if (!byCell.size) return totals;
+  for (const atom of buildDemographicAtoms(overlapping, grid, calibration, 'round').byRes[6]) {
+    add(atom.cellKey, 6, atom);
+  }
+
+  for (const [key, cell] of byCell) {
+    let total = 0;
+    for (const res of [6, 3, 1] as const) {
+      const carve3 = res === 6 ? cell[3] : [];
+      const carve1 = res > 1 ? cell[1] : [];
+      for (const part of cell[res]) {
+        const area = computeUncarvedAreaPx2(part, carve3, carve1);
+        if (area > AREA_EPS) total += part.ruralFamilies * (area / part.areaPx2);
+      }
+    }
+    if (total > 0) totals.set(key, total);
+  }
+  return totals;
 }
 
 /**

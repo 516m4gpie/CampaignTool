@@ -1,4 +1,5 @@
 import {
+  getOrDefaultHexRecord,
   hexKey,
   parseHexKey,
   type HexRecord,
@@ -7,9 +8,11 @@ import {
 } from '../campaign/hexData';
 import {
   MARKET_CLASSES,
+  createHexFeatureIndex,
   getEffectiveMarketClass,
   getEntityHexCoord,
   type GeoFeatureRecord,
+  type HexFeatureIndex,
   type MarketClass,
   type SettlementRecord,
 } from '../campaign/worldEntities';
@@ -19,7 +22,10 @@ import {
   type HexGridConfig,
   type ScaleCalibration,
 } from '../geometry/hexGrid';
+import { gridConfigForResolution } from '../geometry/multiscale';
+import { ruralFamiliesBy6MiHex } from './demographics';
 import { evaluateHexLandValue } from './economy';
+import { getEffectiveMineCharterTier } from './mining';
 import {
   DEFAULT_MINING_RULES,
   MINE_DEPOSIT_BY_ID,
@@ -38,6 +44,8 @@ import {
   JJ_P202_ELF_DM,
   JJ_P202_ENVIRONMENTAL_DM,
   MARKET_CLASS_DETAILS,
+  sanitizeMarketRules,
+  usesDynamicProduction,
   type CommodityId,
   type CraftSpecializationTag,
   type JjBiome,
@@ -112,33 +120,31 @@ export function computeMarketImpact(params: {
     rawRatio = baseline > 0 ? cargo / baseline : 0;
     impact = roundHalfEven(rawRatio);
   }
-  if (impact < 1) {
-    impact = 1;
-  }
-
-  const baseImpact = impact;
+  const impactLimit = (marketClass: MarketClass) =>
+    marketClass === 'I' ? Math.max(10, Math.floor(urbanFam / 2000)) : 10;
+  const baseClass = MARKET_CLASSES[classIdx]!;
+  const baseImpact = clamp(impact, 1, impactLimit(baseClass));
   const venturerLvl = Math.max(0, Math.floor(params.steadyRouteVenturerLevel ?? 0));
   const steadyRouteBonus = venturerLvl > 0 ? Math.ceil(venturerLvl / 2) : 0;
-  impact += steadyRouteBonus;
+  impact = baseImpact + steadyRouteBonus;
 
   let shiftedUpClassBySteadyRoute = false;
   // RR p. 41: Steady Trade Route overflow ("if impact > 10, reduce impact by 4 and shift up 1 class")
-  while (steadyRouteBonus > 0 && impact > 10 && classIdx > 0) {
+  if (steadyRouteBonus > 0 && impact > 10 && classIdx > 0) {
     classIdx -= 1;
     impact -= 4;
     shiftedUpClassBySteadyRoute = true;
   }
 
   const effectiveMarketClass = MARKET_CLASSES[classIdx]!;
-  const maxImpact =
-    effectiveMarketClass === 'I' ? Math.max(10, Math.floor(urbanFam / 2000)) : 10;
+  const maxImpact = impactLimit(effectiveMarketClass);
   const effectiveImpact = Math.min(maxImpact, Math.max(1, impact));
 
   const parts = [
     `${cargo.toLocaleString()} st ÷ ${baseline.toLocaleString()} st = ${rawRatio.toFixed(2)} → base impact ${baseImpact}`,
   ];
   if (steppedDownClass) {
-    parts.push(`stepped down to Class ${effectiveMarketClass}`);
+    parts.push(`stepped down to Class ${baseClass}`);
   }
   if (steadyRouteBonus > 0) {
     parts.push(`steady route +${steadyRouteBonus}`);
@@ -800,7 +806,7 @@ export function computeMineMarketContribution(mine: {
   depositType: MineDepositType;
   laborRegime: MineLaborRegime;
   assignedFamilies: number;
-}): MineMarketContribution {
+}, humanGrossMultiplier = DEFAULT_MINING_RULES.humanGrossMultiplier): MineMarketContribution {
   const meta = MINE_DEPOSIT_BY_ID[mine.depositType];
   const nFam = Math.max(0, Number.isFinite(mine.assignedFamilies) ? mine.assignedFamilies : 0);
 
@@ -809,12 +815,12 @@ export function computeMineMarketContribution(mine: {
   let smelterFtEquiv = 0;
 
   if (mine.laborRegime === 'human_full_time') {
-    regimeGrossMult = 0.7;
+    regimeGrossMult = humanGrossMultiplier;
     ftConsumerEquiv = nFam;
     if (meta.isSmelted) smelterFtEquiv = nFam;
   } else if (mine.laborRegime === 'human_seasonal') {
     // Deep rock salt forbids seasonal working (BtA p. 221; miningTypes.ts)
-    regimeGrossMult = meta.forbidsSeasonal ? 0 : 0.35;
+    regimeGrossMult = meta.forbidsSeasonal ? 0 : humanGrossMultiplier * 0.5;
     ftConsumerEquiv = 0; // Seasonal Bergsmän are food self-sufficient on their homestead
     if (meta.isSmelted && !meta.forbidsSeasonal) smelterFtEquiv = 0.5 * nFam;
   } else if (mine.laborRegime === 'dwarf_bta') {
@@ -934,6 +940,7 @@ export function computeDynamicSettlementProduction(params: {
   elvesPct?: number;
   isIsolated?: boolean;
   woodlandSustainableCap?: number;
+  humanGrossMultiplier?: number;
   rules?: MarketRulesConfig;
 }): DynamicProductionResult {
   const rules = params.rules ?? DEFAULT_MARKET_RULES;
@@ -1011,7 +1018,7 @@ export function computeDynamicSettlementProduction(params: {
     const nFam = Math.max(0, hex.ruralFamilies) * w;
     if (nFam <= 0) continue;
     assignedRuralFamilies += nFam;
-    const lvMult = Math.max(1, hex.effectiveLv) / 6.0;
+    const lvMult = Math.max(0, hex.effectiveLv) / 6.0;
     const ty = TERRAIN_YIELD_MULT[hex.terrain] ?? {};
 
     for (const [id, basePf] of Object.entries(RURAL_BASE_ST_PER_FAM_MO) as [CommodityId, number][]) {
@@ -1048,7 +1055,7 @@ export function computeDynamicSettlementProduction(params: {
   for (const mine of params.mines) {
     const w = clamp(mine.weight ?? 1.0, 0, 1);
     if (w <= 0) continue;
-    const contrib = computeMineMarketContribution(mine);
+    const contrib = computeMineMarketContribution(mine, params.humanGrossMultiplier);
     ftMinerConsumerEquiv += contrib.ftConsumerEquiv * w;
     smelterFtEquiv += contrib.smelterFtEquiv * w;
     if (rules.enableBuildingStonePseudoGood) {
@@ -1254,18 +1261,6 @@ export interface CampaignMarketsEvaluation {
   catchmentByHex6MiKey: Map<string, HexCatchmentAssignment>;
 }
 
-function get6MiRuralFamilies(hex: HexRecord): number {
-  const demo = hex.demographics;
-  if (!demo) return 0;
-  if (demo.halfOverrides) {
-    return (
-      Math.max(0, demo.halfOverrides.negative.ruralFamilies) +
-      Math.max(0, demo.halfOverrides.positive.ruralFamilies)
-    );
-  }
-  return Math.max(0, demo.whole.ruralFamilies);
-}
-
 /**
  * Evaluates all settlement markets across the campaign in one deterministic pass.
  * Pure ACKS II RAW mode when `rules.dynamicMarketsEnabled` is false (default);
@@ -1276,15 +1271,19 @@ export function evaluateCampaignMarkets(params: {
   settlements: readonly SettlementRecord[];
   hexLayers: MultiscaleHexLayers;
   features: readonly GeoFeatureRecord[];
+  featureIndex?: HexFeatureIndex;
   mines: readonly MineRecord[];
   baseConfig: HexGridConfig;
   calibration: ScaleCalibration;
   marketRules?: MarketRulesConfig;
   miningRules?: MiningRulesConfig;
 }): CampaignMarketsEvaluation {
-  const rules = params.marketRules ?? DEFAULT_MARKET_RULES;
+  const rules = sanitizeMarketRules(params.marketRules);
   const miningRules = params.miningRules ?? DEFAULT_MINING_RULES;
-  const useDynamic = Boolean(rules.dynamicMarketsEnabled && rules.enableProductionBridge);
+  const useDynamic = usesDynamicProduction(rules);
+  const grid = gridConfigForResolution(params.baseConfig, 6);
+  const featureIndex =
+    params.featureIndex ?? createHexFeatureIndex(params.features, grid, params.calibration);
   const mode: 'raw' | 'dynamic_production' = useDynamic ? 'dynamic_production' : 'raw';
   const pxPerMile = Math.max(0.001, params.calibration.pixelsPerMile);
 
@@ -1312,10 +1311,11 @@ export function evaluateCampaignMarkets(params: {
       resolution: 6,
       hexLayers: params.hexLayers,
       features: params.features,
+      featureIndex,
       baseConfig: params.baseConfig,
       calibration: params.calibration,
-    }).effectiveLV;
-    const clean = lv > 0 ? lv : 6;
+    });
+    const clean = lv.effectiveLV > 0 || lv.isOverridden ? lv.effectiveLV : 6;
     lvCache.set(key, clean);
     return clean;
   };
@@ -1353,56 +1353,51 @@ export function evaluateCampaignMarkets(params: {
   // Catchment assignment (always computed so Map Overlay can display catchments cleanly!)
   const catchmentByHex6MiKey = new Map<string, HexCatchmentAssignment>();
   const hexesBySettlementId = new Map<string, DynamicHinterlandHexInput[]>();
-  const minesBySettlementId = new Map<
-    string,
-    { depositType: MineDepositType; laborRegime: MineLaborRegime; assignedFamilies: number; weight: number }[]
-  >();
+  const minesBySettlementId = new Map<string, MineRecord[]>();
 
   for (const p of prepared) {
     hexesBySettlementId.set(p.settlement.id, []);
-    minesBySettlementId.set(p.settlement.id, []);
+    if (p.settlement.urbanFamilies > 0) minesBySettlementId.set(p.settlement.id, []);
+  }
+
+  // Farms and unlinked mines use the same trade ranges and deterministic tie breaks.
+  function candidatesAt(point: { x: number; y: number }, hex?: HexRecord) {
+    const candidates: { target: PreparedSettlement; distMiles: number; viaWater: boolean }[] = [];
+    for (const target of catchmentMarkets) {
+      const dx = point.x - target.settlement.x;
+      const dy = point.y - target.settlement.y;
+      const distMiles = Math.hypot(dx, dy) / pxPerMile;
+      const viaWater = Boolean(
+        (hex?.hasMaritimeAccess && target.hasCoast) || (hex?.hasRiver && target.hasRiver),
+      );
+      const maxRange = viaWater ? target.waterRangeMi : target.roadRangeMi;
+      if (distMiles <= maxRange + 1e-6) candidates.push({ target, distMiles, viaWater });
+    }
+    return candidates.sort(
+      (a, b) =>
+        a.distMiles - b.distMiles ||
+        b.target.settlement.urbanFamilies - a.target.settlement.urbanFamilies ||
+        a.target.settlement.id.localeCompare(b.target.settlement.id),
+    );
   }
 
   if (catchmentMarkets.length > 0) {
-    for (const [key, hex] of Object.entries(params.hexLayers.hexes6mi)) {
-      if (!hex || hex.terrain === 'water') continue;
+    const ruralByHex = ruralFamiliesBy6MiHex(params.hexLayers, grid, params.calibration);
+    const keys = new Set([...Object.keys(params.hexLayers.hexes6mi), ...ruralByHex.keys()]);
+    for (const key of keys) {
       const coord = parseHexKey(key);
       if (!coord) continue;
-      const center = hexToImagePoint(coord, params.baseConfig, params.calibration);
-      const ruralFamilies = get6MiRuralFamilies(hex);
+      const hex = getOrDefaultHexRecord(params.hexLayers.hexes6mi, coord);
+      if (hex.terrain === 'water') continue;
+      const center = hexToImagePoint(coord, grid, params.calibration);
+      const candidates = candidatesAt(center, hex);
+      if (candidates.length === 0) continue;
+
+      const ruralFamilies = ruralByHex.get(key) ?? 0;
       const isForest =
         hex.terrain === 'forest' ||
         hex.terrain === 'dense_forest' ||
         hex.terrain === 'jungle';
-
-      // Candidate markets within their Range of Trade
-      const candidates: {
-        target: PreparedSettlement;
-        distMiles: number;
-        viaWater: boolean;
-      }[] = [];
-
-      for (const market of catchmentMarkets) {
-        const dx = center.x - market.settlement.x;
-        const dy = center.y - market.settlement.y;
-        const distMiles = Math.hypot(dx, dy) / pxPerMile;
-        const canWater =
-          (Boolean(hex.hasMaritimeAccess) && market.hasCoast) ||
-          (Boolean(hex.hasRiver) && market.hasRiver);
-        const maxRange = canWater ? market.waterRangeMi : market.roadRangeMi;
-        if (distMiles <= maxRange + 1e-6) {
-          candidates.push({ target: market, distMiles, viaWater: canWater });
-        }
-      }
-
-      if (candidates.length === 0) continue;
-      candidates.sort(
-        (a, b) =>
-          a.distMiles - b.distMiles ||
-          b.target.settlement.urbanFamilies - a.target.settlement.urbanFamilies ||
-          a.target.settlement.id.localeCompare(b.target.settlement.id),
-      );
-
       const effectiveLv = useDynamic && ruralFamilies > 0 ? getHexLv(coord) : 6;
 
       const resolvedTerrain: TerrainType =
@@ -1458,49 +1453,23 @@ export function evaluateCampaignMarkets(params: {
         }
       }
     }
+  }
 
-    // Assign Stage 9 mines to linked settlement (if Tier 4 linked) or nearest populated market within trade range
-    if (useDynamic) {
-      for (const mine of params.mines) {
-        if (mine.assignedFamilies <= 0) continue;
-        if (mine.linkedSettlementId && minesBySettlementId.has(mine.linkedSettlementId)) {
-          minesBySettlementId.get(mine.linkedSettlementId)!.push({
-            depositType: mine.depositType,
-            laborRegime: mine.laborRegime,
-            assignedFamilies: mine.assignedFamilies,
-            weight: 1.0,
-          });
-          continue;
-        }
-        const mineCoord = getEntityHexCoord(
-          { x: mine.x, y: mine.y },
-          params.baseConfig,
-          6,
-          params.calibration,
-        );
-        const mineHex = params.hexLayers.hexes6mi[hexKey(mineCoord)];
-        let bestMarket: PreparedSettlement | null = null;
-        let bestDist = Infinity;
-        for (const market of catchmentMarkets) {
-          const distMiles = Math.hypot(mine.x - market.settlement.x, mine.y - market.settlement.y) / pxPerMile;
-          const canWater =
-            (Boolean(mineHex?.hasMaritimeAccess) && market.hasCoast) ||
-            (Boolean(mineHex?.hasRiver) && market.hasRiver);
-          const maxRange = canWater ? market.waterRangeMi : market.roadRangeMi;
-          if (distMiles <= maxRange + 1e-6 && distMiles < bestDist) {
-            bestDist = distMiles;
-            bestMarket = market;
-          }
-        }
-        if (bestMarket) {
-          minesBySettlementId.get(bestMarket.settlement.id)!.push({
-            depositType: mine.depositType,
-            laborRegime: mine.laborRegime,
-            assignedFamilies: mine.assignedFamilies,
-            weight: 1.0,
-          });
-        }
+  if (useDynamic) {
+    for (const mine of params.mines) {
+      if (mine.assignedFamilies <= 0) continue;
+      // A populated Tier 4 charter town can receive its own mine before reaching
+      // 75 families. A deleted/empty target or an inactive charter falls back to trade range.
+      const linked = mine.linkedSettlementId && getEffectiveMineCharterTier(mine, miningRules) === 4
+        ? minesBySettlementId.get(mine.linkedSettlementId)
+        : undefined;
+      if (linked) {
+        linked.push(mine);
+        continue;
       }
+      const coord = getEntityHexCoord(mine, grid, 6, params.calibration);
+      const nearest = candidatesAt(mine, params.hexLayers.hexes6mi[hexKey(coord)])[0];
+      if (nearest) minesBySettlementId.get(nearest.target.settlement.id)!.push(mine);
     }
   }
 
@@ -1521,7 +1490,7 @@ export function evaluateCampaignMarkets(params: {
 
     // Check whether this settlement has another active market within mutual trade range (for ambient isolation)
     const isIsolated =
-      activeMarkets.length > 1 &&
+      useDynamic &&
       !activeMarkets.some((other) => {
         if (other.settlement.id === settlement.id) return false;
         const distMi =
@@ -1544,6 +1513,7 @@ export function evaluateCampaignMarkets(params: {
           elvesPct: settlement.raceComposition?.elves ?? 0,
           isIsolated,
           woodlandSustainableCap: miningRules.woodlandSustainableCap,
+          humanGrossMultiplier: miningRules.humanGrossMultiplier,
           rules,
         })
       : null;
@@ -1648,11 +1618,9 @@ export function evaluateCampaignMarkets(params: {
       catchment: {
         mode: rules.catchmentMode,
         assignedHexCount: assignedHexes.length,
-        assignedRuralFamilies: dynamicResult
-          ? Math.round(dynamicResult.assignedRuralFamilies)
-          : Math.round(
-              assignedHexes.reduce((sum, h) => sum + h.ruralFamilies * h.weight, 0),
-            ),
+        assignedRuralFamilies:
+          dynamicResult?.assignedRuralFamilies ??
+          assignedHexes.reduce((sum, h) => sum + h.ruralFamilies * h.weight, 0),
         assignedMineCount: assignedMines.length,
         forestHexCount: dynamicResult ? dynamicResult.forestHexCount : 0,
         ftMinerConsumerEquiv: dynamicResult ? dynamicResult.ftMinerConsumerEquiv : 0,

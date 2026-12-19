@@ -9,6 +9,8 @@ import {
   JJ_WATER_SOURCES,
   SETTLEMENT_AGE_BANDS,
   isSettlementMarketDataEmpty,
+  setDynamicProduction,
+  usesDynamicProduction,
   type CatchmentMode,
   type CommodityId,
   type CraftSpecializationTag,
@@ -33,9 +35,11 @@ function formatDm(dm: number): string {
 }
 
 function formatPriceGp(gp: number): string {
-  if (gp >= 100) return `${gp.toLocaleString(undefined, { maximumFractionDigits: 1 })} gp`;
-  if (gp >= 1) return `${gp.toFixed(2).replace(/\.00$/, '')} gp`;
-  return `${gp.toFixed(2)} gp`;
+  // Percentage floors can resolve to fractions of a copper piece.
+  return `${gp.toLocaleString(undefined, {
+    minimumFractionDigits: gp < 100 && !Number.isInteger(gp) ? 2 : 0,
+    maximumFractionDigits: 4,
+  })} gp`;
 }
 
 function formatSt(st: number): string {
@@ -89,12 +93,9 @@ export function MarketRulesSection({
             <input
               id="market-dynamic-toggle"
               type="checkbox"
-              checked={marketRules.dynamicMarketsEnabled}
+              checked={usesDynamicProduction(marketRules)}
               onChange={(e) =>
-                onChangeMarketRules({
-                  ...marketRules,
-                  dynamicMarketsEnabled: e.target.checked,
-                })
+                onChangeMarketRules(setDynamicProduction(marketRules, e.target.checked))
               }
             />
           </label>
@@ -167,6 +168,7 @@ export function MarketRulesSection({
               <input
                 id="market-seed-input"
                 type="text"
+                maxLength={80}
                 className="text-input"
                 value={marketRules.marketSeed}
                 onChange={(e) =>
@@ -352,7 +354,7 @@ export function SettlementMarketSection({
       <div className="field-label-row">
         <span className="field-label">
           Market &amp; Commodities · Class {evaluation.effectiveMarketClass}
-          {!evaluation.hasActiveMarket ? ' (Stronghold only)' : ''}
+          {!evaluation.hasActiveMarket ? ' (No active market)' : ''}
           {' · '}
           {isDynamic ? 'Dynamic' : 'RAW'}
           {evaluation.overrideCount > 0 ? ` · ${evaluation.overrideCount} ovr` : ''}

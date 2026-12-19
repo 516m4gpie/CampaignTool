@@ -1161,6 +1161,18 @@ export function createDefaultMarketRules(): MarketRulesConfig {
 
 export const DEFAULT_MARKET_RULES: MarketRulesConfig = createDefaultMarketRules();
 
+export function usesDynamicProduction(rules: MarketRulesConfig): boolean {
+  return rules.dynamicMarketsEnabled && rules.enableProductionBridge;
+}
+
+export function setDynamicProduction(rules: MarketRulesConfig, enabled: boolean): MarketRulesConfig {
+  return {
+    ...rules,
+    dynamicMarketsEnabled: enabled,
+    enableProductionBridge: enabled || rules.enableProductionBridge,
+  };
+}
+
 export function isDefaultMarketRules(rules: MarketRulesConfig | null | undefined): boolean {
   if (!rules) return true;
   const def = DEFAULT_MARKET_RULES;

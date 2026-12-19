@@ -134,6 +134,7 @@ import { TerritoryClassificationOverlayBar } from './components/TerritoryClassif
 import {
   createDefaultMarketRules,
   sanitizeMarketRules,
+  setDynamicProduction,
   type MarketRulesConfig,
 } from './simulation/marketTypes';
 import {
@@ -843,23 +844,35 @@ export function App() {
     calibration,
   ]);
 
-  const campaignMarkets = useMemo(
-    () =>
-      evaluateCampaignMarkets({
-        settlements,
-        hexLayers,
-        features,
-        mines,
-        baseConfig: hexGridConfig,
-        calibration,
-        marketRules,
-        miningRules,
-      }),
-    [settlements, hexLayers, features, mines, hexGridConfig, calibration, marketRules, miningRules],
-  );
+  const needsMarkets = overlayMode === 'market_dm' || panel === 'settlements' || panel === 'inspector';
+  const campaignMarkets = useMemo(() => {
+    if (!needsMarkets) return null;
+    return evaluateCampaignMarkets({
+      settlements,
+      hexLayers,
+      features,
+      featureIndex,
+      mines,
+      baseConfig: hexGridConfig,
+      calibration,
+      marketRules,
+      miningRules,
+    });
+  }, [
+    needsMarkets,
+    settlements,
+    hexLayers,
+    features,
+    featureIndex,
+    mines,
+    hexGridConfig,
+    calibration,
+    marketRules,
+    miningRules,
+  ]);
 
   const sampleOverlayMarket = useMemo(() => {
-    if (overlayMode !== 'market_dm') return undefined;
+    if (overlayMode !== 'market_dm' || !campaignMarkets) return undefined;
     const activeCfg = gridConfigForResolution(hexGridConfig, activeResolution);
     const cache = new Map<string, { fill: string } | null>();
     return (coord: AxialCoord) => {
@@ -904,9 +917,10 @@ export function App() {
   ]);
 
   const settlementMarketBadges = useMemo(() => {
-    if (overlayMode !== 'market_dm') return undefined;
+    if (overlayMode !== 'market_dm' || !campaignMarkets) return undefined;
     const badges = new Map<string, { label: string; color: string }>();
     for (const [id, ev] of campaignMarkets.bySettlementId.entries()) {
+      if (!ev.hasActiveMarket) continue;
       if (marketOverlayMetric === 'market_class') {
         badges.set(id, {
           label: `Cl.${ev.effectiveMarketClass}`,
@@ -3968,12 +3982,9 @@ export function App() {
           <MarketOverlayBar
             metric={marketOverlayMetric}
             onChangeMetric={setMarketOverlayMetric}
-            dynamicMarketsEnabled={marketRules.dynamicMarketsEnabled}
+            dynamicMarketsEnabled={campaignMarkets?.mode === 'dynamic_production'}
             onToggleDynamicMarkets={(enabled) =>
-              handleChangeMarketRules({
-                ...marketRules,
-                dynamicMarketsEnabled: enabled,
-              })
+              handleChangeMarketRules(setDynamicProduction(marketRules, enabled))
             }
           />
         )}
@@ -4398,7 +4409,7 @@ export function App() {
             territories={domainTerritories}
             domainEconomies={domainEconomies}
             demographicRules={demographicRules}
-            marketEvaluations={campaignMarkets.bySettlementId}
+            marketEvaluations={campaignMarkets?.bySettlementId}
             hexGridConfig={hexGridConfig}
             calibration={calibration}
             showSettlements={showSettlements}
@@ -4582,7 +4593,7 @@ export function App() {
             domainTerritories={domainTerritories}
             demographicRules={demographicRules}
             miningRules={miningRules}
-            marketEvaluations={campaignMarkets.bySettlementId}
+            marketEvaluations={campaignMarkets?.bySettlementId}
             regionalDemographics={regionalDemographics}
             activeDomainId={activeDomainId}
             showSettlements={showSettlements}

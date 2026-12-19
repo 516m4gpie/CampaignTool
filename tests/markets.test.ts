@@ -16,9 +16,15 @@ import {
   serializeCampaignDocument,
 } from '../src/persistence/campaignFile';
 import {
+  createDefaultDemographicRules,
   createDefaultHexDemographics,
   createDefaultRaceComposition,
+  createDefaultRuralProfile,
 } from '../src/simulation/demographicTypes';
+import { computeRegionalDemographicsSummary } from '../src/simulation/demographics';
+import { createDefaultHexLandValueData } from '../src/simulation/economyTypes';
+import { createDefaultMiningRules } from '../src/simulation/miningTypes';
+import { arratGrid, geometry, makeHex } from './fixtures';
 import {
   COMMODITY_BY_ID,
   COMMODITY_CATALOG,
@@ -115,6 +121,15 @@ describe('Stage 13a: ACKS II RAW Market Catalogs, Impact & Pricing', () => {
     expect(steady.shiftedUpClassBySteadyRoute).toBe(true);
     expect(steady.effectiveMarketClass).toBe('III');
     expect(steady.effectiveImpact).toBe(8);
+
+    // The Class IV base cap applies before the route bonus. A single route can
+    // never turn a Class IV town into a Class I market by bringing extra cargo.
+    const oversized = computeMarketImpact({
+      totalCargoSt: 30000, marketClass: 'IV', urbanFamilies: 1000, steadyRouteVenturerLevel: 6,
+    });
+    expect(oversized.effectiveMarketClass).toBe('III');
+    expect(oversized.baseImpact).toBe(10);
+    expect(oversized.effectiveImpact).toBe(9);
   });
 
   it('enforces configurable price floor & ceiling so extreme RAW rolls never go <= 0 gp/st', () => {
@@ -480,6 +495,161 @@ describe('Stage 13a: Optional C1028 Sub-Module A Production-to-Market Bridge', (
     expect(res.bySettlementId.get('stl-town')?.commodities.salt.effectiveDm).toBe(8);
     expect(res.bySettlementId.get('stl-town')?.commodities.salt.source).toBe('override');
     expect(Object.is(sanitizeSettlementMarketData({ dmOverrides: { salt: -0 } })?.dmOverrides?.salt, 0)).toBe(true);
+  });
+});
+
+describe('Campaign market accounting', () => {
+  const origin = hexToImagePoint({ q: 0, r: 0 }, ...arratGrid);
+  const east = hexToImagePoint({ q: 1, r: 0 }, ...arratGrid);
+  const town = makeSettlement({ id: 'town', ...origin });
+  const neighbor = makeSettlement({ id: 'neighbor', ...east });
+  const marketRules = { ...createDefaultMarketRules(), dynamicMarketsEnabled: true };
+  const world = { ...geometry, features: [], mines: [], settlements: [town], marketRules };
+
+  it('matches the regional ledger across non-nested grids in both map orientations', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    for (const q of [-1, 0, 1]) {
+      hexLayers.hexes6mi[hexKey({ q, r: 0 })] = makeHex(q, 0, {
+        terrain: 'plains', demographics: createDefaultHexDemographics(351 + q),
+      });
+    }
+    const split = createDefaultHexDemographics();
+    split.halfOverrides = {
+      axis: 'horizontal', negative: createDefaultRuralProfile(11), positive: createDefaultRuralProfile(101),
+    };
+    hexLayers.hexes3mi['1,0'] = makeHex(1, 0, { demographics: split });
+    hexLayers.hexes1mi['3,1'] = makeHex(3, 1, { demographics: createDefaultHexDemographics(7) });
+    hexLayers.hexes1mi['-2,0'] = makeHex(-2, 0, { demographics: createDefaultHexDemographics(0) });
+    for (const orientation of ['flat-top', 'pointy-top'] as const) {
+      const baseConfig = { ...geometry.baseConfig, orientation };
+      const ledger = computeRegionalDemographicsSummary(
+        [], [], [town, neighbor], hexLayers, baseConfig, geometry.calibration, createDefaultDemographicRules(),
+      );
+      for (const catchmentMode of ['voronoi', 'gravity'] as const) {
+        const markets = evaluateCampaignMarkets({
+          ...world, settlements: [town, neighbor], hexLayers, baseConfig,
+          marketRules: { ...marketRules, catchmentMode },
+        });
+        const total = [...markets.bySettlementId.values()].reduce(
+          (sum, market) => sum + market.catchment.assignedRuralFamilies, 0,
+        );
+        expect(total).toBeCloseTo(ledger.ruralFamilies, 8);
+      }
+    }
+  });
+
+  it('replaces coarse families by exact area, including nested empty and split profiles', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    hexLayers.hexes6mi['0,0'] = makeHex(0, 0, {
+      terrain: 'farmland', demographics: createDefaultHexDemographics(360),
+    });
+    const demo = createDefaultHexDemographics();
+    demo.halfOverrides = {
+      axis: 'vertical', negative: createDefaultRuralProfile(180), positive: createDefaultRuralProfile(0),
+    };
+    demo.minerFamilies = 20;
+    hexLayers.hexes3mi['0,0'] = makeHex(0, 0, { demographics: demo });
+    hexLayers.hexes1mi['0,0'] = makeHex(0, 0, {
+      demographics: createDefaultHexDemographics(0, { explicitOverride: true }),
+    });
+    // 3/4 of 360 + 8/9 of 180. The same 1-mile carve must not come out of the parent twice.
+    const market = evaluateCampaignMarkets({ ...world, hexLayers }).bySettlementId.get(town.id)!;
+    expect(market.catchment.assignedRuralFamilies).toBeCloseTo(430);
+    expect(market.catchment.assignedHexCount).toBe(1);
+  });
+
+  it('splits a fine-only border cell across both 6-mile catchments even in RAW previews', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    hexLayers.hexes1mi['3,0'] = makeHex(3, 0, { demographics: createDefaultHexDemographics(81) });
+    for (const dynamicMarketsEnabled of [false, true]) {
+      const markets = evaluateCampaignMarkets({
+        ...world, hexLayers, settlements: [town, neighbor],
+        marketRules: { ...marketRules, dynamicMarketsEnabled },
+      });
+      expect(markets.catchmentByHex6MiKey.get('0,0')?.primarySettlementId).toBe(town.id);
+      expect(markets.catchmentByHex6MiKey.get('1,0')?.primarySettlementId).toBe(neighbor.id);
+      for (const market of markets.bySettlementId.values()) {
+        expect(market.catchment.assignedRuralFamilies).toBeCloseTo(40.5);
+      }
+    }
+  });
+
+  it('retains fractional gravity shares and honors a zero land value override', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    hexLayers.hexes6mi['0,0'] = makeHex(0, 0, {
+      terrain: 'farmland', demographics: createDefaultHexDemographics(1),
+      landValue: { ...createDefaultHexLandValueData(), landValueOverride: 0 },
+    });
+    const markets = evaluateCampaignMarkets({
+      ...world, hexLayers, settlements: [town, { ...neighbor, ...origin }],
+      marketRules: { ...marketRules, catchmentMode: 'gravity' },
+    });
+    for (const market of markets.bySettlementId.values()) {
+      expect(market.catchment.assignedRuralFamilies).toBe(0.5);
+      expect(market.commodities.grain_vegetables.monthlySupplySt).toBe(0);
+      expect(market.commodities.common_wood.monthlySupplySt).toBeGreaterThan(0);
+    }
+  });
+
+  it('uses the active charter link and the campaign human mining multiplier, including seasonal work', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    const mine = {
+      ...createDefaultMineRecord({ ...origin, id: 'mine', depositType: 'iron', laborRegime: 'human_full_time' }),
+      charterTier: 4 as const, linkedSettlementId: neighbor.id, assignedFamilies: 10,
+    };
+    const miningRules = { ...createDefaultMiningRules(), humanGrossMultiplier: 0.8 };
+    const params = { ...world, hexLayers, miningRules, mines: [mine] };
+    const linked = evaluateCampaignMarkets({ ...params, settlements: [{ ...neighbor, urbanFamilies: 50 }] });
+    const local = linked.bySettlementId.get(neighbor.id)!;
+    expect(local.catchment.assignedMineCount).toBe(1);
+    expect(local.commodities.common_metal.physicalMiningSt).toBeCloseTo(6.25 * 10 * 0.8);
+
+    const disabled = evaluateCampaignMarkets({
+      ...params, settlements: [town, neighbor],
+      miningRules: { ...miningRules, enableBergrechtCharters: false },
+      mines: [{ ...mine, laborRegime: 'human_seasonal' }],
+    });
+    expect(disabled.bySettlementId.get(neighbor.id)!.catchment.assignedMineCount).toBe(0);
+    expect(disabled.bySettlementId.get(town.id)!.commodities.common_metal.physicalMiningSt)
+      .toBeCloseTo(6.25 * 10 * 0.8 * 0.5);
+  });
+
+  it('uses the same tie breaker for mines and farms even when a stale link points at an empty keep', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    hexLayers.hexes6mi['0,0'] = makeHex(0, 0, { demographics: createDefaultHexDemographics(100) });
+    const keep = makeSettlement({ id: 'keep', ...origin, urbanFamilies: 0 });
+    const larger = { ...neighbor, ...origin, urbanFamilies: 1200 };
+    const mine = createDefaultMineRecord({ ...origin, id: 'mine', laborRegime: 'human_full_time' });
+    for (const linkedSettlementId of [null, keep.id]) {
+      const markets = evaluateCampaignMarkets({
+        ...world, hexLayers, settlements: [town, larger, keep],
+        mines: [{ ...mine, linkedSettlementId, charterTier: 4 }],
+      });
+      const assigned = markets.bySettlementId.get(larger.id)!.catchment;
+      expect(assigned.assignedMineCount).toBe(1);
+      expect(assigned.assignedRuralFamilies).toBe(100);
+      expect(markets.bySettlementId.get(keep.id)!.catchment.assignedMineCount).toBe(0);
+    }
+  });
+
+  it('applies the isolated import discount when a market has no neighbors', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    const imports = (settlements: SettlementRecord[]) =>
+      evaluateCampaignMarkets({ ...world, hexLayers, settlements })
+        .bySettlementId.get(town.id)!.commodities.silk.monthlySupplySt!;
+    expect(imports([town])).toBeCloseTo(imports([town, neighbor]) * 0.7);
+  });
+
+  it('keeps RAW rolls stable across save and reload while editing the campaign seed', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    for (const marketSeed of ['', '  winter  ', 'a'.repeat(90)]) {
+      const doc = createInitialCampaignDocument({ settlements: [town] });
+      doc.marketRules.marketSeed = marketSeed;
+      const saved = parseAndMigrateCampaignDocument(serializeCampaignDocument(doc));
+      const evaluate = (rules: typeof marketRules) =>
+        evaluateCampaignMarkets({ ...world, hexLayers, marketRules: rules }).bySettlementId.get(town.id)!;
+      expect(evaluate(doc.marketRules).rawEnv.seedUsed).toEqual(evaluate(saved.marketRules).rawEnv.seedUsed);
+    }
   });
 });
 

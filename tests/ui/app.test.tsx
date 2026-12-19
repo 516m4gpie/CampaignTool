@@ -2223,8 +2223,31 @@ describe('campaign sessions', () => {
     expect(ratesToggle.checked).toBe(true);
   });
 
+  it('shows the effective market mode and can re-enable a disabled production bridge', async () => {
+    const doc = campaign('Bridge off');
+    doc.marketRules.dynamicMarketsEnabled = true;
+    doc.marketRules.enableProductionBridge = false;
+    start(doc);
+    fireEvent.change(input('overlay-mode-select'), { target: { value: 'market_dm' } });
+    const mode = input('market-overlay-mode-toggle');
+    expect(mode.textContent).toContain('ACKS II RAW');
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    fireEvent.click(await waitForControl('market-rules-toggle-btn'));
+    const toggle = input('market-dynamic-toggle');
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(mode.textContent).toContain('Dynamic Production');
+    expect(flush().marketRules.enableProductionBridge).toBe(true);
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(mode.textContent).toContain('ACKS II RAW');
+    fireEvent.click(mode);
+    expect(toggle.checked).toBe(true);
+    expect(flush().marketRules.enableProductionBridge).toBe(true);
+  });
+
   it('supports Stage 13a Markets & Commodity DMs overlay, RAW/Dynamic toggle, and settlement DM overrides', async () => {
     const doc = campaign('Market UI');
+    doc.marketRules.priceFloorPct = 0.25;
     doc.settlements.push({
       id: 'stl-mkt',
       name: 'Saltport',
@@ -2270,5 +2293,10 @@ describe('campaign sessions', () => {
     const saltSelect = screen.getByLabelText('Salt DM override') as HTMLSelectElement;
     fireEvent.change(saltSelect, { target: { value: '-3' } });
     expect(flush().settlements.find((s) => s.id === 'stl-mkt')?.market?.dmOverrides?.salt).toBe(-3);
+    fireEvent.change(saltSelect, { target: { value: '-8' } });
+    const floor = (0.0375).toLocaleString(undefined, { maximumFractionDigits: 4 });
+    expect(saltSelect.closest('tr')?.textContent).toContain(`${floor} gp↓`);
+    fireEvent.change(saltSelect, { target: { value: 'auto' } });
+    expect(flush().settlements.find((s) => s.id === 'stl-mkt')?.market).toBeUndefined();
   });
 });
