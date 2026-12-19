@@ -333,7 +333,7 @@ describe('campaign sessions', () => {
     await load(serializeCampaignDocument(doc));
     const canvas = input('map-canvas');
     const overlay = input('overlay-mode-select');
-    expect(overlay.querySelectorAll('option')).toHaveLength(13);
+    expect(overlay.querySelectorAll('option')).toHaveLength(14);
     expect(overlay.value).toBe('civilization');
     fireEvent.change(overlay, { target: { value: 'terrain' } });
     fireEvent.click(input('zoom-in-btn'));
@@ -466,7 +466,7 @@ describe('campaign sessions', () => {
       fireEvent.pointerUp(canvas, point);
     }
     expect(input('topbar-undo-btn').disabled).toBe(true);
-    expect(browser.textContent).toContain('2 selected · 6 mi · 1 civilized');
+    expect(browser.textContent).toContain('2 selected · 6 mi · 1 settled');
     expect(input('hex-river-checkbox').indeterminate).toBe(true);
     expect(input('hex-domains-select').value).toBe('mixed');
     fireEvent.click(input('bulk-declare-civilized-btn'));
@@ -2025,5 +2025,80 @@ describe('campaign sessions', () => {
     const saved = flush();
     if (action === 'campaign switch') expect(saved.campaignName).toBe('New');
     else expect(saved.grid.orientation).toBe(orientation);
+  });
+
+  it('switches to Territory Class map mode, verifies mismatches, fixes them atomically with undo, and keeps Settled labels distinct', async () => {
+    const doc = campaign('Territory Audit');
+    // Default domain 'a' is at (0,0) with classification 'civilized', and no Large Town >=625 fam exists -> should be Outlands
+    const farDomain = {
+      ...doc.domains[0]!,
+      id: 'far',
+      name: 'Far March',
+      classification: 'civilized' as const,
+    };
+    const barbDomain = {
+      ...doc.domains[0]!,
+      id: 'barb',
+      name: 'Steppe Clanhold',
+      domainType: 'barbarian' as const,
+      classification: 'borderlands' as const,
+    };
+    doc.domains.push(farDomain, barbDomain);
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'far', [
+      { coord: { q: 15, r: 0 }, resolution: 6, part: { kind: 'full' } },
+    ]);
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'barb', [
+      { coord: { q: 1, r: 0 }, resolution: 6, part: { kind: 'full' } },
+    ]);
+    // Put a 700-fam Large Town right on domain 'a' at (0,0) so 'a' is legitimately Civilized, while 'far' (90 mi) is Outlands and 'barb' is Outlands
+    const originPt = hexToImagePoint({ q: 0, r: 0 }, doc.grid, doc.calibration);
+    doc.settlements.push({
+      id: 'hub-1',
+      name: 'Arrat Hub',
+      x: originPt.x,
+      y: originPt.y,
+      urbanFamilies: 700,
+      settlementType: 'large_town',
+      marketClassOverride: null,
+      isFortified: true,
+      source: 'manual',
+      tags: [],
+      notes: '',
+    });
+    start(doc);
+
+    // Old civilization overlay option is labelled Settled / Unsettled while keeping value 'civilization'
+    const overlay = document.getElementById('overlay-mode-select') as HTMLSelectElement;
+    const civOpt = Array.from(overlay.options).find((o) => o.value === 'civilization');
+    expect(civOpt?.textContent).toBe('Settled / Unsettled');
+
+    // Switch to Territory Class (Encounters) map mode
+    fireEvent.change(overlay, { target: { value: 'territory_classification' } });
+    expect(overlay.value).toBe('territory_classification');
+    expect(document.getElementById('territory-classification-bar')).toBeTruthy();
+
+    // Verify tags detects both mismatches ('far' and 'barb') while 'a' is valid
+    fireEvent.click(input('verify-territory-tags-btn'));
+    const results = document.getElementById('territory-audit-results');
+    expect(results?.textContent).toContain('2 of 3 checked domains mismatched');
+    expect(results?.textContent).toContain('Far March');
+    expect(results?.textContent).toContain('Steppe Clanhold');
+
+    // Fix tags updates both domains in one undoable step
+    fireEvent.click(input('fix-territory-tags-btn'));
+    const afterFix = flush();
+    expect(afterFix.domains.find((d) => d.id === 'a')?.classification).toBe('civilized');
+    expect(afterFix.domains.find((d) => d.id === 'far')?.classification).toBe('outlands');
+    expect(afterFix.domains.find((d) => d.id === 'barb')?.classification).toBe('outlands');
+    expect(document.getElementById('territory-audit-results')?.textContent).toContain(
+      'All 3 checked domains match ACKS II rules',
+    );
+    expect((input('fix-territory-tags-btn') as HTMLButtonElement).disabled).toBe(true);
+
+    // Single Undo cleanly restores both pre-fix classifications
+    fireEvent.click(input('topbar-undo-btn'));
+    const afterUndo = flush();
+    expect(afterUndo.domains.find((d) => d.id === 'far')?.classification).toBe('civilized');
+    expect(afterUndo.domains.find((d) => d.id === 'barb')?.classification).toBe('borderlands');
   });
 });

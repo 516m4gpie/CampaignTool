@@ -37,6 +37,10 @@ import {
   type DomainTerritoryPiece,
   type TerritoryTarget,
 } from '../politics/domains';
+import {
+  TERRITORY_CLASSIFICATION_BY_ID,
+  type HexOverlayTerritoryClassificationResult,
+} from '../politics/territoryClassification';
 import type {
   DemographicRulesConfig,
   RegionalDemographicsSummary,
@@ -94,6 +98,10 @@ interface HexInspectorPanelProps {
   resolvedViews: readonly ResolvedHexView[];
   summary: SelectionSummary;
   territoryControls: React.ReactNode;
+  sampleTerritoryClassification?: (
+    coord: AxialCoord,
+  ) => HexOverlayTerritoryClassificationResult | null;
+  onOpenTerritoryClassMapMode?: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUpdateSelectedHexes: (updater: (current: HexRecord) => HexRecord) => void;
@@ -174,6 +182,8 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
   resolvedViews,
   summary,
   territoryControls,
+  sampleTerritoryClassification,
+  onOpenTerritoryClassMapMode,
   canUndo,
   canRedo,
   onUpdateSelectedHexes,
@@ -343,7 +353,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
             {isSingle
               ? `${activeResolution}-mile hex (${singleView?.coord.q}, ${singleView?.coord.r}) · ${provenanceLabel}`
               : selectedCoords.length > 1
-                ? `${activeResolution}-mile · ${summary.civilizedCount} civilized · ${summary.uncivilizedCount} non-civilized`
+                ? `${activeResolution}-mile · ${summary.civilizedCount} settled · ${summary.uncivilizedCount} unsettled`
                 : `${settlements.length} settlements · ${features.length} features · ${layerCounts.total} hexes`}
           </p>
         </div>
@@ -526,8 +536,8 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
                 features stay anchored to map coordinates across all resolutions.
               </p>
               <div className="metrics-summary">
-                <span>6-mile hexes edited: {layerCounts.count6mi} ({totalCivilized6mi} civilized)</span>
-                <span>Non-civilized 6-mi w/ domains: {totalUncivDomains6mi}</span>
+                <span>6-mile hexes edited: {layerCounts.count6mi} ({totalCivilized6mi} settled)</span>
+                <span>Unsettled 6-mi w/ domains: {totalUncivDomains6mi}</span>
                 <span>3-mile overrides: {layerCounts.count3mi}</span>
                 <span>1-mile overrides: {layerCounts.count1mi}</span>
               </div>
@@ -535,6 +545,85 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
           </>
         ) : (
           <>
+            {/* ACKS II Encounter Territory Classification (RR pp. 337–340; JJ pp. 41–44, 71–72) */}
+            {isSingle && singleView && sampleTerritoryClassification && (() => {
+              const sample = sampleTerritoryClassification(singleView.coord);
+              if (!sample) return null;
+              const wholeMeta = TERRITORY_CLASSIFICATION_BY_ID[sample.whole.classification];
+              const describeCell = (cell: typeof sample.whole): string => {
+                if (cell.source === 'domain') {
+                  return cell.domainName ? `Domain: ${cell.domainName}` : 'Claimed domain';
+                }
+                if (cell.source === 'sea_coastal') {
+                  const distText =
+                    cell.shoreDistanceMiles !== undefined
+                      ? `${cell.shoreDistanceMiles.toFixed(1)} mi`
+                      : '≤24 mi';
+                  return `Coastal sea (${distText} from ${cell.shoreDomainName ?? 'shore'}, JJ p. 71)`;
+                }
+                if (cell.source === 'sea_open') {
+                  return 'Open sea (≥24 mi from claimed shore, JJ p. 71)';
+                }
+                return 'Unclaimed hex (always Unsettled, RR p. 338)';
+              };
+              return (
+                <section id="hex-territory-class-section" className="drawer-section">
+                  <div className="field-label-row">
+                    <h3 className="section-heading">Encounter Territory Class</h3>
+                    {onOpenTerritoryClassMapMode && (
+                      <button
+                        type="button"
+                        className="btn btn-xs"
+                        onClick={onOpenTerritoryClassMapMode}
+                      >
+                        Map mode
+                      </button>
+                    )}
+                  </div>
+                  {sample.halfSplit ? (
+                    <div className="territory-inspector-splits">
+                      {(['negative', 'positive'] as const).map((side) => {
+                        const half = sample.halfSplit![side];
+                        const meta = TERRITORY_CLASSIFICATION_BY_ID[half.classification];
+                        return (
+                          <div key={side} className="territory-inspector-row">
+                            <span
+                              className="territory-pill"
+                              style={{ borderColor: meta.swatchColor }}
+                            >
+                              {meta.label}
+                            </span>
+                            <span className="field-hint">
+                              {side === 'negative' ? 'Half A' : 'Half B'} · {describeCell(half)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="territory-inspector-row">
+                      <span
+                        id="hex-territory-class-badge"
+                        className="territory-pill"
+                        style={{ borderColor: wholeMeta.swatchColor }}
+                      >
+                        {wholeMeta.label}
+                      </span>
+                      <span className="field-hint">{describeCell(sample.whole)}</span>
+                    </div>
+                  )}
+                  <div className="metrics-summary" style={{ marginTop: 6 }}>
+                    <span>
+                      {sample.whole.isWater ? 'Sea 1d20' : 'Land 1d20'}:{' '}
+                      {sample.whole.isWater ? wholeMeta.seaEncounterCol : wholeMeta.landEncounterCol}
+                    </span>
+                    <span>Monster rarity: {wholeMeta.monsterRarity}</span>
+                    <span>Night rest: {wholeMeta.nightRestFreq}</span>
+                  </div>
+                </section>
+              );
+            })()}
+
             {/* Multiscale Spatial Intersection / Provenance Box */}
             {isSingle && singleView && (activeResolution < 6 || singleView.fineOverrides.length > 0) && (
               <section id="multiscale-info-section" className="drawer-section">
@@ -570,7 +659,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
                           {ov.record?.terrain
                             ? TERRAIN_BY_ID[ov.record.terrain].label
                             : ov.record?.civilized
-                              ? 'Civilized'
+                              ? 'Settled'
                               : 'Unedited'}
                         </span>
                       </div>

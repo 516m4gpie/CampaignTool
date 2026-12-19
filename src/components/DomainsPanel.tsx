@@ -520,6 +520,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                 ['political_realms', 'Realms'],
                 ['political_rulers', 'Rulers'],
                 ['political_domain_types', 'Types'],
+                ['territory_classification', 'Class'],
               ] as const
             ).map(([mode, label]) => (
               <button

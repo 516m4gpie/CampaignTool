@@ -41,11 +41,12 @@ export const MapViewControls = memo(function MapViewControls({
         onChange={(e) => onChangeOverlayMode(e.target.value as HexOverlayMode)}
       >
         <option value="terrain">Terrain</option>
+        <option value="territory_classification">Territory Class (Encounters)</option>
         <option value="political">Political (Domains)</option>
         <option value="political_realms">Political (Realms)</option>
         <option value="political_rulers">Political (Rulers)</option>
         <option value="political_domain_types">Domain Types</option>
-        <option value="civilization">Civilized</option>
+        <option value="civilization">Settled / Unsettled</option>
         <option value="pop_density">Pop Density</option>
         <option value="freedom">Freedom / Serfdom</option>
         <option value="church_share">Church Share</option>

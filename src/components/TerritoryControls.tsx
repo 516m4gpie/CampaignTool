@@ -53,19 +53,19 @@ export function TerritoryControls({
   };
 
   if (!summary.count) {
-    return <p className="inspector-help">Select a hex or brush a group to edit civilization, terrain and water.</p>;
+    return <p className="inspector-help">Select a hex or brush a group to edit settled status, terrain and water.</p>;
   }
 
   return (
     <>
-      {/* Civilization & Domain Eligibility */}
+      {/* Settled Status & Domain Eligibility */}
       <section className="drawer-section">
-        <h3 className="section-heading">Civilized territory</h3>
+        <h3 className="section-heading">Settled territory</h3>
 
         <div role="status" className="field-hint">
-          {summary.count} selected · {activeResolution} mi · {summary.civilizedCount} civilized
+          {summary.count} selected · {activeResolution} mi · {summary.civilizedCount} settled
         </div>
-        <div className="segmented-control" role="group" aria-label="Civilization status">
+        <div className="segmented-control" role="group" aria-label="Settled status">
           {[true, false].map((civilized) => {
             const active = (civilized ? summary.civilizedCount : summary.uncivilizedCount) === summary.count;
             const singleId = civilized ? 'hex-civilized-btn' : 'hex-uncivilized-btn';
@@ -79,16 +79,17 @@ export function TerritoryControls({
                 className={`seg-btn${active ? ' is-active' : ''}`}
                 onClick={() => onUpdateSelectedHexes((rec) => setHexCivilizedStatus(rec, civilized))}
               >
-                {civilized ? 'Civilized' : 'Non-civilized'}
+                {civilized ? 'Settled' : 'Unsettled'}
               </button>
             );
           })}
         </div>
 
         <p className="field-hint">
-          Civilized hexes enable domains by default and default unset terrain to{' '}
-          <strong>Farmland</strong>. Non-civilized hexes disable domains unless explicitly
-          allowed. Existing claims stay in place. Explicit overrides take priority.
+          Settled hexes enable domains by default and default unset terrain to{' '}
+          <strong>Farmland</strong> (distinct from ACKS II Territory Class: Civilized /
+          Borderlands / Outlands). Unsettled hexes disable domains unless explicitly allowed.
+          Existing claims stay in place.
         </p>
 
         <div className="field-block">
@@ -120,7 +121,7 @@ export function TerritoryControls({
             {summary.commonDomainsOverride === 'mixed' && (
               <option value="mixed">— Mixed overrides —</option>
             )}
-            <option value="default">Default (follows civilization)</option>
+            <option value="default">Default (follows settled status)</option>
             <option value="allow">Allow domains (e.g. orc / beastmen)</option>
             <option value="disallow">Disallow domains</option>
           </select>

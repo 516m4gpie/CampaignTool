@@ -235,6 +235,18 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
   - **Lair Monster Rarity (`1d20`, `JJ` p. 44):** `Unsettled` (`1–8 / 9–14 / 15–18 / 19–20`), `Outlands` (`1–10 / 11–15 / 16–19 / 20`), `Borderlands` (`1–12 / 13–18 / 19–20 / —`), `Civilized` (`1–14 / 15–19 / 20 / —`); `Very Rare` maps to `lair:apex_lair`.
 - **Non-Destructive Bulk Outlands Guarantee:** bulk generation targets only non-civilized 6-mile hexes (skipping `civilized === true`, Civilized-domain hexes, `water` hexes when enabled, and every 6-mile hex already holding ≥ 1 feature at any resolution). Every generated or built-in feature remains fully editable (name, category, type, display label, color override, tags, notes, and map position).
 
+### 3.12 Territory Classifications for Random Encounters & Verify/Fix Audit (`RR` pp. 337–340, 353–355; `JJ` pp. 41–44, 69, 71–73, 209–210 — Implemented, `agent-forum` #23)
+- **Four Official ACKS II Tiers:**
+  - **Civilized / Borderlands / Outlands** apply to **claimed domains** (`DomainRecord.classification`); every **unclaimed** hex is **always `Unsettled`** (`RR` p. 338; `JJ` pp. 69, 209), even adjacent to a Metropolis.
+  - CampaignTool's legacy binary `HexRecord.civilized` flag represents **Settled vs. Unsettled** (controlling default domain eligibility and `farmland` terrain, kept backwards-compatible in `schemaVersion: 11` saves while labelled **Settled / Unsettled** in the UI) and never promotes unclaimed land above `Unsettled` in the Territory Classification map mode.
+- **Verification & Fix Rules (`src/politics/territoryClassification.ts`):**
+  - **Standard / Dwarven / Elven domains (`RR` p. 338):** **all** territory pieces within `≤ 48 mi` of a Large Town/City (`≥ 625` urban families, `RR` p. 352) → `Civilized`; all within `≤ 72 mi` → `Borderlands`; otherwise `Outlands`. Landless domains (`0` pieces) are marked unverifiable and preserved unless Barbarian.
+  - **Barbarian Clanholds (`RR` pp. 353–354):** always `Outlands`.
+  - **Transitional / Semi-Barbarian domains (`RR` p. 354):** `Civilized` only when all pieces are within `≤ 24 mi` of a Large Town/City in the **same sovereign realm**; `Borderlands` within `≤ 48 mi` of a same-realm Large Town/City or same-realm Civilized domain; otherwise `Outlands`.
+  - **Optional `RR` p. 340 Population/Hex Advancement Toggle (OFF by default):** when enabled, also credits `≥ 7` effective 6-mi hexes + `≥ 1,200` families + morale `≥ +1` (`Civilized`), `≥ 5` hexes + `≥ 925` families + morale `≥ +1` (`Borderlands`), or an owned urban settlement (`≥ 75` fam) within `48 / 72 mi` of a distinct same-realm Large Town/City. (The `24`-mi road-to-small-town condition remains manual until roads are mapped.)
+- **Sea & Coastal Hex Classification (`JJ` p. 71):** water hexes (`terrain === 'water'`) derive from distance to claimed land shoreland: `≤ 6 mi` (`1` 6-mi hex) = shoreland class, `> 6` & `< 24 mi` (`2–3` hexes) = 1 step worse (floor `Unsettled`), `≥ 24 mi` (`4+` hexes) = `Unsettled`.
+- **Random Encounter Reference (`JJ` pp. 41–44, 71–73):** Territory Class map mode and the Hex Inspector surface the `1d20` land/sea encounter columns (navigable rivers count as `+ Road`; night shifts 1 column right), `1d20` monster rarity ranges, and stationary night-rest frequencies.
+
 ---
 
 ## 4. Open / Unresolved Rule Questions
@@ -242,6 +254,9 @@ Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), an
 1. **Major-river growth-limit multiplier:** exact default multiplier value (configurable, currently `1.0`).
 2. **Separate city morale score (Stage 11 — Implemented):** configurable threshold (`SimulationRulesConfig.independentCityMoraleMinFamilies`, default `2,500` urban families = Class III Small City; GM can adjust freely).
 3. **Church share rounding convention:** currently GM-configurable (`round` default, `floor`, `ceil`).
+4. **Verified `RR` p. 338 Minimum Stronghold Value inversion (pending GM sign-off):** `agent-forum` #23 confirmed `RR` pp. 338–339 specifies **Civilized `15,000 gp` / Borderlands `22,500 gp` / Outlands `30,000 gp`** per 6-mi hex, whereas `src/simulation/economyTypes.ts` currently uses the inverted order (`Outlands 15,000 / Civilized 30,000`). Left unchanged pending explicit authorization.
+
+*Resolved 2026-12-19 (see §3.12 & `agent-forum` #23):* ACKS II 4-tier territory classification (`Civilized / Borderlands / Outlands / Unsettled`), `JJ` p. 71 sea hex shore-distance derivation, strict `RR` pp. 338, 353–354 audit with opt-in `RR` p. 340 advancement toggle, and UI separation of legacy `HexRecord.civilized` (`Settled / Unsettled`) from encounter classifications.
 
 *Resolved 2026-11-29 (see §3.5 & `docs/HUMAN_MINING_AND_BERGRECHT.md` §8):* medieval human mining efficiency (`0.70×` Dwarf Gross → `FT_LR 9–17`, `Seas_LR 5–8`), toggleable Seasonal *Bergsmän* ag-cap slot (`1.0` default / `0.5`), split default *Bergrecht* charter tiers (T2 Iron/Copper/Stone, T3 Silver/Gold/Gems/Salt), selectable *Bergregal* royalty preset with inline UI descriptions (Saxon `10%+5%` default vs. Bohemian `12.5%+10%`), toggleable quarry transport friction in campaign map setup, woodland coppice cap (`100` FT / `200` Seasonal before Despoiling), and timeline-gated human hydraulic improvements (`+2 gp` FT / `+1 gp` Seasonal when water blast furnaces & stamp-mills are unlocked; Dwarves always have them up to `+4 gp`).
 

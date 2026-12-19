@@ -107,6 +107,9 @@ interface MapViewportProps {
   hexesWithMines?: ReadonlyMap<string, { count: number; totalFamilies: number; color: string }>;
   sampleOverlayDemographics?: (coord: AxialCoord) => HexOverlayDemographicResult | null;
   sampleOverlayEconomy?: (coord: AxialCoord) => import('../simulation/economyTypes').HexOverlayEconomyResult | null;
+  sampleOverlayTerritoryClassification?: (
+    coord: AxialCoord,
+  ) => import('../politics/territoryClassification').HexOverlayTerritoryClassificationResult | null;
   interactionMode: MapInteractionMode;
   calibrationPoints: { pointA: Point | null; pointB: Point | null };
   onScaleChange: (scale: number) => void;
@@ -234,6 +237,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       hexesWithMines,
       sampleOverlayDemographics,
       sampleOverlayEconomy,
+      sampleOverlayTerritoryClassification,
       interactionMode,
       calibrationPoints,
       onScaleChange,
@@ -288,6 +292,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const hexesWithMinesRef = useRef(hexesWithMines);
     const sampleOverlayDemographicsRef = useRef(sampleOverlayDemographics);
     const sampleOverlayEconomyRef = useRef(sampleOverlayEconomy);
+    const sampleOverlayTerritoryClassificationRef = useRef(sampleOverlayTerritoryClassification);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
     const calibrationPointsRef = useRef(calibrationPoints);
 
@@ -342,6 +347,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       hexesWithMinesRef.current = hexesWithMines;
       sampleOverlayDemographicsRef.current = sampleOverlayDemographics;
       sampleOverlayEconomyRef.current = sampleOverlayEconomy;
+      sampleOverlayTerritoryClassificationRef.current = sampleOverlayTerritoryClassification;
       interactionModeRef.current = interactionMode;
       calibrationPointsRef.current = calibrationPoints;
     });
@@ -440,6 +446,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           hexesWithMines: hexesWithMinesRef.current,
           sampleOverlayDemographics: sampleOverlayDemographicsRef.current,
           sampleOverlayEconomy: sampleOverlayEconomyRef.current,
+          sampleOverlayTerritoryClassification: sampleOverlayTerritoryClassificationRef.current,
         },
         domains: {
           geometries: domainGeometriesRef.current,
@@ -612,6 +619,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       hexesWithMines,
       sampleOverlayDemographics,
       sampleOverlayEconomy,
+      sampleOverlayTerritoryClassification,
       interactionMode,
       calibrationPoints,
       scheduleRender,

@@ -2,6 +2,7 @@
 
 ## Unreleased — Campaign compatibility and tooling
 
+- Add **Territory Class (Encounters)** map mode (`Civilized` / `Borderlands` / `Outlands` / `Unsettled`, including split half-hexes and `JJ` p. 71 coastal/open sea shore-distance derivation), floating **Verify tags** & **Fix tags** controls (enforcing `RR` pp. 338, 353–354 distance & Barbarian/Transitional rules with an opt-in `RR` p. 340 population/hex advancement toggle, mismatch highlights, Focus links, and atomic Undo/Redo), an Encounter Territory Class readout in the Hex Inspector, and clearer **Settled / Unsettled** UI labels for the legacy binary `HexRecord.civilized` flag while keeping `schemaVersion: 11` saves 100% backwards-compatible.
 - Keep schema 11 and the existing storage keys. Exercise autosave, map reattachment, ledger totals and JSON transfer with a synthetic save from `a44526a`.
 - Preserve nested paths when reopening matching browser maps. Prefer the exact case after normalizing Windows separators and skip ambiguous local matches.
 - Apply campaign tribute defaults to new vassals, remember fixed zero amounts across mode changes, and keep valid vassal links below a repaired cycle. Ignore inherited property names in imported catalogs.

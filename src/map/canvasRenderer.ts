@@ -42,6 +42,11 @@ import {
   type DomainRenderGeometry,
 } from '../politics/domains';
 import { isPoliticalOverlayMode } from '../politics/rulers';
+import {
+  TERRITORY_CLASSIFICATION_BY_ID,
+  type HexOverlayTerritoryClassificationResult,
+  type TerritoryClassificationCellSample,
+} from '../politics/territoryClassification';
 import type { HexOverlayDemographicSample } from '../simulation/demographicTypes';
 import type {
   HexOverlayEconomyResult,
@@ -62,6 +67,7 @@ export type HexOverlayMode =
   | 'none'
   | 'terrain'
   | 'civilization'
+  | 'territory_classification'
   | 'political'
   | 'political_realms'
   | 'political_rulers'
@@ -135,6 +141,9 @@ export interface HexGridRenderState {
   hexesWithMines?: ReadonlyMap<string, { count: number; totalFamilies: number; color: string }>;
   sampleOverlayDemographics?: (coord: AxialCoord) => HexOverlayDemographicResult | null;
   sampleOverlayEconomy?: (coord: AxialCoord) => HexOverlayEconomyResult | null;
+  sampleOverlayTerritoryClassification?: (
+    coord: AxialCoord,
+  ) => HexOverlayTerritoryClassificationResult | null;
 }
 
 export interface CalibrationMeasureOverlay {
@@ -285,6 +294,28 @@ export function getEconomyOverlayFill(
   return { fill: `rgba(${r}, ${g}, ${b}, ${alpha})`, label };
 }
 
+function getTerritoryClassOverlayStyle(cell: TerritoryClassificationCellSample): {
+  fill: string;
+  label: string | null;
+  isCoastalSea: boolean;
+  isMismatched: boolean;
+} {
+  const meta = TERRITORY_CLASSIFICATION_BY_ID[cell.classification];
+  const isCoastalSea = cell.source === 'sea_coastal';
+  const label =
+    cell.classification === 'unsettled'
+      ? null
+      : isCoastalSea
+        ? `${meta.shortLabel}~`
+        : meta.shortLabel;
+  return {
+    fill: cell.isWater ? meta.seaOverlayFill : meta.overlayFill,
+    label,
+    isCoastalSea,
+    isMismatched: cell.isMismatched === true,
+  };
+}
+
 function drawHexGridLayer(
   ctx: CanvasRenderingContext2D,
   viewport: ViewportState,
@@ -306,6 +337,7 @@ function drawHexGridLayer(
     hexesWithMines,
     sampleOverlayDemographics,
     sampleOverlayEconomy,
+    sampleOverlayTerritoryClassification,
   } = hexGrid;
 
   const activeConfig = gridConfigForResolution(baseConfig, activeResolution);
@@ -317,9 +349,11 @@ function drawHexGridLayer(
   const isEconomyOverlay =
     overlayMode === 'land_value' || overlayMode === 'rural_revenue';
   const isMinesOverlay = overlayMode === 'mines';
+  const isTerritoryClassOverlay = overlayMode === 'territory_classification';
   const hasOverlay =
     ((overlayMode === 'terrain' || overlayMode === 'civilization') &&
       layersHaveAnyData(hexLayers)) ||
+    (isTerritoryClassOverlay && Boolean(sampleOverlayTerritoryClassification)) ||
     (isDemographicOverlay && Boolean(sampleOverlayDemographics) && layersHaveAnyData(hexLayers)) ||
     (isEconomyOverlay && Boolean(sampleOverlayEconomy) && layersHaveAnyData(hexLayers)) ||
     (isMinesOverlay && Boolean(hexesWithMines && hexesWithMines.size > 0));
@@ -359,7 +393,7 @@ function drawHexGridLayer(
   ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
   ctx.clip();
 
-  // 1. Optional thematic fill overlay (Terrain, Civilized, Demographics, Land Value, Rural Revenue, Mines)
+  // 1. Optional thematic fill overlay (Terrain, Settled/Unsettled, Territory Class, Demographics, Land Value, Rural Revenue, Mines)
   const activeDirectLayer =
     hexLayers && activeResolution < 6
       ? getLayerForResolution(hexLayers, activeResolution)
@@ -371,7 +405,98 @@ function drawHexGridLayer(
       const coordKey = hexKey(coord);
       let drewOverlayCell = false;
 
-      if (isMinesOverlay && hexesWithMines) {
+      if (isTerritoryClassOverlay && sampleOverlayTerritoryClassification) {
+        const sampled = sampleOverlayTerritoryClassification(coord);
+        if (sampled) {
+          const drawClassBadge = (
+            label: string | null,
+            pt: Point,
+            fontSize: number,
+          ) => {
+            if (!label || activeConfig.showCoordinates) return;
+            ctx.save();
+            ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.lineWidth = 2.6;
+            ctx.strokeStyle = 'rgba(14, 17, 22, 0.85)';
+            ctx.fillStyle = '#f8f0dc';
+            ctx.strokeText(label, pt.x, pt.y);
+            ctx.fillText(label, pt.x, pt.y);
+            ctx.restore();
+          };
+
+          if (sampled.halfSplit) {
+            const fullVerts = getHexVertices(coord, activeConfig, calibration);
+            const center = hexToImagePoint(coord, activeConfig, calibration);
+            for (const side of ['negative', 'positive'] as const) {
+              const halfSample = sampled.halfSplit[side];
+              const style = getTerritoryClassOverlayStyle(halfSample);
+              const poly = getHexPartPolygon(fullVerts, center, {
+                kind: 'half',
+                axis: sampled.halfSplit.axis,
+                side,
+              });
+              if (poly.length < 3) continue;
+              drewOverlayCell = true;
+              ctx.beginPath();
+              traceImagePolygon(ctx, poly, viewport);
+              ctx.fillStyle = style.fill;
+              ctx.fill();
+              if (style.isMismatched) {
+                ctx.save();
+                ctx.setLineDash([4, 3]);
+                ctx.strokeStyle = 'rgba(255, 214, 102, 0.94)';
+                ctx.lineWidth = 1.8;
+                ctx.stroke();
+                ctx.restore();
+              }
+              if (style.label && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
+                let cx = 0;
+                let cy = 0;
+                for (const pt of poly) {
+                  cx += pt.x;
+                  cy += pt.y;
+                }
+                const labelCenter = imageToScreen(
+                  { x: cx / poly.length, y: cy / poly.length },
+                  viewport,
+                );
+                drawClassBadge(style.label, labelCenter, 9);
+              }
+            }
+          } else {
+            const style = getTerritoryClassOverlayStyle(sampled.whole);
+            drewOverlayCell = true;
+            ctx.beginPath();
+            traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+            ctx.fillStyle = style.fill;
+            ctx.fill();
+            if (style.isMismatched) {
+              ctx.save();
+              ctx.setLineDash([5, 3]);
+              ctx.strokeStyle = 'rgba(255, 214, 102, 0.94)';
+              ctx.lineWidth = 1.9;
+              ctx.stroke();
+              ctx.restore();
+            } else if (style.isCoastalSea) {
+              ctx.save();
+              ctx.setLineDash([3, 3]);
+              ctx.strokeStyle = 'rgba(130, 212, 232, 0.55)';
+              ctx.lineWidth = 1.1;
+              ctx.stroke();
+              ctx.restore();
+            }
+            if (style.label && screenFlatPx >= 34) {
+              const center = imageToScreen(
+                hexToImagePoint(coord, activeConfig, calibration),
+                viewport,
+              );
+              drawClassBadge(style.label, center, 10);
+            }
+          }
+        }
+      } else if (isMinesOverlay && hexesWithMines) {
         const info = hexesWithMines.get(coordKey);
         if (info) {
           drewOverlayCell = true;
