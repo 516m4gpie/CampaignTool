@@ -95,7 +95,7 @@ export const DOMAIN_KIND_BY_ID: Record<DomainKind, DomainKindMeta> = Object.from
 ) as Record<DomainKind, DomainKindMeta>;
 
 export function isDomainKind(value: unknown): value is DomainKind {
-  return typeof value === 'string' && value in DOMAIN_KIND_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(DOMAIN_KIND_BY_ID, value);
 }
 
 export type DomainClassification = 'civilized' | 'borderlands' | 'outlands';
@@ -138,7 +138,7 @@ export const DOMAIN_CLASSIFICATION_BY_ID: Record<
 ) as Record<DomainClassification, DomainClassificationMeta>;
 
 export function isDomainClassification(value: unknown): value is DomainClassification {
-  return typeof value === 'string' && value in DOMAIN_CLASSIFICATION_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(DOMAIN_CLASSIFICATION_BY_ID, value);
 }
 
 /** Curated heraldic/cartographic palette for political map overlays. */
@@ -1672,6 +1672,8 @@ export function sanitizeDomainRecord(
     : 'henchman';
   const tributeMode = isTributeMode(raw.tributeMode) ? raw.tributeMode : 'rr_formula';
   const customTributeGp = sanitizeNonNegNumber(raw.customTributeGp, 0);
+  // A dormant fixed amount can be restored after using the formula, even when it is zero.
+  const hasCustomTribute = tributeMode === 'custom_gp' || raw.customTributeGp === 0 || customTributeGp > 0;
   const tributeNotes = typeof raw.tributeNotes === 'string' ? raw.tributeNotes.trim() : '';
   const tributeNeedsRenegotiation = Boolean(liegeDomainId) && raw.tributeNeedsRenegotiation === true;
   const holdsCeremonialOffice = raw.holdsCeremonialOffice === true;
@@ -1711,7 +1713,7 @@ export function sanitizeDomainRecord(
     ...(liegeDomainId ? { liegeDomainId } : {}),
     ...(vassalageRelationship !== 'henchman' ? { vassalageRelationship } : {}),
     ...(tributeMode !== 'rr_formula' ? { tributeMode } : {}),
-    ...(tributeMode === 'custom_gp' || customTributeGp > 0 ? { customTributeGp } : {}),
+    ...(hasCustomTribute ? { customTributeGp } : {}),
     ...(tributeNotes.length > 0 ? { tributeNotes } : {}),
     ...(tributeNeedsRenegotiation ? { tributeNeedsRenegotiation: true } : {}),
     ...(holdsCeremonialOffice ? { holdsCeremonialOffice: true } : {}),

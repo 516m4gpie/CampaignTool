@@ -1302,7 +1302,7 @@ function sanitizeMines(
 }
 
 export interface SerializedCampaignPayload {
-  /** Deterministic pretty-printed v7 JSON string ready to persist. */
+  /** Deterministic pretty-printed v11 JSON string ready to persist. */
   json: string;
   /** Canonical JSON with the volatile top-level `updatedAt` normalized away for no-op comparison. */
   contentKey: string;
@@ -1775,14 +1775,12 @@ export function hasSavedMapReference(ref: CampaignMapReference | null | undefine
   return Boolean(ref.fileName && ref.fileName.trim().length > 0) || (ref.width > 0 && ref.height > 0);
 }
 
-/**
- * Finds a discovered local reference map matching the campaign's saved
- * `mapReference.fileName` (exact match first, then case-insensitive).
- */
 function normalizeMapPathSeparators(filePath: string): string {
   return filePath.replace(/\\/g, '/');
 }
 
+// Prefer exact paths after normalizing Windows separators. Case-insensitive
+// fallback is safe only when there is a single candidate.
 export function findMatchingLocalReferenceMap<T extends { name: string }>(
   localMaps: readonly T[],
   mapReference: CampaignMapReference | null | undefined,
@@ -1791,11 +1789,11 @@ export function findMatchingLocalReferenceMap<T extends { name: string }>(
   if (!expected) return null;
   const exact = localMaps.find((entry) => entry.name === expected);
   if (exact) return exact;
-  const normalizedLower = normalizeMapPathSeparators(expected).toLowerCase();
-  return (
-    localMaps.find((entry) => normalizeMapPathSeparators(entry.name).toLowerCase() === normalizedLower) ??
-    null
-  );
+  const path = normalizeMapPathSeparators(expected);
+  const lower = path.toLowerCase();
+  const matches = localMaps.filter((entry) => normalizeMapPathSeparators(entry.name).toLowerCase() === lower);
+  if (matches.length <= 1) return matches[0] ?? null;
+  return matches.find((entry) => normalizeMapPathSeparators(entry.name) === path) ?? null;
 }
 
 type MapMismatchReason = 'missing-raster' | 'different-file' | 'different-dimensions';

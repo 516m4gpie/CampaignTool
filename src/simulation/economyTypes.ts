@@ -249,7 +249,7 @@ export const DOMAIN_MONOPOLY_TIER_BY_ID: Record<DomainMonopolyTier, DomainMonopo
   ) as Record<DomainMonopolyTier, DomainMonopolyTierMeta>;
 
 export function isDomainMonopolyTier(value: unknown): value is DomainMonopolyTier {
-  return typeof value === 'string' && value in DOMAIN_MONOPOLY_TIER_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(DOMAIN_MONOPOLY_TIER_BY_ID, value);
 }
 
 export function isDomainMonopolyScope(value: unknown): value is DomainMonopolyScope {
@@ -471,6 +471,15 @@ export interface DomainFiscalLedger {
   freeholderEquivalent: number;
   /** Included (non-free-city) urban families belonging directly to this domain. */
   urbanFamilies: number;
+  /** Urban families eligible for fiscal calculations, excluding unfortified hamlets below 75. */
+  fiscalUrbanFamilies: number;
+  /** Standard rates apply to these bases. Mine records contribute their own charter charges. */
+  garrisonBaseFamilies: number;
+  liturgyBaseFamilies: number;
+  titheBaseFamilies: number;
+  miningGarrisonExpenseGp: number;
+  miningLiturgyExpenseGp: number;
+  miningTitheExpenseGp: number;
   /** Urban families in non-free-city settlements where selfPaidLiturgies === false. */
   domainPaidLiturgyUrbanFamilies: number;
   /** Free miner families across the domain's hexes (Stage 9 hook). */

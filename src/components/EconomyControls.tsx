@@ -32,6 +32,10 @@ import {
 import { formatGp } from '../utils/formatters';
 import { DraftNumberInput, parseDraftNumber } from './DraftNumberInput';
 
+function mineCharge(gp: number): string {
+  return gp > 0 ? ` + ${formatGp(gp)} gp mines` : '';
+}
+
 function formatNum(value: number): string {
   if (!Number.isFinite(value)) return '0';
   const rounded = Math.round(value * 10) / 10;
@@ -1001,7 +1005,7 @@ export function DomainFiscalLedgerSection({
           )}
           <div className="summary-dl-row">
             <dt>
-              Service Revenue (4× {formatNum(ledger.serfEquivalent + ledger.urbanFamilies)})
+              Service Revenue (4× {formatNum(ledger.serfEquivalent + ledger.fiscalUrbanFamilies)})
             </dt>
             <dd id="ledger-service-revenue" className="mono-value">
               {formatGp(ledger.serviceRevenueGp)} gp
@@ -1048,12 +1052,12 @@ export function DomainFiscalLedgerSection({
               <dt>
                 Tribute Received
                 {ledger.autoTributeReceivedGp > 0 && ledger.manualTributeReceivedGp > 0
-                  ? ` (${formatGp(ledger.autoTributeReceivedGp)} vassals + ${formatGp(ledger.manualTributeReceivedGp)} manual)`
+                  ? ` (${formatGp(ledger.autoTributeReceivedGp)} vassals + ${formatGp(ledger.manualTributeReceivedGp)} external)`
                   : ledger.autoTributeReceivedGp > 0
                     ? ledger.tributeEfficiencyRate < 1
                       ? ` (vassals · ${Math.round(ledger.tributeEfficiencyRate * 100)}% eff)`
                       : ' (vassals)'
-                    : ' (manual)'}
+                    : ' (external)'}
               </dt>
               <dd id="ledger-tribute-in" className="mono-value">
                 {formatGp(ledger.tributeReceivedGp)} gp
@@ -1075,7 +1079,8 @@ export function DomainFiscalLedgerSection({
         <dl className="summary-dl ledger-dl">
           <div className="summary-dl-row">
             <dt>
-              Garrison ({fiscal.garrisonRateGp}× {formatNum(ledger.totalFamilies)} fam)
+              Garrison ({ledger.fiscal.garrisonRateGp}×{' '}
+              {formatNum(ledger.garrisonBaseFamilies)} fam{mineCharge(ledger.miningGarrisonExpenseGp)})
             </dt>
             <dd id="ledger-garrison-expense" className="mono-value">
               {formatGp(ledger.garrisonExpenseGp)} gp
@@ -1083,13 +1088,8 @@ export function DomainFiscalLedgerSection({
           </div>
           <div className="summary-dl-row">
             <dt>
-              Liturgies ({fiscal.liturgyRateGp}×{' '}
-              {formatNum(
-                ledger.serfEquivalent +
-                  ledger.domainPaidLiturgyUrbanFamilies +
-                  ledger.minerFamilies,
-              )}
-              )
+              Liturgies ({ledger.fiscal.liturgyRateGp}×{' '}
+              {formatNum(ledger.liturgyBaseFamilies)}{mineCharge(ledger.miningLiturgyExpenseGp)})
             </dt>
             <dd id="ledger-liturgy-expense" className="mono-value">
               {formatGp(ledger.liturgyExpenseGp)} gp
@@ -1097,8 +1097,8 @@ export function DomainFiscalLedgerSection({
           </div>
           <div className="summary-dl-row">
             <dt>
-              Tithe ({fiscal.titheRateGp}×{' '}
-              {formatNum(ledger.serfEquivalent + ledger.urbanFamilies + ledger.minerFamilies)})
+              Tithe ({ledger.fiscal.titheRateGp}×{' '}
+              {formatNum(ledger.titheBaseFamilies)}{mineCharge(ledger.miningTitheExpenseGp)})
             </dt>
             <dd id="ledger-tithe-expense" className="mono-value">
               {formatGp(ledger.titheExpenseGp)} gp

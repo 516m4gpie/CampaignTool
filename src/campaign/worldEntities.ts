@@ -64,7 +64,7 @@ export const MARKET_CLASS_BY_ID: Record<MarketClass, MarketClassMeta> = Object.f
 ) as Record<MarketClass, MarketClassMeta>;
 
 export function isMarketClass(value: unknown): value is MarketClass {
-  return typeof value === 'string' && value in MARKET_CLASS_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(MARKET_CLASS_BY_ID, value);
 }
 
 export type SettlementTypeId =
@@ -239,7 +239,7 @@ export const SETTLEMENT_TYPE_BY_ID: Record<SettlementTypeId, SettlementTypeMeta>
   ) as Record<SettlementTypeId, SettlementTypeMeta>;
 
 export function isSettlementTypeId(value: unknown): value is SettlementTypeId {
-  return typeof value === 'string' && value in SETTLEMENT_TYPE_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(SETTLEMENT_TYPE_BY_ID, value);
 }
 
 export function formatFamilyRange(meta: SettlementTypeMeta): string {
@@ -775,7 +775,7 @@ export const FEATURE_CATEGORY_BY_ID: Record<FeatureCategory, FeatureCategoryMeta
   ) as Record<FeatureCategory, FeatureCategoryMeta>;
 
 export function isFeatureCategory(value: unknown): value is FeatureCategory {
-  return typeof value === 'string' && value in FEATURE_CATEGORY_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(FEATURE_CATEGORY_BY_ID, value);
 }
 
 export interface FeaturePreset {

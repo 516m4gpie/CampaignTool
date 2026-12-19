@@ -283,7 +283,7 @@ export const MINE_DEPOSIT_BY_ID: Record<MineDepositType, MineDepositMeta> = Obje
 ) as Record<MineDepositType, MineDepositMeta>;
 
 export function isMineDepositType(value: unknown): value is MineDepositType {
-  return typeof value === 'string' && value in MINE_DEPOSIT_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(MINE_DEPOSIT_BY_ID, value);
 }
 
 // ---------------------------------------------------------------------------
@@ -340,7 +340,7 @@ export const MINE_LABOR_REGIME_BY_ID: Record<MineLaborRegime, MineLaborRegimeMet
   ) as Record<MineLaborRegime, MineLaborRegimeMeta>;
 
 export function isMineLaborRegime(value: unknown): value is MineLaborRegime {
-  return typeof value === 'string' && value in MINE_LABOR_REGIME_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(MINE_LABOR_REGIME_BY_ID, value);
 }
 
 export type BergrechtCharterTier = 1 | 2 | 3 | 4;

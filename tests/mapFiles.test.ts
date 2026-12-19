@@ -176,6 +176,13 @@ describe('saved map references', () => {
     ).toBeNull();
   });
 
+  it('prefers a case-exact Windows path and never guesses between case variants', () => {
+    const maps = [{ name: 'West/Realm.png' }, { name: 'west/realm.png' }];
+    const saved = { fileName: 'west\\realm.png', width: 800, height: 600 };
+    expect(findMatchingLocalReferenceMap(maps, saved)).toBe(maps[1]);
+    expect(findMatchingLocalReferenceMap(maps, { ...saved, fileName: 'WEST/REALM.PNG' })).toBeNull();
+  });
+
   it('detects missing raster, wrong filename, wrong dimensions, and matched maps cleanly', () => {
     const saved: CampaignMapReference = { fileName: 'arrat-640.png', width: 640, height: 480 };
 

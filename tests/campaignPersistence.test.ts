@@ -1303,6 +1303,28 @@ describe('schema migration', () => {
     expect(rep.senate?.leadingSenators[1]!.factionId).toBeUndefined();
   });
 
+  it('falls back for inherited property names in imported catalogs', () => {
+    const doc = createInitialCampaignDocument();
+    const parsed = parseAndMigrateCampaignDocument(JSON.stringify({
+      ...doc,
+      domains: [{ id: 'a', kind: 'toString', classification: 'constructor', domainType: '__proto__',
+        fiscal: { monopolies: [{ id: 'm', tier: 'constructor' }] } }],
+      settlements: [{ id: 's', x: 1, y: 1, settlementType: 'toString', marketClassOverride: '__proto__' }],
+      features: [{ id: 'f', x: 1, y: 1, category: 'constructor' }],
+      mines: [{ id: 'm', x: 1, y: 1, depositType: 'constructor', laborRegime: 'toString' }],
+      hexes6mi: { '0,0': { terrain: 'toString', notes: 'Keep' } },
+      campaignClock: { ...doc.campaignClock, events: [{ id: 'e', category: '__proto__' }] },
+    }));
+    expect(parsed.domains[0]).toMatchObject({ kind: 'barony', classification: 'civilized' });
+    expect(parsed.domains[0]?.domainType).toBeUndefined();
+    expect(parsed.domains[0]?.fiscal?.monopolies?.[0]).toMatchObject({ tier: 'common', ratePerFamilyGp: 0.17 });
+    expect(parsed.settlements[0]).toMatchObject({ settlementType: 'village', marketClassOverride: null });
+    expect(parsed.features[0]?.category).toBe('custom');
+    expect(parsed.mines[0]).toMatchObject({ depositType: 'iron', laborRegime: 'human_seasonal' });
+    expect(parsed.hexes6mi['0,0']).toMatchObject({ terrain: null, notes: 'Keep' });
+    expect(parsed.campaignClock.events[0]?.category).toBe('custom');
+  });
+
   it('v11 · persists and sanitizes domain-level monopoly charters cleanly', () => {
     const baseDoc = JSON.parse(
       serializeCampaignDocument(

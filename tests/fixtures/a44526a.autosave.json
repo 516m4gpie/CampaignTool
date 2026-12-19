@@ -1,0 +1,615 @@
+{
+  "_autosaveRevision": "328eeb60-dcdb-4877-9954-67583d9b77fc",
+  "schemaVersion": 11,
+  "app": "C1028",
+  "campaignName": "West March",
+  "updatedAt": "2026-12-15T12:00:00.000Z",
+  "mapReference": {
+    "fileName": "west\\realm.png",
+    "width": 800,
+    "height": 600
+  },
+  "calibration": {
+    "pixelsPerMile": 24
+  },
+  "grid": {
+    "visible": true,
+    "hexMiles": 3,
+    "orientation": "flat-top",
+    "originX": 54.3,
+    "originY": 122,
+    "opacity": 0.55,
+    "color": "#1f1a14",
+    "lineWidth": 1.25,
+    "showCoordinates": false
+  },
+  "hexes6mi": {
+    "0,0": {
+      "id": "0,0",
+      "q": 0,
+      "r": 0,
+      "name": "",
+      "civilized": false,
+      "domainsEnabledOverride": null,
+      "terrain": null,
+      "hasRiver": false,
+      "hasMaritimeAccess": false,
+      "tags": [],
+      "notes": "",
+      "demographics": {
+        "whole": {
+          "ruralFamilies": 480,
+          "churchMode": "percent",
+          "churchSharePct": 0,
+          "churchFamilies": 0,
+          "secularSerfdom": {
+            "full_serf": 480,
+            "two_thirds_serf": 0,
+            "one_third_serf": 0,
+            "freeholder": 0
+          },
+          "churchSerfdom": {
+            "full_serf": 0,
+            "two_thirds_serf": 0,
+            "one_third_serf": 0,
+            "freeholder": 0
+          },
+          "raceComposition": {
+            "humans": 100,
+            "elves": 0,
+            "dwarves": 0,
+            "halflings": 0
+          }
+        },
+        "halfOverrides": {
+          "axis": "vertical",
+          "negative": {
+            "ruralFamilies": 480,
+            "churchMode": "percent",
+            "churchSharePct": 25,
+            "churchFamilies": 0,
+            "secularSerfdom": {
+              "full_serf": 480,
+              "two_thirds_serf": 0,
+              "one_third_serf": 0,
+              "freeholder": 0
+            },
+            "churchSerfdom": {
+              "full_serf": 0,
+              "two_thirds_serf": 0,
+              "one_third_serf": 0,
+              "freeholder": 0
+            },
+            "raceComposition": {
+              "humans": 100,
+              "elves": 0,
+              "dwarves": 0,
+              "halflings": 0
+            }
+          },
+          "positive": {
+            "ruralFamilies": 0,
+            "churchMode": "percent",
+            "churchSharePct": 0,
+            "churchFamilies": 0,
+            "secularSerfdom": {
+              "full_serf": 0,
+              "two_thirds_serf": 0,
+              "one_third_serf": 0,
+              "freeholder": 0
+            },
+            "churchSerfdom": {
+              "full_serf": 0,
+              "two_thirds_serf": 0,
+              "one_third_serf": 0,
+              "freeholder": 0
+            },
+            "raceComposition": {
+              "humans": 100,
+              "elves": 0,
+              "dwarves": 0,
+              "halflings": 0
+            }
+          }
+        },
+        "classificationOverride": null,
+        "minerFamilies": 0,
+        "maxRuralFamiliesOverride": null
+      }
+    }
+  },
+  "hexes3mi": {
+    "0,1": {
+      "id": "0,1",
+      "q": 0,
+      "r": 1,
+      "name": "",
+      "civilized": false,
+      "domainsEnabledOverride": null,
+      "terrain": "farmland",
+      "hasRiver": false,
+      "hasMaritimeAccess": false,
+      "tags": [],
+      "notes": "3 mi"
+    }
+  },
+  "hexes1mi": {
+    "1,1": {
+      "id": "1,1",
+      "q": 1,
+      "r": 1,
+      "name": "",
+      "civilized": false,
+      "domainsEnabledOverride": null,
+      "terrain": null,
+      "hasRiver": false,
+      "hasMaritimeAccess": false,
+      "tags": [],
+      "notes": "1 mi"
+    }
+  },
+  "settlements": [
+    {
+      "id": "port",
+      "name": "port",
+      "x": 70,
+      "y": 122,
+      "settlementType": "village",
+      "urbanFamilies": 80,
+      "marketClassOverride": null,
+      "isFortified": false,
+      "source": "manual",
+      "domainIdOverride": "d",
+      "isFreeCity": true,
+      "tags": [],
+      "notes": ""
+    },
+    {
+      "id": "town",
+      "name": "town",
+      "x": 42,
+      "y": 122,
+      "settlementType": "village",
+      "urbanFamilies": 100,
+      "marketClassOverride": null,
+      "isFortified": false,
+      "source": "manual",
+      "domainIdOverride": null,
+      "monopolyRatePerFamilyGp": 0.31,
+      "tags": [],
+      "notes": ""
+    }
+  ],
+  "features": [],
+  "customFeatureTemplates": [],
+  "domains": [
+    {
+      "id": "a",
+      "name": "Crown",
+      "kind": "barony",
+      "customKindLabel": "",
+      "classification": "civilized",
+      "color": "#c94c4c",
+      "seatSettlementId": null,
+      "rulerId": "r",
+      "fiscal": {
+        "ruralTaxRateGp": 2,
+        "defaultUrbanTaxRateGp": 2,
+        "liturgyRateGp": 1,
+        "titheRateGp": 1,
+        "upkeepRateGp": 1,
+        "garrisonRateGp": 2,
+        "strongholdValueGp": 0,
+        "manualTributeReceivedGp": 0,
+        "manualTributePaidGp": 4.5,
+        "manualMiningRevenueGp": 0,
+        "monopolies": [
+          {
+            "id": "m",
+            "name": "Salt",
+            "tier": "common",
+            "ratePerFamilyGp": 0.17,
+            "scope": "whole_realm",
+            "includeFreeCities": true,
+            "notes": "Toll"
+          }
+        ]
+      },
+      "tags": [],
+      "notes": ""
+    },
+    {
+      "id": "b",
+      "name": "March",
+      "kind": "barony",
+      "customKindLabel": "",
+      "classification": "civilized",
+      "color": "#c94c4c",
+      "seatSettlementId": null,
+      "liegeDomainId": "a",
+      "tributeMode": "custom_gp",
+      "customTributeGp": 0,
+      "tributeNotes": "Zero until harvest",
+      "tributeNeedsRenegotiation": true,
+      "fiscal": {
+        "ruralTaxRateGp": 2,
+        "defaultUrbanTaxRateGp": 2,
+        "liturgyRateGp": 1,
+        "titheRateGp": 1,
+        "upkeepRateGp": 1,
+        "garrisonRateGp": 2,
+        "strongholdValueGp": 0,
+        "manualTributeReceivedGp": 0,
+        "manualTributePaidGp": 0,
+        "manualMiningRevenueGp": 0
+      },
+      "tags": [],
+      "notes": ""
+    },
+    {
+      "id": "d",
+      "name": "Port",
+      "kind": "barony",
+      "customKindLabel": "",
+      "classification": "civilized",
+      "color": "#c94c4c",
+      "seatSettlementId": null,
+      "liegeDomainId": "b",
+      "tributeMode": "exempt",
+      "fiscal": {
+        "ruralTaxRateGp": 2,
+        "defaultUrbanTaxRateGp": 2,
+        "liturgyRateGp": 1,
+        "titheRateGp": 1,
+        "upkeepRateGp": 1,
+        "garrisonRateGp": 2,
+        "strongholdValueGp": 0,
+        "manualTributeReceivedGp": 0,
+        "manualTributePaidGp": 0,
+        "manualMiningRevenueGp": 0
+      },
+      "tags": [],
+      "notes": ""
+    },
+    {
+      "id": "e",
+      "name": "Reach",
+      "kind": "barony",
+      "customKindLabel": "",
+      "classification": "civilized",
+      "color": "#c94c4c",
+      "seatSettlementId": null,
+      "liegeDomainId": "a",
+      "tributeMode": "custom_gp",
+      "customTributeGp": 123.75,
+      "fiscal": {
+        "ruralTaxRateGp": 2,
+        "defaultUrbanTaxRateGp": 2,
+        "liturgyRateGp": 1,
+        "titheRateGp": 1,
+        "upkeepRateGp": 1,
+        "garrisonRateGp": 2,
+        "strongholdValueGp": 0,
+        "manualTributeReceivedGp": 0,
+        "manualTributePaidGp": 0,
+        "manualMiningRevenueGp": 0
+      },
+      "tags": [],
+      "notes": ""
+    },
+    {
+      "id": "f",
+      "name": "West",
+      "kind": "barony",
+      "customKindLabel": "",
+      "classification": "civilized",
+      "color": "#c94c4c",
+      "seatSettlementId": null,
+      "liegeDomainId": "a",
+      "fiscal": {
+        "ruralTaxRateGp": 2,
+        "defaultUrbanTaxRateGp": 2,
+        "liturgyRateGp": 1,
+        "titheRateGp": 1,
+        "upkeepRateGp": 1,
+        "garrisonRateGp": 2,
+        "strongholdValueGp": 0,
+        "manualTributeReceivedGp": 0,
+        "manualTributePaidGp": 0,
+        "manualMiningRevenueGp": 0
+      },
+      "tags": [],
+      "notes": ""
+    }
+  ],
+  "domainTerritories": [
+    {
+      "id": "6:0,0:half:vertical:negative",
+      "domainId": "a",
+      "resolution": 6,
+      "q": 0,
+      "r": 0,
+      "part": {
+        "kind": "half",
+        "axis": "vertical",
+        "side": "negative"
+      }
+    },
+    {
+      "id": "6:0,0:half:vertical:positive",
+      "domainId": "d",
+      "resolution": 6,
+      "q": 0,
+      "r": 0,
+      "part": {
+        "kind": "half",
+        "axis": "vertical",
+        "side": "positive"
+      }
+    },
+    {
+      "id": "3:0,0:half:vertical:negative",
+      "domainId": "b",
+      "resolution": 3,
+      "q": 0,
+      "r": 0,
+      "part": {
+        "kind": "half",
+        "axis": "vertical",
+        "side": "negative"
+      }
+    }
+  ],
+  "rulers": [
+    {
+      "id": "r",
+      "name": "Adele",
+      "honorific": "",
+      "dynasty": "",
+      "race": "human",
+      "characterClass": "Fighter",
+      "level": 7,
+      "alignment": "lawful",
+      "charisma": 13,
+      "proficiencies": {
+        "leadership": false,
+        "command": false,
+        "diplomacy": false,
+        "intimidation": false,
+        "seduction": false,
+        "mysticAura": false,
+        "manualOfArms": false,
+        "bloodOfAncientKings": false,
+        "militaryStrategyRanks": 0,
+        "bargainingRanks": 0
+      },
+      "customDomainMoraleMod": 0,
+      "customVassalLoyaltyMod": 0,
+      "customMaxVassalsMod": 0,
+      "color": "#c94c4c",
+      "tags": [],
+      "notes": ""
+    }
+  ],
+  "politicsRules": {
+    "nonHenchmanBaseLoyalty": -1,
+    "distantVassalLoyaltyPenalty": -2,
+    "enableElvenUnderHumanLoyaltyPenalty": false,
+    "elvenUnderHumanLoyaltyPenalty": -2,
+    "enableClanholdOverOrdinaryMoralePenalty": true,
+    "enableTributeInefficiency": true,
+    "tributeRoundingMode": "nearest_5",
+    "defaultVassalTributeMode": "exempt",
+    "enableTributeDeviationLoyaltyMod": true,
+    "tributeDeviationThresholdPct": 30,
+    "titleCultureSet": "common"
+  },
+  "demographicRules": {
+    "personsPerFamily": 5,
+    "growthLimitsPer6Mi": {
+      "outlands": 340,
+      "borderlands": 700,
+      "civilized": 1400
+    },
+    "enableLittoralWaterBonus": false,
+    "majorRiverCapMultiplier": 1,
+    "churchRoundingMode": "round",
+    "nonHumanDiversityCutoffPct": 5,
+    "racialTradeBonusGp": 0.5,
+    "enableCulturalDiversityMoralePenalty": false
+  },
+  "mines": [
+    {
+      "id": "mine",
+      "name": "Iron Mine & Smelter",
+      "x": 42,
+      "y": 122,
+      "depositType": "iron",
+      "laborRegime": "human_seasonal",
+      "charterTier": 2,
+      "regalianDomainId": null,
+      "surfaceOwnerMode": "territorial_lord",
+      "surfaceOwnerDomainId": null,
+      "assignedFamilies": 50,
+      "sustainableCapacity": 100,
+      "depositReserves": 24000,
+      "initialReserves": 24000,
+      "industrialImprovementBonus": 0,
+      "isShallowPhaseOverride": null,
+      "linkedSettlementId": null,
+      "hasActiveConstructionNearby": false,
+      "timberAccessDenied": false,
+      "manualRevenueOverrideGp": null,
+      "tags": [],
+      "notes": ""
+    }
+  ],
+  "miningRules": {
+    "humanGrossMultiplier": 0.7,
+    "seasonalFarmShare": 0.5,
+    "seasonalAgCapSlot": 1,
+    "defaultCharterTierMode": "split_t2_t3",
+    "bergregalPreset": "saxon_german",
+    "zehntRate": 0.1,
+    "mintPreemptionRate": 0.05,
+    "erbkuxShare": 0.03125,
+    "quarryGaleRate": 0.25,
+    "enableQuarryTransportFriction": true,
+    "quarryLandlockedPenalty": 0.5,
+    "prizedStoneLandlockedPenaltyGp": 2,
+    "woodlandSustainableCap": 100,
+    "humanHydraulicTechUnlocked": true,
+    "enableBergrechtCharters": true,
+    "enableDespoiling": true
+  },
+  "campaignClock": {
+    "workspaceMode": "campaign",
+    "currentDate": {
+      "day": 1,
+      "month": 1,
+      "year": 1028
+    },
+    "startDate": {
+      "day": 1,
+      "month": 1,
+      "year": 1028
+    },
+    "calendarMode": "standard",
+    "autoLogEditsInCampaignMode": true,
+    "autoSnapshotOnMonthAdvance": true,
+    "baselineSnapshot": null,
+    "snapshots": [
+      {
+        "id": "snap",
+        "date": {
+          "day": 1,
+          "month": 1,
+          "year": 1028
+        },
+        "label": "Winter",
+        "totalRuralFamilies": 480,
+        "totalUrbanFamilies": 180,
+        "totalMinerFamilies": 50,
+        "totalFamilies": 710,
+        "domainCount": 5,
+        "rulerCount": 1,
+        "settlementCount": 2,
+        "mineCount": 1,
+        "editedHexCount": 3,
+        "totalNetMonthlyIncomeGp": 995.43,
+        "domains": [
+          {
+            "domainId": "a",
+            "name": "Crown",
+            "domainType": "regular",
+            "rulerId": "r",
+            "liegeDomainId": null,
+            "effectiveSixMileHexes": 0.37,
+            "ruralFamilies": 360,
+            "urbanFamilies": 0,
+            "minerFamilies": 0,
+            "totalFamilies": 360,
+            "totalStrongholdValueGp": 0,
+            "totalRevenueGp": 2224.35,
+            "netMonthlyIncomeGp": 689.85
+          },
+          {
+            "domainId": "b",
+            "name": "March",
+            "domainType": "regular",
+            "rulerId": null,
+            "liegeDomainId": "a",
+            "effectiveSixMileHexes": 0.12,
+            "ruralFamilies": 120,
+            "urbanFamilies": 100,
+            "minerFamilies": 50,
+            "totalFamilies": 270,
+            "totalStrongholdValueGp": 0,
+            "totalRevenueGp": 1589.33,
+            "netMonthlyIncomeGp": 429.33
+          },
+          {
+            "domainId": "d",
+            "name": "Port",
+            "domainType": "regular",
+            "rulerId": null,
+            "liegeDomainId": "b",
+            "effectiveSixMileHexes": 0.5,
+            "ruralFamilies": 0,
+            "urbanFamilies": 80,
+            "minerFamilies": 0,
+            "totalFamilies": 80,
+            "totalStrongholdValueGp": 0,
+            "totalRevenueGp": 0,
+            "netMonthlyIncomeGp": 0
+          },
+          {
+            "domainId": "e",
+            "name": "Reach",
+            "domainType": "regular",
+            "rulerId": null,
+            "liegeDomainId": "a",
+            "effectiveSixMileHexes": 0,
+            "ruralFamilies": 0,
+            "urbanFamilies": 0,
+            "minerFamilies": 0,
+            "totalFamilies": 0,
+            "totalStrongholdValueGp": 0,
+            "totalRevenueGp": 0,
+            "netMonthlyIncomeGp": -123.75
+          },
+          {
+            "domainId": "f",
+            "name": "West",
+            "domainType": "regular",
+            "rulerId": null,
+            "liegeDomainId": "a",
+            "effectiveSixMileHexes": 0,
+            "ruralFamilies": 0,
+            "urbanFamilies": 0,
+            "minerFamilies": 0,
+            "totalFamilies": 0,
+            "totalStrongholdValueGp": 0,
+            "totalRevenueGp": 0,
+            "netMonthlyIncomeGp": 0
+          }
+        ],
+        "settlements": [
+          {
+            "settlementId": "port",
+            "name": "port",
+            "urbanFamilies": 80,
+            "strongholdValueGp": 0
+          },
+          {
+            "settlementId": "town",
+            "name": "town",
+            "urbanFamilies": 100,
+            "strongholdValueGp": 0
+          }
+        ]
+      }
+    ],
+    "events": [
+      {
+        "id": "event",
+        "date": {
+          "day": 1,
+          "month": 1,
+          "year": 1028
+        },
+        "category": "politics",
+        "source": "manual",
+        "title": "Grant",
+        "details": "Terms agreed",
+        "domainId": "b"
+      }
+    ]
+  },
+  "simulationRules": {
+    "enableIndependentCityMorale": true,
+    "independentCityMoraleMinFamilies": 2500,
+    "useStagnantDomainsRule": false,
+    "defaultCalamityPenalty": 0
+  }
+}

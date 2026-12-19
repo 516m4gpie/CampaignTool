@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — Campaign compatibility and tooling
+
+- Keep schema 11 and the existing storage keys. Exercise autosave, map reattachment, ledger totals and JSON transfer with a synthetic save from `a44526a`.
+- Preserve nested paths when reopening matching browser maps. Prefer the exact case after normalizing Windows separators and skip ambiguous local matches.
+- Apply campaign tribute defaults to new vassals, remember fixed zero amounts across mode changes, and keep valid vassal links below a repaired cycle. Ignore inherited property names in imported catalogs.
+- Show the actual fiscal family counts and separate mine charges in ledger formulas. Sum realm charter populations once per hierarchy.
+- Use Node.js 26 for new installations and Pages output. Test 22, 24 and 26 in CI. Refresh ESLint and type packages, and pin the npm install-script approval to the locked esbuild version.
+
 ## Unreleased — Post-deployment polish
 
 - Upgrade feudal tribute for negotiated, no-census agreements (backwards-compatible `schemaVersion: 11`): keep `RR` p. 344 (`18 × F^0.6`) as default with one-click **Lock at RR estimate** (per vassal, per overlord realm, and campaign-wide in Campaign Rules), `DraftNumberInput` fixed overrides (preserving explicit `0 gp`), optional treaty notes (`tributeNotes`), always-visible GM `RR` benchmark/delta comparison, inline direct-vassal tribute editing from the overlord's Realm Totals list, automatic reset + `tributeNeedsRenegotiation` flagging on liege switch, GM deviation advisories with an opt-in stepped vassal loyalty modifier (`enableTributeDeviationLoyaltyMod`, configurable threshold in Campaign Rules), and clarified **External Tribute** labels for off-map manual adjustments.

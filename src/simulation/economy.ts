@@ -1284,63 +1284,46 @@ export function computeDomainFiscalState(params: {
   };
 
   // 4b-ii. Domain-Level Monopoly Charters (Personal Domain vs. Whole Realm; optional Free Cities)
-  const cleanVassalDomains = sanitizeDomainVassalLinks(domains);
-  const childrenByLiege = new Map<string, string[]>();
-  for (const d of cleanVassalDomains) {
-    childrenByLiege.set(d.id, []);
-  }
-  for (const d of cleanVassalDomains) {
-    if (d.liegeDomainId && childrenByLiege.has(d.liegeDomainId)) {
-      childrenByLiege.get(d.liegeDomainId)!.push(d.id);
-    }
-  }
-  const descendantsByDomainId = new Map<string, string[]>();
-  const collectDescendants = (domainId: string, activePath: Set<string>): string[] => {
-    const cached = descendantsByDomainId.get(domainId);
-    if (cached) return cached;
-    if (activePath.has(domainId)) return [];
-    activePath.add(domainId);
-    const all: string[] = [];
-    const seen = new Set<string>();
-    for (const childId of childrenByLiege.get(domainId) ?? []) {
-      if (!seen.has(childId)) {
-        seen.add(childId);
-        all.push(childId);
-      }
-      for (const grandId of collectDescendants(childId, activePath)) {
-        if (!seen.has(grandId)) {
-          seen.add(grandId);
-          all.push(grandId);
-        }
+  // Only realm charters need a hierarchy. Sum the two eligible populations
+  // once, leaves first, instead of building descendant lists for each charter.
+  const realmUrban = new Map<string, { ordinary: number; free: number }>();
+  const hasRealmCharter = domains.some((d) =>
+    accByDomain.get(d.id)?.fiscal.monopolies?.some((m) => m.scope === 'whole_realm'),
+  );
+  if (hasRealmCharter) {
+    const children = new Map<string, string[]>();
+    const order: string[] = [];
+    for (const d of sanitizeDomainVassalLinks(domains)) {
+      if (!d.liegeDomainId) order.push(d.id);
+      else {
+        const siblings = children.get(d.liegeDomainId) ?? [];
+        siblings.push(d.id);
+        children.set(d.liegeDomainId, siblings);
       }
     }
-    activePath.delete(domainId);
-    descendantsByDomainId.set(domainId, all);
-    return all;
-  };
+    for (let i = 0; i < order.length; i++) {
+      for (const child of children.get(order[i]!) ?? []) order.push(child);
+    }
+    for (const id of order.reverse()) {
+      const acc = accByDomain.get(id)!;
+      let ordinary = acc.fiscalUrbanFamilies;
+      let free = acc.freeCityFiscalUrbanFamilies;
+      for (const child of children.get(id) ?? []) {
+        const totals = realmUrban.get(child)!;
+        ordinary += totals.ordinary;
+        free += totals.free;
+      }
+      realmUrban.set(id, { ordinary, free });
+    }
+  }
 
   for (const domain of domains) {
     const acc = accByDomain.get(domain.id)!;
-    const monopolies = acc.fiscal.monopolies ?? [];
-    if (monopolies.length === 0) continue;
-
-    const subordinateIds = collectDescendants(domain.id, new Set());
-    for (const m of monopolies) {
+    for (const m of acc.fiscal.monopolies ?? []) {
+      const realm = m.scope === 'whole_realm' ? realmUrban.get(domain.id) : undefined;
       const directUrbanFamilies = acc.fiscalUrbanFamilies;
-      let subordinateUrbanFamilies = 0;
-      let freeCityUrbanFamilies = m.includeFreeCities ? acc.freeCityFiscalUrbanFamilies : 0;
-
-      if (m.scope === 'whole_realm') {
-        for (const subId of subordinateIds) {
-          const subAcc = accByDomain.get(subId);
-          if (!subAcc) continue;
-          subordinateUrbanFamilies += subAcc.fiscalUrbanFamilies;
-          if (m.includeFreeCities) {
-            freeCityUrbanFamilies += subAcc.freeCityFiscalUrbanFamilies;
-          }
-        }
-      }
-
+      const subordinateUrbanFamilies = realm ? realm.ordinary - directUrbanFamilies : 0;
+      const freeCityUrbanFamilies = m.includeFreeCities ? (realm?.free ?? acc.freeCityFiscalUrbanFamilies) : 0;
       const totalUrbanFamilies =
         directUrbanFamilies + subordinateUrbanFamilies + freeCityUrbanFamilies;
       const monthlyRevenueGp = normalizeZero(totalUrbanFamilies * m.ratePerFamilyGp);
@@ -1654,6 +1637,13 @@ export function computeDomainFiscalState(params: {
       churchRuralFamilies,
       serfEquivalent,
       freeholderEquivalent,
+      fiscalUrbanFamilies,
+      garrisonBaseFamilies,
+      liturgyBaseFamilies: serfEquivalent + domainPaidLiturgyUrbanFamilies + hexMinerFamilies,
+      titheBaseFamilies,
+      miningGarrisonExpenseGp: acc.miningGarrisonExpenseGp,
+      miningLiturgyExpenseGp: acc.miningLiturgyExpenseGp,
+      miningTitheExpenseGp: acc.miningTitheExpenseGp,
       urbanFamilies,
       domainPaidLiturgyUrbanFamilies,
       minerFamilies,

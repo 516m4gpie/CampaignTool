@@ -350,7 +350,7 @@ export const CAMPAIGN_EVENT_CATEGORY_BY_ID: Record<
 >;
 
 export function isCampaignEventCategory(value: unknown): value is CampaignEventCategory {
-  return typeof value === 'string' && value in CAMPAIGN_EVENT_CATEGORY_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(CAMPAIGN_EVENT_CATEGORY_BY_ID, value);
 }
 
 export interface CampaignEventRecord {

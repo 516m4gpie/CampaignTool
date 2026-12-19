@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App';
@@ -527,6 +528,20 @@ describe('campaign sessions', () => {
     expect(within(browser).queryByText('Westmarch')).toBeNull();
     fireEvent.click(expand);
     expect(within(browser).getByText('Westmarch')).toBeTruthy();
+  });
+
+  it.each(['exempt', 'custom_gp'] as const)('uses the %s campaign default for newly created vassals', async (mode) => {
+    const doc = campaign();
+    doc.politicsRules.defaultVassalTributeMode = mode;
+    start(doc);
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.change(input('new-domain-liege'), { target: { value: 'a' } });
+    fireEvent.change(input('new-domain-name-input'), { target: { value: 'March' } });
+    fireEvent.click(input('create-domain-btn'));
+    const created = flush().domains.find((d) => d.name === 'March')!;
+    expect(created).toMatchObject({ liegeDomainId: 'a', tributeMode: mode });
+    expect(created.customTributeGp).toBe(mode === 'custom_gp' ? 0 : undefined);
+    expect(created.tributeNeedsRenegotiation).toBeUndefined();
   });
 
   it('creates nested vassals, moves only direct land, and returns it to the immediate liege', async () => {
@@ -1287,6 +1302,41 @@ describe('campaign sessions', () => {
     expect(resolved.hexes3mi['0,0']?.demographics?.halfOverrides?.positive.ruralFamilies).toBe(0);
   });
 
+  it('shows the same fiscal family bases as the ledger when a hamlet is below 75 families', async () => {
+    start(tributeCampaign());
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(screen.getByText('Vassal', { selector: '.domain-list-name' }));
+    expect(input('domain-demo-urban').textContent).toBe('50');
+    expect(input('ledger-garrison-expense').previousElementSibling?.textContent).toContain('120 fam');
+    expect(input('ledger-service-revenue').previousElementSibling?.textContent).toContain('4× 90)');
+    expect(input('ledger-tithe-expense').previousElementSibling?.textContent).toContain('× 90)');
+  });
+
+  it('remembers explicit zero tribute across formula mode, reload and both tribute editors', async () => {
+    const doc = tributeCampaign();
+    Object.assign(doc.domains.find((d) => d.id === 'b')!, {
+      tributeMode: 'custom_gp', customTributeGp: 0, tributeNotes: 'Harvest truce',
+    });
+    const first = start(doc);
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(screen.getByText('Vassal', { selector: '.domain-list-name' }));
+    fireEvent.click(input('reset-rr-tribute-btn'));
+    expect(input('ledger-tribute-out').textContent).toBe('320 gp');
+    expect(flush().domains.find((d) => d.id === 'b')?.customTributeGp).toBe(0);
+    first.unmount();
+    render(<App />);
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(screen.getByText('Liege', { selector: '.domain-list-name' }));
+    const inline = input('liege-vassal-tribute-mode-b');
+    fireEvent.change(inline, { target: { value: 'custom_gp' } });
+    expect(input('liege-vassal-tribute-gp-b').value).toBe('0');
+    fireEvent.change(inline, { target: { value: 'rr_formula' } });
+    fireEvent.click(screen.getByText('Vassal', { selector: '.domain-list-name' }));
+    fireEvent.change(input('edit-domain-tribute-mode'), { target: { value: 'custom_gp' } });
+    expect(input('ledger-tribute-out').textContent).toBe('0 gp');
+    expect(input('edit-domain-tribute-notes').value).toBe('Harvest truce');
+  });
+
   it('locks negotiated tribute against population drift, supports inline liege edits, resets on liege switch, and exposes deviation loyalty', async () => {
     start(tributeCampaign());
     const select = (name: string) =>
@@ -1541,6 +1591,51 @@ describe('campaign sessions', () => {
       vi.spyOn(imageLoader, 'loadImageFromFile').mockImplementation(async (f) => image(f.name));
     }
 
+    it('opens the a44526a autosave and exports all v11 fields intact after a browser-map reattachment', async () => {
+      // Frozen synthetic save written by the previous app, independent of today's defaults.
+      const raw = readFileSync('tests/fixtures/a44526a.autosave.json', 'utf8');
+      const { _autosaveRevision: revision, ...original } = JSON.parse(raw);
+      const storage = window.localStorage;
+      storage.setItem('c1028.campaign.v11', raw);
+      catalog(entry);
+      const app = render(<App />);
+      await openDrawer('open-map-setup-btn');
+      expect(input('setup-expected-map').textContent).toContain(original.mapReference.fileName);
+      fireEvent.change(input('browser-map-select'), { target: { value: entry.id } });
+      await act(async () => fireEvent.click(input('open-browser-map')));
+      expect(input('map-reference-mismatch-notice')).toBeNull();
+      expect(flush().mapReference).toEqual(original.mapReference);
+      expect(storage.getItem('c1028.campaign.v11')).toBe(raw);
+      expect(JSON.parse(storage.getItem('c1028.map-choice.v1')!))
+        .toMatchObject({ revision, choice: { id: entry.id } });
+      app.unmount();
+
+      render(<App />);
+      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
+      await openDrawer('open-domains-panel-btn');
+      fireEvent.click(screen.getByText('Crown', { selector: '.domain-list-name' }));
+      expect(input('ledger-net-income').textContent).toBe('689.85 gp/mo');
+      expect(input('ledger-monopoly-revenue').textContent).toBe('30.60 gp');
+      fireEvent.click(screen.getByText('March', { selector: '.domain-list-name' }));
+      expect(input('ledger-tribute-out').textContent).toBe('0 gp');
+      expect(input('ledger-monopoly-revenue').textContent).toBe('31 gp');
+      expect(input('ledger-garrison-expense').previousElementSibling?.textContent)
+        .toContain('2× 220 fam + 100 gp mines');
+      expect(input('ledger-tithe-expense').previousElementSibling?.textContent)
+        .toContain('1× 190 + 16.67 gp mines');
+      const download = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:campaign');
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      fireEvent.click(input('topbar-save-json-btn'));
+      const exported = await (download.mock.calls.at(-1)![0] as Blob).text();
+      expect(JSON.parse(exported)).toEqual({ ...original, updatedAt: expect.any(String) });
+      await openDrawer('open-map-setup-btn');
+      fireEvent.change(input('setup-campaign-name-input'), { target: { value: 'Edited' } });
+      expect(flush().campaignName).toBe('Edited');
+      await load(exported);
+      const restored = JSON.parse(serializeCampaignDocument(flush()));
+      expect(restored).toEqual({ ...original, updatedAt: expect.any(String) });
+    });
+
     it('moves a local save to Pages, checks reattachment, reloads and exports it back', async () => {
       catalog();
       const doc = tributeCampaign();
@@ -1665,6 +1760,14 @@ describe('campaign sessions', () => {
         });
       });
       expect(input('map-reference-mismatch-notice')).toBeNull();
+      expect(flush().mapReference).toEqual(nested);
+
+      // A second drop while the map is already visible must keep the same path.
+      await act(async () => {
+        fireEvent.drop(container.querySelector('.app-shell')!, {
+          dataTransfer: { files: [file('realm.png')] },
+        });
+      });
       expect(flush().mapReference).toEqual(nested);
 
       const otherNested = { ...ref, fileName: 'east/realm.png' };

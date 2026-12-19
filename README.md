@@ -26,7 +26,7 @@ Open a map, import a campaign or try the sample. Saves and map copies stay in th
 
 ### Prerequisites
 
-- **Node.js 22 LTS (22.13 or later in 22.x) or Node.js 24 LTS**, with `npm`. Tested with Node.js 24.24.0. The locked Vitest release skips Node.js 25.
+- **Node.js 26 LTS** with npm is recommended. Existing Node.js 24 and 22.13+ (22.x) installations remain supported. Node.js 25 is incompatible with the locked test runner.
   - **Windows (no WSL required):** Install the official Windows `.msi` installer from [nodejs.org](https://nodejs.org/).
   - **macOS / Linux:** Install via [nodejs.org](https://nodejs.org/), your system package manager, or a version manager (`nvm`, `fnm`, etc.).
 - **Git** (optional if downloading a ZIP archive of the repository).
@@ -35,7 +35,7 @@ Open a map, import a campaign or try the sample. Saves and map copies stay in th
 Verify your Node.js and npm versions:
 
 ```bash
-node -v   # v22.13+ within 22.x, or v24.x
+node -v   # v26.x, v24.x, or v22.13+ within 22.x
 npm -v
 ```
 
@@ -50,10 +50,10 @@ Open a terminal (**PowerShell** or **Command Prompt** on Windows, or your shell 
    cd CampaignTool
    ```
 
-2. **Install dependencies:**
+2. **Install dependencies from the lockfile.** If you use `nvm`, run `nvm install` in the project folder to select the version in `.nvmrc`.
 
    ```bash
-   npm install
+   npm ci
    ```
 
 3. *(Optional)* Place your read-only campaign map image(s) into the local `references/` directory (ignored by Git). See [Loading Your Campaign Map Image](#loading-your-campaign-map-image) below.
@@ -96,11 +96,13 @@ The first visit offers **Open map** to start with an image, **Import campaign** 
 
 ### Publishing and recovery
 
-[GitHub Pages](https://github.com/516m4gpie/CampaignTool/settings/pages) uses **GitHub Actions** as its source. The [Pages workflow](https://github.com/516m4gpie/CampaignTool/actions/workflows/pages.yml) checks pull requests. Only a successful push build or manual run on `main` can publish `dist/`. Keep the project path at `/CampaignTool/` and private maps and saves out of published files.
+[GitHub Pages](https://github.com/516m4gpie/CampaignTool/settings/pages) uses **GitHub Actions** as its source. The [Pages workflow](https://github.com/516m4gpie/CampaignTool/actions/workflows/pages.yml) runs checks on Node.js 22, 24 and 26. The Node.js 26 build supplies the site artifact. Only a successful push build or manual run on `main` can publish `dist/`. Keep the project path at `/CampaignTool/` and private maps and saves out of published files.
 
 After an update, check the build and deploy jobs, then open the web app at the same address. With a backed-up test campaign, verify the original map, grid alignment, settlements and ledger totals after reload. If a deployment breaks the app, revert the offending change and redeploy the last working version. Preserve browser data. Export a backup before editing with an older build and check that it supports the save's schema.
 
 ## Moving a campaign
+
+**Updating in place from `a44526a`** keeps schema 11, browser autosaves and the map library. Open the same address in the same browser profile. No conversion or reimport is needed. A matching image chosen in the browser library or dropped onto the map keeps the saved folder path.
 
 The local app, a Pages preview and a hosted site each have their own autosave when their addresses use different origins. To move in either direction, transfer the campaign and its images together.
 
@@ -139,6 +141,10 @@ Choose **Territory**, **Realms**, **Domains**, **Settlements**, **Population** o
 4. **From liege** transfers only the immediate liege’s direct land. **Return to liege** reverses the direction. The preview skips disabled hexes, unclaimed or mixed land, finer claims, and incompatible split axes. Select a matching half or finer resolution to resolve conflicts.
 
 For exceptional borders, use **Unrestricted assignment** in Domains. These tools can overwrite other owners. **Erase Territory** removes claims without assigning them to a liege.
+
+### Vassal tribute
+
+**Settings → Default New Vassal Tribute** applies when a vassal is created or changes liege. Existing agreements keep their terms. A newly created landless vassal has an estimate of 0 gp. If the default is **Lock at current RR estimate**, that amount stays fixed after land transfers. Use **Match RR** to update it or **Use Formula** to follow population changes. Switching back to a negotiated amount restores the last fixed amount for that liege, including 0 gp.
 
 ### Settlements and seats
 

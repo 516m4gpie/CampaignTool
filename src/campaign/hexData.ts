@@ -122,7 +122,7 @@ export const TERRAIN_BY_ID: Record<TerrainType, TerrainMeta> = Object.fromEntrie
 ) as Record<TerrainType, TerrainMeta>;
 
 export function isTerrainType(value: unknown): value is TerrainType {
-  return typeof value === 'string' && value in TERRAIN_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(TERRAIN_BY_ID, value);
 }
 
 export interface HexRecord {

@@ -80,7 +80,7 @@ export const DOMAIN_TYPE_BY_ID: Record<DomainType, DomainTypeMeta> = Object.from
 ) as Record<DomainType, DomainTypeMeta>;
 
 export function isDomainType(value: unknown): value is DomainType {
-  return typeof value === 'string' && value in DOMAIN_TYPE_BY_ID;
+  return typeof value === 'string' && Object.hasOwn(DOMAIN_TYPE_BY_ID, value);
 }
 
 // ---------------------------------------------------------------------------

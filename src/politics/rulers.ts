@@ -364,39 +364,26 @@ export function resolveDomainTributePatch(params: {
   const benchmark = Math.max(0, Number.isFinite(currentRrBenchmarkGp) ? currentRrBenchmarkGp : 0);
 
   if (liegeChanged) {
-    if (!nextLiegeId) {
-      // Became independent sovereign: clear prior liege's tribute terms & renegotiation flag
-      if (!('tributeMode' in patch)) nextPatch.tributeMode = undefined;
-      if (!('customTributeGp' in patch)) nextPatch.customTributeGp = undefined;
-      if (!('tributeNotes' in patch)) nextPatch.tributeNotes = undefined;
-      if (!('tributeNeedsRenegotiation' in patch)) nextPatch.tributeNeedsRenegotiation = undefined;
-    } else if (prevLiegeId) {
-      // Switched from one liege to another: reset tribute & flag for renegotiation
-      if (!('tributeMode' in patch)) {
-        nextPatch.tributeMode = defaultMode === 'rr_formula' ? undefined : defaultMode;
-        if (!('customTributeGp' in patch)) {
-          nextPatch.customTributeGp = defaultMode === 'custom_gp' ? benchmark : undefined;
-        }
-      }
-      if (!('tributeNotes' in patch)) nextPatch.tributeNotes = undefined;
-      if (!('tributeNeedsRenegotiation' in patch)) nextPatch.tributeNeedsRenegotiation = true;
-    } else {
-      // Newly sworn vassal (was independent): apply campaign default tribute mode
-      if (!('tributeMode' in patch)) {
-        nextPatch.tributeMode = defaultMode === 'rr_formula' ? undefined : defaultMode;
-        if (!('customTributeGp' in patch)) {
-          nextPatch.customTributeGp = defaultMode === 'custom_gp' ? benchmark : undefined;
-        }
-      }
-      if (!('tributeNeedsRenegotiation' in patch)) nextPatch.tributeNeedsRenegotiation = undefined;
+    // A treaty belongs to one pair of domains. Never carry it to a new liege.
+    const mode = nextLiegeId ? defaultMode : 'rr_formula';
+    if (!('tributeMode' in patch)) nextPatch.tributeMode = mode === 'rr_formula' ? undefined : mode;
+    if (!('customTributeGp' in patch)) {
+      nextPatch.customTributeGp = nextLiegeId && nextPatch.tributeMode === 'custom_gp' ? benchmark : undefined;
     }
-  } else if (
-    ('tributeMode' in patch || 'customTributeGp' in patch) &&
-    !('tributeNeedsRenegotiation' in patch) &&
-    existing.tributeNeedsRenegotiation
-  ) {
-    // Explicit tribute confirmation/override clears the pending renegotiation flag
-    nextPatch.tributeNeedsRenegotiation = undefined;
+    if (!('tributeNotes' in patch)) nextPatch.tributeNotes = undefined;
+    if (!('tributeNeedsRenegotiation' in patch)) {
+      nextPatch.tributeNeedsRenegotiation = prevLiegeId && nextLiegeId ? true : undefined;
+    }
+  } else if ('tributeMode' in patch || 'customTributeGp' in patch) {
+    // Both editors seed the first negotiated amount from the formula, but
+    // switching back to a previous agreement must also restore a fixed zero.
+    if (patch.tributeMode === 'custom_gp' && (existing.tributeMode ?? 'rr_formula') === 'rr_formula' &&
+        existing.customTributeGp === undefined && !('customTributeGp' in patch)) {
+      nextPatch.customTributeGp = benchmark;
+    }
+    if (existing.tributeNeedsRenegotiation && !('tributeNeedsRenegotiation' in patch)) {
+      nextPatch.tributeNeedsRenegotiation = undefined;
+    }
   }
 
   return nextPatch;
@@ -436,40 +423,34 @@ export function lockFormulaVassalTributes(params: {
 }
 
 /**
- * Strips dangling `liegeDomainId` references and breaks any cycles deterministically
- * (keeping earlier-ordered links intact).
+ * Remove dangling links and break each cycle at its first encountered member.
+ * A vassal leading into a cycle still has a valid treaty with its direct liege.
  */
 export function sanitizeDomainVassalLinks(domains: readonly DomainRecord[]): DomainRecord[] {
-  const validIds = new Set(domains.map((d) => d.id));
   const working = domains.map((d) => ({ ...d }));
   const byId = new Map(working.map((d) => [d.id, d]));
+  const checked = new Set<string>();
 
-  for (const dom of working) {
-    if (!dom.liegeDomainId) {
-      if (dom.tributeNeedsRenegotiation) delete dom.tributeNeedsRenegotiation;
-      continue;
-    }
-    if (!validIds.has(dom.liegeDomainId) || dom.liegeDomainId === dom.id) {
-      delete dom.liegeDomainId;
-      delete dom.tributeNeedsRenegotiation;
-      continue;
-    }
-    // Check if walking ancestors hits dom.id or a cycle
-    const seen = new Set<string>([dom.id]);
-    let curr: string | null | undefined = dom.liegeDomainId;
-    let cyclic = false;
-    while (curr) {
-      if (seen.has(curr)) {
-        cyclic = true;
+  for (const start of working) {
+    if (checked.has(start.id)) continue;
+    const path = new Set<string>();
+    let current = start;
+    while (!checked.has(current.id)) {
+      path.add(current.id);
+      const parent = current.liegeDomainId ? byId.get(current.liegeDomainId) : undefined;
+      if (!parent) {
+        if (current.liegeDomainId) delete current.liegeDomainId;
+        delete current.tributeNeedsRenegotiation;
         break;
       }
-      seen.add(curr);
-      curr = byId.get(curr)?.liegeDomainId ?? null;
+      if (path.has(parent.id)) {
+        delete parent.liegeDomainId;
+        delete parent.tributeNeedsRenegotiation;
+        break;
+      }
+      current = parent;
     }
-    if (cyclic) {
-      delete dom.liegeDomainId;
-      delete dom.tributeNeedsRenegotiation;
-    }
+    for (const id of path) checked.add(id);
   }
   return working;
 }

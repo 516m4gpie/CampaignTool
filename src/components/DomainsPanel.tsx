@@ -1354,25 +1354,9 @@ export const DomainsPanel = memo(function DomainsPanel({
                                 id="edit-domain-tribute-mode"
                                 className="select-input"
                                 value={activeDomain.tributeMode ?? 'rr_formula'}
-                                onChange={(e) => {
-                                  const nextMode = e.target.value as TributeMode;
-                                  const rrBench = activeRealmNode?.rrBenchmarkTributeGp ?? 0;
-                                  if (nextMode === 'custom_gp') {
-                                    const shouldSeed =
-                                      (activeDomain.tributeMode ?? 'rr_formula') === 'rr_formula' &&
-                                      !(typeof activeDomain.customTributeGp === 'number' && activeDomain.customTributeGp > 0);
-                                    onUpdateDomain(activeDomain.id, {
-                                      tributeMode: 'custom_gp',
-                                      ...(shouldSeed ? { customTributeGp: rrBench } : {}),
-                                      tributeNeedsRenegotiation: undefined,
-                                    });
-                                  } else {
-                                    onUpdateDomain(activeDomain.id, {
-                                      tributeMode: nextMode,
-                                      tributeNeedsRenegotiation: undefined,
-                                    });
-                                  }
-                                }}
+                                onChange={(e) =>
+                                  onUpdateDomain(activeDomain.id, { tributeMode: e.target.value as TributeMode })
+                                }
                               >
                                 <option value="rr_formula">RR p. 344 Estimate (18 × F^0.6)</option>
                                 <option value="custom_gp">Negotiated / Override (fixed gp/mo)</option>
@@ -1755,29 +1739,9 @@ export const DomainsPanel = memo(function DomainsPanel({
                                       aria-label={`Tribute mode for ${vDom.name}`}
                                       className="select-input"
                                       value={vMode}
-                                      onChange={(e) => {
-                                        const nextMode = e.target.value as TributeMode;
-                                        if (nextMode === 'custom_gp') {
-                                          const shouldSeed =
-                                            vMode === 'rr_formula' &&
-                                            !(
-                                              typeof vDom.customTributeGp === 'number' &&
-                                              vDom.customTributeGp > 0
-                                            );
-                                          onUpdateDomain(vId, {
-                                            tributeMode: 'custom_gp',
-                                            ...(shouldSeed
-                                              ? { customTributeGp: vNode.rrBenchmarkTributeGp }
-                                              : {}),
-                                            tributeNeedsRenegotiation: undefined,
-                                          });
-                                        } else {
-                                          onUpdateDomain(vId, {
-                                            tributeMode: nextMode,
-                                            tributeNeedsRenegotiation: undefined,
-                                          });
-                                        }
-                                      }}
+                                      onChange={(e) =>
+                                        onUpdateDomain(vId, { tributeMode: e.target.value as TributeMode })
+                                      }
                                     >
                                       <option value="rr_formula">RR est.</option>
                                       <option value="custom_gp">Fixed gp</option>

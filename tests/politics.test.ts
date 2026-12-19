@@ -532,6 +532,32 @@ describe('rulers and tribute', () => {
     expect(subVassalMorale.totalBaseMorale).toBe(-2);
   });
 
+  it('keeps valid treaties below a broken liege cycle and repairs only the cycle itself', () => {
+    const domains = [
+      fiscalDomain({ id: 'v', name: 'March', liegeDomainId: 'a', tributeMode: 'custom_gp',
+        customTributeGp: 45, tributeNeedsRenegotiation: true }),
+      fiscalDomain({ id: 'a', name: 'East', liegeDomainId: 'b' }),
+      fiscalDomain({ id: 'b', name: 'West', liegeDomainId: 'a' }),
+    ];
+    const repaired = sanitizeDomainVassalLinks(domains);
+    expect(repaired[0]).toEqual(domains[0]);
+    expect(repaired.filter((d) => !d.liegeDomainId)).toHaveLength(1);
+    expect(sanitizeDomainVassalLinks(repaired)).toEqual(repaired);
+    expect(domains.map((d) => d.liegeDomainId)).toEqual(['a', 'b', 'a']);
+  });
+
+  it('seeds only the first fixed tribute and clears terms left by an earlier liege', () => {
+    const first = resolveDomainTributePatch({
+      existing: { liegeDomainId: 'a' }, patch: { tributeMode: 'custom_gp' }, currentRrBenchmarkGp: 315,
+    });
+    expect(first.customTributeGp).toBe(315);
+    const linked = resolveDomainTributePatch({
+      existing: { tributeNotes: 'Former treaty', customTributeGp: 500 },
+      patch: { liegeDomainId: 'b' }, currentRrBenchmarkGp: 315,
+    });
+    expect(linked).toMatchObject({ tributeNotes: undefined, customTributeGp: undefined });
+  });
+
   it('terminates on external liege cycles', () => {
     const ruler = createDefaultRulerRecord('rul-c', 'Baron C');
 

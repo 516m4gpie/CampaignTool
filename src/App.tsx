@@ -939,7 +939,7 @@ export function App() {
         loaded.revoke?.();
         return;
       }
-      const matchedDropReattach =
+      const matchedReattachment =
         typeof purpose === 'object' &&
         'openOrReattach' in purpose &&
         evaluateMapReferenceMatch(purpose.openOrReattach, loaded).status === 'matched';
@@ -953,7 +953,7 @@ export function App() {
           );
         }
         setStatusToast('Map reattached. Check the grid against the original landmarks.');
-      } else if (matchedDropReattach) {
+      } else if (matchedReattachment) {
         setStatusToast('Map reattached. Check the grid against the original landmarks.');
       }
       invalidateDetections();
@@ -965,7 +965,7 @@ export function App() {
       setSelectedLocalUrl(!file && 'url' in source ? source.url : '');
       if (
         purpose === 'open' ||
-        (typeof purpose === 'object' && 'openOrReattach' in purpose && !matchedDropReattach)
+        (typeof purpose === 'object' && 'openOrReattach' in purpose && !matchedReattachment)
       ) {
         setSavedMapReference({ fileName: loaded.name, width: loaded.width, height: loaded.height });
       } else if (purpose === 'match-import' && 'id' in source) {
@@ -1023,11 +1023,18 @@ export function App() {
     return () => { cancelled = true; };
   }, [sessionMap, campaignSessionId, loadMap, refresh, initialChoice, setAmbiguous]);
 
-  const handleOpenMap = useCallback((source: File | LocalReferenceMapEntry | MapImageInfo) => {
-    // A newer explicit map choice supersedes an import still reading its file.
+  const handleOpenMap = useCallback((source: File | LocalReferenceMapEntry) => {
+    // File → Open and the local folder picker explicitly replace the reference.
     requests.current.campaign++;
     return loadMap(source, 'open');
   }, [loadMap]);
+
+  const openOrReattach = (source: File | MapImageInfo) => {
+    requests.current.campaign++;
+    // Drops and browser copies only have a basename. Keep the original portable
+    // path on a match, including when a previously attached copy is reopened.
+    return loadMap(source, { openOrReattach: savedMapReference });
+  };
 
   const handleLoadCampaignFile = useCallback(
     async (file: File) => {
@@ -2613,7 +2620,13 @@ export function App() {
         kind: input.kind,
         customKindLabel: '',
         classification: input.classification,
-        liegeDomainId: parentId ?? null,
+        // A newly created vassal has no territory or fiscal families yet.
+        ...resolveDomainTributePatch({
+          existing: {},
+          patch: { liegeDomainId: parentId ?? null },
+          currentRrBenchmarkGp: 0,
+          politicsRules: worldPresentRef.current.politicsRules,
+        }),
         color: input.color,
         seatSettlementId: null,
         fiscal: createDefaultDomainFiscalSettings(),
@@ -3456,11 +3469,8 @@ export function App() {
     if (!file) return;
     if (file.name.toLowerCase().endsWith('.json') || file.type === 'application/json') {
       void handleLoadCampaignFile(file);
-    } else if (needsMap || library.ambiguous) {
-      requests.current.campaign++;
-      void loadMap(file, { openOrReattach: savedMapReference });
     } else {
-      void handleOpenMap(file);
+      void openOrReattach(file);
     }
   };
 
@@ -4012,7 +4022,7 @@ export function App() {
             library={library}
             reference={savedMapReference}
             onReattach={needsMap || library.ambiguous ? pickOriginal : undefined}
-            onOpenBrowserMap={(info) => void handleOpenMap(info)}
+            onOpenBrowserMap={(info) => void openOrReattach(info)}
             onPairBrowserMap={(info) => void runPairedDetection(async () =>
               decodeBrowserMap(await readBrowserMap(info), info))}
             localMaps={localMaps}
