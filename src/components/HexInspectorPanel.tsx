@@ -40,6 +40,7 @@ import {
 import {
   TERRITORY_CLASSIFICATION_BY_ID,
   type HexOverlayTerritoryClassificationResult,
+  type TerritoryClassificationCellSample,
 } from '../politics/territoryClassification';
 import type {
   DemographicRulesConfig,
@@ -149,6 +150,46 @@ interface HexInspectorPanelProps {
   onUndo: () => void;
   onRedo: () => void;
   onClose: () => void;
+}
+
+function describeTerritory(cell: TerritoryClassificationCellSample): string {
+  switch (cell.source) {
+    case 'domain':
+      return cell.domainName ?? 'Claimed domain';
+    case 'sea_coastal': {
+      const distance = cell.shoreDistanceMiles?.toFixed(1);
+      return `Coastal sea (${distance ?? '<24'} mi from ${cell.shoreDomainName ?? 'shore'}, JJ p. 71)`;
+    }
+    case 'sea_open':
+      return 'Open sea (≥24 mi from claimed shore, JJ p. 71)';
+    case 'unclaimed':
+      return 'Unclaimed land (RR p. 338)';
+  }
+}
+
+function EncounterDetails({ cell, sideLabel }: { cell: TerritoryClassificationCellSample; sideLabel?: string }) {
+  const meta = TERRITORY_CLASSIFICATION_BY_ID[cell.classification];
+  return (
+    <div>
+      <div className="territory-inspector-row">
+        <span
+          id={sideLabel ? undefined : 'hex-territory-class-badge'}
+          className="territory-pill"
+          style={{ borderColor: meta.swatchColor }}
+        >
+          {meta.label}
+        </span>
+        <span className="field-hint">
+          {sideLabel && `${sideLabel} · `}{describeTerritory(cell)}
+        </span>
+      </div>
+      <div className="metrics-summary" style={{ marginTop: 6 }}>
+        <span>{cell.isWater ? `Sea 1d20 · ${meta.seaEncounterCol}` : `Land 1d20 · ${meta.landEncounterCol}`}</span>
+        <span>Monster rarity · {meta.monsterRarity}</span>
+        {!cell.isWater && <span>Night rest · {meta.nightRestFreq}</span>}
+      </div>
+    </div>
+  );
 }
 
 export const HexInspectorPanel = memo(function HexInspectorPanel({
@@ -549,23 +590,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
             {isSingle && singleView && sampleTerritoryClassification && (() => {
               const sample = sampleTerritoryClassification(singleView.coord);
               if (!sample) return null;
-              const wholeMeta = TERRITORY_CLASSIFICATION_BY_ID[sample.whole.classification];
-              const describeCell = (cell: typeof sample.whole): string => {
-                if (cell.source === 'domain') {
-                  return cell.domainName ? `Domain: ${cell.domainName}` : 'Claimed domain';
-                }
-                if (cell.source === 'sea_coastal') {
-                  const distText =
-                    cell.shoreDistanceMiles !== undefined
-                      ? `${cell.shoreDistanceMiles.toFixed(1)} mi`
-                      : '≤24 mi';
-                  return `Coastal sea (${distText} from ${cell.shoreDomainName ?? 'shore'}, JJ p. 71)`;
-                }
-                if (cell.source === 'sea_open') {
-                  return 'Open sea (≥24 mi from claimed shore, JJ p. 71)';
-                }
-                return 'Unclaimed hex (always Unsettled, RR p. 338)';
-              };
+              const split = sample.halfSplit;
               return (
                 <section id="hex-territory-class-section" className="drawer-section">
                   <div className="field-label-row">
@@ -580,46 +605,17 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
                       </button>
                     )}
                   </div>
-                  {sample.halfSplit ? (
+                  {split ? (
                     <div className="territory-inspector-splits">
-                      {(['negative', 'positive'] as const).map((side) => {
-                        const half = sample.halfSplit![side];
-                        const meta = TERRITORY_CLASSIFICATION_BY_ID[half.classification];
-                        return (
-                          <div key={side} className="territory-inspector-row">
-                            <span
-                              className="territory-pill"
-                              style={{ borderColor: meta.swatchColor }}
-                            >
-                              {meta.label}
-                            </span>
-                            <span className="field-hint">
-                              {side === 'negative' ? 'Half A' : 'Half B'} · {describeCell(half)}
-                            </span>
-                          </div>
-                        );
-                      })}
+                      {(['negative', 'positive'] as const).map((side) => (
+                        <EncounterDetails
+                          key={side}
+                          cell={split[side]}
+                          sideLabel={formatHexPartLabel({ kind: 'half', axis: split.axis, side })}
+                        />
+                      ))}
                     </div>
-                  ) : (
-                    <div className="territory-inspector-row">
-                      <span
-                        id="hex-territory-class-badge"
-                        className="territory-pill"
-                        style={{ borderColor: wholeMeta.swatchColor }}
-                      >
-                        {wholeMeta.label}
-                      </span>
-                      <span className="field-hint">{describeCell(sample.whole)}</span>
-                    </div>
-                  )}
-                  <div className="metrics-summary" style={{ marginTop: 6 }}>
-                    <span>
-                      {sample.whole.isWater ? 'Sea 1d20' : 'Land 1d20'}:{' '}
-                      {sample.whole.isWater ? wholeMeta.seaEncounterCol : wholeMeta.landEncounterCol}
-                    </span>
-                    <span>Monster rarity: {wholeMeta.monsterRarity}</span>
-                    <span>Night rest: {wholeMeta.nightRestFreq}</span>
-                  </div>
+                  ) : <EncounterDetails cell={sample.whole} />}
                 </section>
               );
             })()}
@@ -1068,7 +1064,7 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
                 ) : (
                   <p className="field-hint">
                     Generate seeded Judges Journal terrain features &amp; lairs across the
-                    non-civilized hexes in this selection without overwriting existing features.
+                    eligible unsettled hexes in this selection without overwriting existing features.
                   </p>
                 )}
               </section>

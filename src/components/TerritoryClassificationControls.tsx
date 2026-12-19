@@ -30,7 +30,7 @@ export const TerritoryClassificationOverlayBar = memo(
     const [showValidEntries, setShowValidEntries] = useState(false);
 
     const mismatchCount = auditReport?.mismatchCount ?? 0;
-    const fixDisabled = auditVisible && auditReport !== null && mismatchCount === 0;
+    const fixDisabled = mismatchCount === 0;
 
     return (
       <div id="territory-classification-bar" className="territory-class-bar">
@@ -43,12 +43,14 @@ export const TerritoryClassificationOverlayBar = memo(
           >
             <div className="territory-audit-header">
               <div>
-                <strong>
+                <strong role="status">
                   {auditReport.totalDomains === 0
                     ? 'No domains to verify'
-                    : mismatchCount === 0
-                      ? `All ${auditReport.checkedDomains} checked domain${auditReport.checkedDomains === 1 ? '' : 's'} match ACKS II rules`
-                      : `${mismatchCount} of ${auditReport.checkedDomains} checked domain${auditReport.checkedDomains === 1 ? '' : 's'} mismatched`}
+                    : auditReport.checkedDomains === 0
+                      ? 'No domains with territory to check'
+                      : mismatchCount === 0
+                        ? `All ${auditReport.checkedDomains} checked domain${auditReport.checkedDomains === 1 ? '' : 's'} match ACKS II rules`
+                        : `${mismatchCount} of ${auditReport.checkedDomains} checked domain${auditReport.checkedDomains === 1 ? '' : 's'} mismatched`}
                 </strong>
                 <div className="territory-audit-sub">
                   {auditReport.qualifyingHubCount} Large Town/City hub
@@ -185,10 +187,11 @@ export const TerritoryClassificationOverlayBar = memo(
             id="fix-territory-tags-btn"
             type="button"
             className="btn btn-xs btn-primary"
+            title="Apply all suggested changes, including downgrades. Use Verify tags to review them first."
             disabled={fixDisabled}
             onClick={onFix}
           >
-            {auditVisible && mismatchCount > 0
+            {mismatchCount > 0
               ? `Fix ${mismatchCount} tag${mismatchCount === 1 ? '' : 's'}`
               : 'Fix tags'}
           </button>

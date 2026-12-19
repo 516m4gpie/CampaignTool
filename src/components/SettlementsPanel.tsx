@@ -15,7 +15,7 @@ import {
 } from '../geometry/hexGrid';
 import type { HexResolutionMiles } from '../campaign/hexData';
 import type { WorldEntityRef } from '../map/canvasRenderer';
-import type { DomainTerritoryPiece } from '../politics/domains';
+import { getEffectiveDomainClassification, type DomainTerritoryPiece } from '../politics/domains';
 import { SettlementBadges, SettlementScopePicker, type SettlementScopeProps } from './SettlementScope';
 import { SettlementInspector } from './SettlementInspector';
 import type { DemographicRulesConfig } from '../simulation/demographicTypes';
@@ -172,10 +172,12 @@ export const SettlementsPanel = memo(function SettlementsPanel({
       .filter((d) => !domainIds || domainIds.has(d.id))
       .map((dom) => {
         const ledger = domainEconomies.get(dom.id);
+        const classification = getEffectiveDomainClassification(dom);
         return {
           domain: dom,
           ledger,
-          perHexRate: MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP[dom.classification],
+          classification,
+          perHexRate: MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP[classification],
         };
       })
       .filter(
@@ -342,7 +344,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
             </div>
             {benchmarksExpanded && (
               <div className="stronghold-benchmark-list">
-                {domainBenchmarkRows.map(({ domain, ledger, perHexRate }) => {
+                {domainBenchmarkRows.map(({ domain, ledger, classification, perHexRate }) => {
                   if (!ledger) return null;
                   const meets = ledger.strongholdBenchmarkDeltaGp >= 0;
                   const assumedOnly =
@@ -374,7 +376,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
                         </span>
                       </div>
                       <div className="field-hint">
-                        {domain.classification} ({perHexRate.toLocaleString()} gp/hex ×{' '}
+                        {classification} ({perHexRate.toLocaleString()} gp/hex ×{' '}
                         {ledger.effectiveSixMileHexes.toFixed(2)} hex) · Settlements{' '}
                         {ledger.settlementStrongholdValueGp.toLocaleString()} gp
                         {ledger.domainExtraStrongholdValueGp > 0

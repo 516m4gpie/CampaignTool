@@ -64,6 +64,26 @@ export function polygonArea(poly: readonly Point[]): number {
   return Math.abs(signedPolygonArea(poly));
 }
 
+/** Area centroid of a clipped polygon. Repeated vertices contribute zero area. */
+export function polygonCentroid(poly: readonly Point[]): Point {
+  const origin = poly[0];
+  if (!origin) return { x: 0, y: 0 };
+  // Triangulate relative to a local origin to avoid large map-coordinate products.
+  let weight = 0;
+  let x = 0;
+  let y = 0;
+  for (let i = 1; i + 1 < poly.length; i++) {
+    const a = poly[i]!;
+    const b = poly[i + 1]!;
+    const area2 = (a.x - origin.x) * (b.y - origin.y) - (a.y - origin.y) * (b.x - origin.x);
+    weight += area2;
+    x += (origin.x + a.x + b.x) * area2;
+    y += (origin.y + a.y + b.y) * area2;
+  }
+  if (Math.abs(weight) <= EPSILON) return { ...origin };
+  return { x: x / (3 * weight), y: y / (3 * weight) };
+}
+
 function ensurePositiveWinding(poly: readonly Point[]): Point[] {
   if (signedPolygonArea(poly) >= 0) {
     return poly.slice();

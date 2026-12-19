@@ -17,6 +17,8 @@ import {
   type DomainTerritoryPiece,
 } from '../src/politics/domains';
 import { computeFeudalRealmNetwork } from '../src/politics/rulers';
+import { findIntersectingHexes } from '../src/geometry/multiscale';
+import { cell } from './fixtures';
 import {
   applyTerritoryClassificationFixes,
   auditTerritoryClassifications,
@@ -120,6 +122,91 @@ function makeDemoSummary(
 }
 
 describe('ACKS II territory classifications, JJ p. 71 coastal sea, and Verify/Fix audit', () => {
+  it('uses the area centroid of a half-hex near the Civilized boundary', () => {
+    // The north half of a flat-top hex is a trapezoid. Its centroid is 4/9
+    // of the 3-mile height above the centerline, even with repeated vertices.
+    const territories = assignTerritoryPieces([], 'north', [
+      cell(6, 0, 0, { kind: 'half', axis: 'horizontal', side: 'negative' }),
+    ]);
+    const hub = makeSettlement('city', 'City', grid.originX, grid.originY + 46.8 * cal.pixelsPerMile, 625);
+    const [entry] = auditTerritoryClassifications({
+      domains: [makeDomain('north', 'North')], territories, settlements: [hub],
+      hexGridConfig: grid, calibration: cal,
+    }).entries;
+    expect(entry?.maxPieceDistanceToHubMiles).toBeCloseTo(46.8 + 4 / 3);
+    expect(entry?.expectedClassification).toBe('borderlands');
+  });
+
+  it('preserves a manual change made after the report was generated', () => {
+    const domain = makeDomain('march', 'March');
+    const report = auditTerritoryClassifications({
+      domains: [domain], territories: assignTerritoryPieces([], domain.id, [cell(6)]),
+      settlements: [], hexGridConfig: grid, calibration: cal,
+    });
+    expect(report.fixes[0]?.to).toBe('outlands');
+    const manual = { ...domain, classification: 'borderlands' as const };
+    const result = applyTerritoryClassificationFixes([manual], report);
+    expect(result.changedCount).toBe(0);
+    expect(result.domains[0]).toBe(manual);
+  });
+
+  it('counts civilized Transitional neighbors in the same realm, regardless of audit order', () => {
+    const capital = makeDomain('cap', 'Capital');
+    const vassal = (id: string) => makeDomain(id, id, {
+      domainType: 'transitional', classification: 'outlands', liegeDomainId: capital.id,
+    });
+    const domains = [vassal('far'), vassal('border'), vassal('near'), capital];
+    let territories = assignTerritoryPieces([], 'cap', [cell(6)]);
+    territories = assignTerritoryPieces(territories, 'near', [cell(6, 4)]);
+    territories = assignTerritoryPieces(territories, 'border', [cell(6, 12)]);
+    territories = assignTerritoryPieces(territories, 'far', [cell(6, 13)]);
+    const { x, y } = hexToImagePoint({ q: 0, r: 0 }, grid, cal);
+    const params = {
+      domains, territories, settlements: [makeSettlement('hub', 'Hub', x, y, 625)],
+      hexGridConfig: grid, calibration: cal,
+    };
+    const realmNetwork = computeFeudalRealmNetwork({ domains, rulers: [], directMetricsByDomainId: new Map() });
+    const report = auditTerritoryClassifications({ ...params, realmNetwork });
+    const expected = Object.fromEntries(report.entries.map(e => [e.domainId, e.expectedClassification]));
+    expect(expected).toEqual({ cap: 'civilized', near: 'civilized', border: 'borderlands', far: 'outlands' });
+    const fixed = applyTerritoryClassificationFixes(domains, report);
+    expect(auditTerritoryClassifications({ ...params, domains: fixed.domains.reverse() }).fixes).toEqual([]);
+  });
+
+  it('ignores a coarse claim completely replaced by finer owners in both the audit and overlay', () => {
+    const domains = [makeDomain('former', 'Former'), makeDomain('owner', 'Owner', { classification: 'outlands' })];
+    const coord = { q: 0, r: 0 };
+    const fine = findIntersectingHexes(coord, 6, 3, grid, cal).map(h => cell(3, h.coord.q, h.coord.r));
+    const territories = assignTerritoryPieces(assignTerritoryPieces([], 'former', [cell(6)]), 'owner', fine);
+    const params = { domains, territories, hexGridConfig: grid, calibration: cal };
+    const report = auditTerritoryClassifications({ ...params, settlements: [] });
+    expect(report.entries.find(e => e.domainId === 'former')?.status).toBe('unverifiable_no_territory');
+    expect(report.fixes).toEqual([]);
+    const layers = createEmptyMultiscaleLayers();
+    const index = createTerritoryClassificationIndex({ ...params, hexLayers: layers });
+    expect(evaluateHexTerritoryClassificationFast(coord, 6, layers, index, grid, cal).whole.domainId).toBe('owner');
+  });
+
+  it('keeps the same coastal distance at coincident map centers and retains Unsettled coastal sources', () => {
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi = updateHexRecords(layers.hexes6mi, [{ q: 2, r: 0 }, { q: 4, r: 0 }], r => ({ ...r, terrain: 'water' }));
+    const shore = makeDomain('coast', 'Coast', { classification: 'outlands' });
+    const territories = assignTerritoryPieces([], shore.id, [cell(6)]);
+    const params = { territories, hexLayers: layers, hexGridConfig: grid, calibration: cal };
+    const index = createTerritoryClassificationIndex({ ...params, domains: [shore] });
+    const coastal = evaluateHexTerritoryClassificationFast({ q: 2, r: 0 }, 6, layers, index, grid, cal);
+    expect(coastal.whole).toMatchObject({ classification: 'unsettled', source: 'sea_coastal', shoreDomainName: 'Coast' });
+    expect(coastal.whole.shoreDistanceMiles).toBeCloseTo(12);
+    const civilized = createTerritoryClassificationIndex({ ...params, domains: [makeDomain('coast', 'Coast')] });
+    for (const resolution of [6, 3, 1] as const) {
+      const sample = (miles: number) => evaluateHexTerritoryClassificationFast(
+        { q: miles / resolution, r: 0 }, resolution, layers, civilized, grid, cal,
+      ).whole;
+      expect(sample(12).shoreDistanceMiles).toBeCloseTo(12);
+      expect(sample(24)).toMatchObject({ classification: 'unsettled', source: 'sea_open' });
+    }
+  });
+
   it('treats unclaimed hexes as always Unsettled even when marked HexRecord.civilized and adjacent to a Metropolis', () => {
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi = updateHexRecords(layers.hexes6mi, [{ q: 0, r: 0 }, { q: 1, r: 0 }], (r) =>

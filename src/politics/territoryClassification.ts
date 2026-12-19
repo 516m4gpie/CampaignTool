@@ -18,6 +18,7 @@ import {
 import {
   getHexPartPolygon,
   isPointInConvexPolygon,
+  polygonCentroid,
   type HexHalfSide,
   type HexSplitAxis,
 } from '../geometry/polygonIntersection';
@@ -25,16 +26,22 @@ import type { Point } from '../map/viewport';
 import type { DomainDemographicSummary } from '../simulation/demographicTypes';
 import {
   computeDomainSummaries,
+  computeEffectivePieceAreas,
   findDirectDomainAtPoint,
+  getEffectiveDomainClassification,
   getEffectiveDomainType,
   getSettlementDirectDomain,
+  getTerritoryPiecePolygon,
   type DomainClassification,
   type DomainRecord,
   type DomainSummary,
   type DomainTerritoryPiece,
+  type EffectivePieceArea,
 } from './domains';
 import type { DomainType } from './politicsTypes';
-import type { DomainBaseMoraleBreakdown, FeudalRealmNetwork } from './rulers';
+import { computeFeudalRealmNetwork, type DomainBaseMoraleBreakdown, type FeudalRealmNetwork } from './rulers';
+
+export { getEffectiveDomainClassification } from './domains';
 
 // ---------------------------------------------------------------------------
 // ACKS II Territory Classifications (RR pp. 337–340, 353–355; JJ pp. 41–44, 69, 71–73, 209–210)
@@ -150,12 +157,6 @@ export const TERRITORY_CLASSIFICATION_BY_ID: Record<
   TERRITORY_CLASSIFICATION_CATALOG.map((item) => [item.id, item]),
 ) as Record<TerritoryClassification, TerritoryClassificationMeta>;
 
-export function getEffectiveDomainClassification(
-  domain: Pick<DomainRecord, 'classification' | 'domainType' | 'isDwarvenDomain'>,
-): DomainClassification {
-  return getEffectiveDomainType(domain) === 'barbarian' ? 'outlands' : domain.classification;
-}
-
 export function stepDownTerritoryClassification(
   cls: TerritoryClassification,
 ): TerritoryClassification {
@@ -225,34 +226,17 @@ export function distancePointToConvexPolygonPx(point: Point, polygon: readonly P
   return minDist;
 }
 
-function polygonCentroid(polygon: readonly Point[]): Point {
-  if (polygon.length === 0) return { x: 0, y: 0 };
-  let sx = 0;
-  let sy = 0;
-  for (const pt of polygon) {
-    sx += pt.x;
-    sy += pt.y;
-  }
-  return { x: sx / polygon.length, y: sy / polygon.length };
-}
-
-function getPiecePolygonAndCentroid(
-  piece: DomainTerritoryPiece,
+// Finer owners may completely cover a stored coarser claim. Keep the claim in
+// the save, but do not use it as land, shore or a distance target.
+function effectiveTerritories(
+  territories: readonly DomainTerritoryPiece[],
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
-): { polygon: Point[]; centroid: Point } {
-  const cfg = gridConfigForResolution(baseConfig, piece.resolution);
-  const coord: AxialCoord = { q: piece.q, r: piece.r };
-  const center = hexToImagePoint(coord, cfg, calibration);
-  const fullVerts = getHexVertices(coord, cfg, calibration);
-  if (piece.part.kind === 'full') {
-    return { polygon: fullVerts, centroid: center };
-  }
-  const poly = getHexPartPolygon(fullVerts, center, piece.part);
-  if (poly.length < 3) {
-    return { polygon: fullVerts, centroid: center };
-  }
-  return { polygon: poly, centroid: polygonCentroid(poly) };
+  pieceAreas?: ReadonlyMap<string, EffectivePieceArea>,
+): readonly DomainTerritoryPiece[] {
+  if (!territories.some(p => p.resolution !== territories[0]?.resolution)) return territories;
+  const areas = pieceAreas ?? computeEffectivePieceAreas(territories, baseConfig, calibration);
+  return territories.filter(p => (areas.get(p.id)?.effectiveSixMileHexes ?? 0) > 1e-8);
 }
 
 function distanceMiles(a: Point, b: Point, pixelsPerMile: number): number {
@@ -331,6 +315,7 @@ export function auditTerritoryClassifications(params: {
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
   realmNetwork?: FeudalRealmNetwork;
+  pieceAreas?: ReadonlyMap<string, EffectivePieceArea>;
   domainSummaries?: ReadonlyMap<string, DomainSummary>;
   domainDemographics?: ReadonlyMap<string, DomainDemographicSummary>;
   domainBaseMorale?: ReadonlyMap<string, DomainBaseMoraleBreakdown>;
@@ -338,17 +323,18 @@ export function auditTerritoryClassifications(params: {
 }): TerritoryClassificationAuditReport {
   const {
     domains,
-    territories,
+    territories: storedTerritories,
     settlements,
     hexGridConfig,
     calibration,
-    realmNetwork,
+    realmNetwork = computeFeudalRealmNetwork({ domains, rulers: [], directMetricsByDomainId: new Map() }),
     domainSummaries,
     domainDemographics,
     domainBaseMorale,
     options,
   } = params;
   const includeAdvancement = options?.includePopulationAdvancement === true;
+  const territories = effectiveTerritories(storedTerritories, hexGridConfig, calibration, params.pieceAreas);
   const ppm = calibration.pixelsPerMile;
   const validDomainIds = new Set(domains.map((d) => d.id));
   const resolvedSummaries = includeAdvancement
@@ -358,13 +344,15 @@ export function auditTerritoryClassifications(params: {
 
   const sovereignOf = (domainId: string | null): string | null => {
     if (!domainId) return null;
-    return realmNetwork?.byDomainId.get(domainId)?.sovereignDomainId ?? domainId;
+    return realmNetwork.byDomainId.get(domainId)?.sovereignDomainId ?? domainId;
   };
 
   // 1. Index territory piece centroids per domain
   const pieceCentroidsByDomain = new Map<string, Point[]>();
   for (const piece of territories) {
-    const { centroid } = getPiecePolygonAndCentroid(piece, hexGridConfig, calibration);
+    const centroid = piece.part.kind === 'full'
+      ? hexToImagePoint(piece, gridConfigForResolution(hexGridConfig, piece.resolution), calibration)
+      : polygonCentroid(getTerritoryPiecePolygon(piece, hexGridConfig, calibration));
     let list = pieceCentroidsByDomain.get(piece.domainId);
     if (!list) {
       list = [];
@@ -410,7 +398,7 @@ export function auditTerritoryClassifications(params: {
 
   const measurePiecesToHubs = (
     centroids: readonly Point[],
-    hubs: readonly QualifyingHub[],
+    hubs: readonly (Point & { name: string })[],
   ): { maxDistMiles: number | null; limitingHubName: string | null } => {
     if (centroids.length === 0 || hubs.length === 0) {
       return { maxDistMiles: null, limitingHubName: null };
@@ -438,43 +426,13 @@ export function auditTerritoryClassifications(params: {
     };
   };
 
-  const measurePiecesToPoints = (
-    centroids: readonly Point[],
-    targets: readonly { x: number; y: number; label: string }[],
-  ): { maxDistMiles: number | null; limitingLabel: string | null } => {
-    if (centroids.length === 0 || targets.length === 0) {
-      return { maxDistMiles: null, limitingLabel: null };
-    }
-    let maxMinDist = -1;
-    let limitingLabel: string | null = null;
-    for (const pt of centroids) {
-      let bestDist = Number.POSITIVE_INFINITY;
-      let bestLabel: string | null = null;
-      for (const target of targets) {
-        const d = distanceMiles(pt, target, ppm);
-        if (d < bestDist) {
-          bestDist = d;
-          bestLabel = target.label;
-        }
-      }
-      if (bestDist > maxMinDist) {
-        maxMinDist = bestDist;
-        limitingLabel = bestLabel;
-      }
-    }
-    return {
-      maxDistMiles: Number.isFinite(maxMinDist) && maxMinDist >= 0 ? maxMinDist : null,
-      limitingLabel,
-    };
-  };
-
   const entryByDomainId = new Map<string, DomainClassificationAuditEntry>();
-  const expectedByDomainId = new Map<string, DomainClassification>();
+  const pendingTransitional: DomainRecord[] = [];
 
-  // Pass 1: Non-transitional domains (regular, barbarian, dwarven, elven)
+  // Determine every Civilized domain first. A Transitional neighbor can
+  // qualify as Civilized independently of the 48-mile Borderlands test.
   for (const domain of domains) {
     const domainType = getEffectiveDomainType(domain);
-    if (domainType === 'transitional') continue;
 
     const centroids = pieceCentroidsByDomain.get(domain.id) ?? [];
     const pieceCount = centroids.length;
@@ -482,7 +440,6 @@ export function auditTerritoryClassifications(params: {
     if (domainType === 'barbarian') {
       const expected: DomainClassification = 'outlands';
       const isCorrect = domain.classification === expected;
-      expectedByDomainId.set(domain.id, expected);
       entryByDomainId.set(domain.id, {
         domainId: domain.id,
         domainName: domain.name,
@@ -502,7 +459,6 @@ export function auditTerritoryClassifications(params: {
     }
 
     if (pieceCount === 0) {
-      expectedByDomainId.set(domain.id, domain.classification);
       entryByDomainId.set(domain.id, {
         domainId: domain.id,
         domainName: domain.name,
@@ -514,7 +470,33 @@ export function auditTerritoryClassifications(params: {
         pieceCount: 0,
         maxPieceDistanceToHubMiles: null,
         limitingHubName: null,
-        reason: 'No territory pieces painted; paint land to verify distance rules.',
+        reason: 'No effective territory remains to check. Paint land to verify distance rules.',
+      });
+      continue;
+    }
+
+    if (domainType === 'transitional') {
+      const realm = sovereignOf(domain.id);
+      const hubs = qualifyingHubs.filter(h => h.sovereignDomainId === realm);
+      const check = measurePiecesToHubs(centroids, hubs);
+      if (check.maxDistMiles === null ||
+          check.maxDistMiles > TRANSITIONAL_CIVILIZED_RADIUS_MILES + DISTANCE_EPSILON_MILES) {
+        pendingTransitional.push(domain);
+        continue;
+      }
+      const isCorrect = domain.classification === 'civilized';
+      entryByDomainId.set(domain.id, {
+        domainId: domain.id,
+        domainName: domain.name,
+        domainType,
+        currentClassification: domain.classification,
+        expectedClassification: 'civilized',
+        status: isCorrect ? 'ok' : 'mismatch',
+        isCorrect,
+        pieceCount,
+        maxPieceDistanceToHubMiles: check.maxDistMiles,
+        limitingHubName: check.limitingHubName,
+        reason: `Transitional (RR p. 354) · Farthest piece is ${check.maxDistMiles.toFixed(1)} mi from its nearest same-realm hub (${check.limitingHubName}, ≤ ${TRANSITIONAL_CIVILIZED_RADIUS_MILES} mi) → Civilized`,
       });
       continue;
     }
@@ -527,7 +509,7 @@ export function auditTerritoryClassifications(params: {
       distanceReason = `No Large Town/City (≥${LARGE_TOWN_MIN_FAMILIES} fam) on map → Outlands (RR p. 338)`;
     } else if (maxDistMiles <= CIVILIZED_HUB_RADIUS_MILES + DISTANCE_EPSILON_MILES) {
       distanceClass = 'civilized';
-      distanceReason = `All ${pieceCount} piece${pieceCount === 1 ? '' : 's'} within ${maxDistMiles.toFixed(1)} mi of ${limitingHubName} (≤ ${CIVILIZED_HUB_RADIUS_MILES} mi) → Civilized`;
+      distanceReason = `Farthest piece is ${maxDistMiles.toFixed(1)} mi from its nearest hub, ${limitingHubName} (≤ ${CIVILIZED_HUB_RADIUS_MILES} mi) → Civilized`;
     } else if (maxDistMiles <= BORDERLANDS_HUB_RADIUS_MILES + DISTANCE_EPSILON_MILES) {
       distanceClass = 'borderlands';
       distanceReason = `Farthest piece is ${maxDistMiles.toFixed(1)} mi from ${limitingHubName} (${CIVILIZED_HUB_RADIUS_MILES}–${BORDERLANDS_HUB_RADIUS_MILES} mi) → Borderlands`;
@@ -601,7 +583,6 @@ export function auditTerritoryClassifications(params: {
     }
 
     const isCorrect = domain.classification === expected;
-    expectedByDomainId.set(domain.id, expected);
     entryByDomainId.set(domain.id, {
       domainId: domain.id,
       domainName: domain.name,
@@ -617,97 +598,42 @@ export function auditTerritoryClassifications(params: {
     });
   }
 
-  // Pass 2: Transitional / Semi-Barbarian domains (RR p. 354)
-  for (const domain of domains) {
-    const domainType = getEffectiveDomainType(domain);
-    if (domainType !== 'transitional') continue;
-
-    const centroids = pieceCentroidsByDomain.get(domain.id) ?? [];
-    const pieceCount = centroids.length;
-
-    if (pieceCount === 0) {
-      expectedByDomainId.set(domain.id, domain.classification);
-      entryByDomainId.set(domain.id, {
-        domainId: domain.id,
-        domainName: domain.name,
-        domainType,
-        currentClassification: domain.classification,
-        expectedClassification: domain.classification,
-        status: 'unverifiable_no_territory',
-        isCorrect: true,
-        pieceCount: 0,
-        maxPieceDistanceToHubMiles: null,
-        limitingHubName: null,
-        reason: 'No territory pieces painted; paint land to verify Transitional rules (RR p. 354).',
-      });
-      continue;
-    }
-
-    const domSovId = sovereignOf(domain.id);
-    const sameRealmHubs = qualifyingHubs.filter(
-      (h) => h.sovereignDomainId !== null && h.sovereignDomainId === domSovId,
-    );
-
-    const hubCheck = measurePiecesToHubs(centroids, sameRealmHubs);
-
-    // Same-realm civilized areas (Pass 1 civilized domains + same-realm qualifying hubs)
-    const sameRealmCivTargets: { x: number; y: number; label: string }[] = sameRealmHubs.map(
-      (h) => ({ x: h.x, y: h.y, label: h.name }),
-    );
-    for (const other of domains) {
-      if (other.id === domain.id) continue;
-      if (getEffectiveDomainType(other) === 'transitional') continue;
-      if (sovereignOf(other.id) !== domSovId) continue;
-      if (expectedByDomainId.get(other.id) !== 'civilized') continue;
-      for (const pt of pieceCentroidsByDomain.get(other.id) ?? []) {
-        sameRealmCivTargets.push({ x: pt.x, y: pt.y, label: other.name });
-      }
-    }
-
-    let expected: DomainClassification;
-    let maxDistMiles: number | null = hubCheck.maxDistMiles;
-    let limitingHubName: string | null = hubCheck.limitingHubName;
-    let reason: string;
-
-    if (
-      hubCheck.maxDistMiles !== null &&
-      hubCheck.maxDistMiles <= TRANSITIONAL_CIVILIZED_RADIUS_MILES + DISTANCE_EPSILON_MILES
-    ) {
-      expected = 'civilized';
-      reason = `Transitional (RR p. 354): all ${pieceCount} piece${pieceCount === 1 ? '' : 's'} within ${hubCheck.maxDistMiles.toFixed(1)} mi of same-realm hub ${hubCheck.limitingHubName} (≤ ${TRANSITIONAL_CIVILIZED_RADIUS_MILES} mi) → Civilized`;
-    } else {
-      const civAreaCheck = measurePiecesToPoints(centroids, sameRealmCivTargets);
-      if (
-        civAreaCheck.maxDistMiles !== null &&
-        civAreaCheck.maxDistMiles <= TRANSITIONAL_BORDERLANDS_RADIUS_MILES + DISTANCE_EPSILON_MILES
-      ) {
-        expected = 'borderlands';
-        maxDistMiles = civAreaCheck.maxDistMiles;
-        limitingHubName = civAreaCheck.limitingLabel;
-        reason = `Transitional (RR p. 354): all ${pieceCount} piece${pieceCount === 1 ? '' : 's'} within ${civAreaCheck.maxDistMiles.toFixed(1)} mi of same-realm civilized area (${civAreaCheck.limitingLabel}, ≤ ${TRANSITIONAL_BORDERLANDS_RADIUS_MILES} mi) → Borderlands`;
-      } else {
-        expected = 'outlands';
-        if (civAreaCheck.maxDistMiles !== null) {
-          maxDistMiles = civAreaCheck.maxDistMiles;
-          limitingHubName = civAreaCheck.limitingLabel;
-          reason = `Transitional (RR p. 354): farthest piece is ${civAreaCheck.maxDistMiles.toFixed(1)} mi from same-realm civilized area (${civAreaCheck.limitingLabel}, > ${TRANSITIONAL_BORDERLANDS_RADIUS_MILES} mi) → Outlands`;
-        } else {
-          reason = `Transitional (RR p. 354): no same-realm Large Town/City or civilized area → Outlands`;
+  // Pass 2: only remaining Transitional domains need the broader area test.
+  // Cache a realm's targets once. Borderlands cannot extend this radius.
+  const targetsByRealm = new Map<string, (Point & { name: string })[]>();
+  for (const domain of pendingTransitional) {
+    const realm = sovereignOf(domain.id)!;
+    let targets = targetsByRealm.get(realm);
+    if (!targets) {
+      targets = qualifyingHubs.filter(h => h.sovereignDomainId === realm);
+      for (const other of domains) {
+        if (sovereignOf(other.id) !== realm ||
+            entryByDomainId.get(other.id)?.expectedClassification !== 'civilized') continue;
+        for (const pt of pieceCentroidsByDomain.get(other.id) ?? []) {
+          targets.push({ ...pt, name: other.name });
         }
       }
+      targetsByRealm.set(realm, targets);
     }
+    const centroids = pieceCentroidsByDomain.get(domain.id)!;
+    const { maxDistMiles, limitingHubName } = measurePiecesToHubs(centroids, targets);
+    const inRange = maxDistMiles !== null &&
+      maxDistMiles <= TRANSITIONAL_BORDERLANDS_RADIUS_MILES + DISTANCE_EPSILON_MILES;
+    const expected = inRange ? 'borderlands' : 'outlands';
+    const reason = maxDistMiles === null
+      ? 'Transitional (RR p. 354) · No same-realm Large Town/City or civilized area → Outlands'
+      : `Transitional (RR p. 354) · Farthest piece is ${maxDistMiles.toFixed(1)} mi from its nearest same-realm civilized area (${limitingHubName}, ${inRange ? '≤' : '>'} ${TRANSITIONAL_BORDERLANDS_RADIUS_MILES} mi) → ${TERRITORY_CLASSIFICATION_BY_ID[expected].label}`;
 
     const isCorrect = domain.classification === expected;
-    expectedByDomainId.set(domain.id, expected);
     entryByDomainId.set(domain.id, {
       domainId: domain.id,
       domainName: domain.name,
-      domainType,
+      domainType: 'transitional',
       currentClassification: domain.classification,
       expectedClassification: expected,
       status: isCorrect ? 'ok' : 'mismatch',
       isCorrect,
-      pieceCount,
+      pieceCount: centroids.length,
       maxPieceDistanceToHubMiles: maxDistMiles,
       limitingHubName,
       reason,
@@ -783,10 +709,10 @@ export function applyTerritoryClassificationFixes(
   const applied: DomainClassificationFix[] = [];
   const nextDomains = domains.map((d) => {
     const fix = fixById.get(d.id);
-    if (!fix || d.classification === fix.to) {
+    if (!fix || d.classification !== fix.from || d.classification === fix.to) {
       return d;
     }
-    applied.push({ ...fix, from: d.classification });
+    applied.push(fix);
     return {
       ...d,
       classification: fix.to,
@@ -835,6 +761,7 @@ interface IndexedShorePiece {
   domainId: string;
   domainName: string;
   classification: DomainClassification;
+  halfWidthMiles: number;
   polygon: Point[];
   minX: number;
   minY: number;
@@ -862,6 +789,7 @@ function bucketKey(bx: number, by: number): string {
 export function createTerritoryClassificationIndex(params: {
   domains: readonly DomainRecord[];
   territories: readonly DomainTerritoryPiece[];
+  pieceAreas?: ReadonlyMap<string, EffectivePieceArea>;
   hexLayers: MultiscaleHexLayers;
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
@@ -869,13 +797,14 @@ export function createTerritoryClassificationIndex(params: {
 }): TerritoryClassificationIndex {
   const {
     domains,
-    territories,
+    territories: storedTerritories,
     hexLayers,
     hexGridConfig,
     calibration,
     mismatchedDomainIds = new Set<string>(),
   } = params;
 
+  const territories = effectiveTerritories(storedTerritories, hexGridConfig, calibration, params.pieceAreas);
   const domainById = new Map<string, DomainRecord>();
   const effectiveClassByDomainId = new Map<string, DomainClassification>();
   for (const d of domains) {
@@ -911,7 +840,7 @@ export function createTerritoryClassificationIndex(params: {
       continue;
     }
 
-    const { polygon } = getPiecePolygonAndCentroid(piece, hexGridConfig, calibration);
+    const polygon = getTerritoryPiecePolygon(piece, hexGridConfig, calibration);
     if (polygon.length < 3) continue;
 
     let minX = Number.POSITIVE_INFINITY;
@@ -930,6 +859,7 @@ export function createTerritoryClassificationIndex(params: {
       domainId: dom.id,
       domainName: dom.name,
       classification: effectiveClassByDomainId.get(dom.id) ?? dom.classification,
+      halfWidthMiles: piece.resolution / 2,
       polygon,
       minX,
       minY,
@@ -1034,8 +964,7 @@ export function evaluateHexTerritoryClassificationFast(
     const bx = Math.floor(center.x / index.seaCellSizePx);
     const by = Math.floor(center.y / index.seaCellSizePx);
     const seen = new Set<string>();
-    const halfHexMiles = activeResolution / 2;
-    const maxEdgeDistPx = (SEA_STEP_DOWN_MAX_MILES - halfHexMiles + DISTANCE_EPSILON_MILES) * ppm;
+    const maxEdgeDistPx = SEA_STEP_DOWN_MAX_MILES * ppm;
 
     let bestClass: TerritoryClassification = 'unsettled';
     let bestRank = 0;
@@ -1058,21 +987,17 @@ export function evaluateHexTerritoryClassificationFast(
           }
 
           const edgeDistPx = distancePointToConvexPolygonPx(center, shore.polygon);
-          const shoreDistMiles = edgeDistPx / ppm + halfHexMiles;
-
-          let candidate: TerritoryClassification;
-          if (shoreDistMiles <= SEA_SAME_CLASS_MAX_MILES + DISTANCE_EPSILON_MILES) {
-            candidate = shore.classification;
-          } else if (shoreDistMiles < SEA_STEP_DOWN_MAX_MILES - DISTANCE_EPSILON_MILES) {
-            candidate = stepDownTerritoryClassification(shore.classification);
-          } else {
-            candidate = 'unsettled';
-          }
+          // Measure from the shore's own hex, independent of the displayed grid.
+          const shoreDistMiles = edgeDistPx / ppm + shore.halfWidthMiles;
+          if (shoreDistMiles >= SEA_STEP_DOWN_MAX_MILES - DISTANCE_EPSILON_MILES) continue;
+          const candidate = shoreDistMiles <= SEA_SAME_CLASS_MAX_MILES + DISTANCE_EPSILON_MILES
+            ? shore.classification
+            : stepDownTerritoryClassification(shore.classification);
 
           const rank = TERRITORY_CLASSIFICATION_BY_ID[candidate].rank;
           if (
             rank > bestRank ||
-            (rank === bestRank && rank > 0 && shoreDistMiles < bestDistMiles)
+            (rank === bestRank && shoreDistMiles < bestDistMiles)
           ) {
             bestClass = candidate;
             bestRank = rank;
@@ -1083,7 +1008,7 @@ export function evaluateHexTerritoryClassificationFast(
       }
     }
 
-    if (bestClass !== 'unsettled') {
+    if (Number.isFinite(bestDistMiles)) {
       return {
         whole: {
           classification: bestClass,

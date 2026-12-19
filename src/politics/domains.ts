@@ -1127,6 +1127,7 @@ export function computeDomainSummaries(
   features: readonly GeoFeatureRecord[],
   baseConfig: HexGridConfig,
   calibration: ScaleCalibration,
+  pieceAreas: ReadonlyMap<string, EffectivePieceArea> = computeEffectivePieceAreas(territories, baseConfig, calibration),
 ): Map<string, DomainSummary> {
   const summaries = new Map<string, DomainSummary>();
   const validDomainIds = new Set<string>();
@@ -1150,8 +1151,6 @@ export function computeDomainSummaries(
     });
     centroidAccum.set(domain.id, { wx: 0, wy: 0, w: 0 });
   }
-
-  const pieceAreas = computeEffectivePieceAreas(territories, baseConfig, calibration);
 
   for (const piece of territories) {
     const summary = summaries.get(piece.domainId);
@@ -1510,6 +1509,13 @@ export function getEffectiveDomainType(
     return 'dwarven';
   }
   return 'regular';
+}
+
+/** A clanhold is Outlands even if its stored tag has not been corrected yet (RR p. 353). */
+export function getEffectiveDomainClassification(
+  domain: Pick<DomainRecord, 'classification' | 'domainType' | 'isDwarvenDomain'>,
+): DomainClassification {
+  return getEffectiveDomainType(domain) === 'barbarian' ? 'outlands' : domain.classification;
 }
 
 export function sanitizeDomainSenateConfig(

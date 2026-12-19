@@ -720,7 +720,7 @@ export const DomainsPanel = memo(function DomainsPanel({
                   onChange={(e) => onToggleAutoEnableUncivilized(e.target.checked)}
                 />
                 <span>
-                  Auto-enable domains on non-civilized hexes (for wilderness / orc realms)
+                  Auto-enable domains when assigning disabled hexes
                 </span>
               </label>
 

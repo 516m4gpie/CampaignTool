@@ -10,6 +10,7 @@ import * as gridDetector from '../../src/geometry/gridDetector';
 import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../../src/geometry/hexGrid';
 import * as imageLoader from '../../src/map/imageLoader';
 import { type LoadedMapImage } from '../../src/map/imageLoader';
+import { renderMapViewport } from '../../src/map/canvasRenderer';
 import { mapImageStore, type MapImageInfo } from '../../src/persistence/mapImageStore';
 import {
   CAMPAIGN_STORAGE_KEY,
@@ -18,7 +19,7 @@ import {
   serializeCampaignDocument,
 } from '../../src/persistence/campaignFile';
 import { asymmetricHoldings, cell, eastHalf, makeDomain, makeSettlement, westHalf } from '../fixtures';
-import { assignTerritoryPieces } from '../../src/politics/domains';
+import { assignTerritoryPieces, buildDomainRenderGeometry } from '../../src/politics/domains';
 import { createDefaultRulerRecord } from '../../src/politics/rulers';
 import { computeRegionalDemographicsSummary } from '../../src/simulation/demographics';
 import { createDefaultHexDemographics, createDefaultRuralProfile } from '../../src/simulation/demographicTypes';
@@ -130,6 +131,32 @@ afterEach(() => {
 });
 
 describe('map gestures', () => {
+  it('keeps a single-hex domain name from covering its encounter badge with borders on', () => {
+    const ctx = createMockCanvas2dContext();
+    const labels: Array<{ label: string; y: number }> = [];
+    ctx.fillText = (label, _x, y) => labels.push({ label, y });
+    const config = ARRAT_DEFAULT_HEX_GRID;
+    const calibration = ARRAT_DEFAULT_CALIBRATION;
+    const geometries = buildDomainRenderGeometry(
+      [makeDomain('a', 'March')], assignTerritoryPieces([], 'a', [cell(6)]), config, calibration,
+    );
+    const size = { width: 800, height: 600 };
+    renderMapViewport({
+      ctx, viewportSize: size, image: document.createElement('canvas'), imageSize: size,
+      viewport: { offsetX: 0, offsetY: 0, scale: 1 }, devicePixelRatio: 1,
+      domains: { geometries, showBorders: true },
+      hexGrid: {
+        config, calibration, activeResolution: 6, overlayMode: 'territory_classification',
+        sampleOverlayTerritoryClassification: ({ q, r }) => q || r ? null : {
+          whole: { classification: 'civilized', source: 'domain', isWater: false, isMismatched: true },
+        },
+      },
+    });
+    const badge = labels.find(l => l.label.startsWith('CIV'))!;
+    const name = labels.find(l => l.label === 'MARCH')!;
+    expect(Math.abs(badge.y - name.y)).toBeGreaterThan(16);
+  });
+
   function makeSampleMap(): LoadedMapImage {
     const canvas = document.createElement('canvas');
     canvas.width = 1000;
@@ -2027,6 +2054,71 @@ describe('campaign sessions', () => {
     else expect(saved.grid.orientation).toBe(orientation);
   });
 
+  it('shows the encounter roll, rarity and rest frequency separately for each side of a split hex', async () => {
+    const doc = campaign();
+    doc.domains.push(makeDomain('b', 'March', { classification: 'outlands' }));
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'b', [cell(6, 0, 0, eastHalf)]);
+    start(doc);
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+    const inspector = await waitForControl('hex-territory-class-section');
+    const rolls = inspector.querySelectorAll('.metrics-summary');
+    expect(rolls).toHaveLength(2);
+    expect(inspector.textContent).toContain('West (left)');
+    expect(rolls[0]?.textContent).toContain('Col 2');
+    expect(rolls[0]?.textContent).toContain('1 / 7 nights');
+    expect(inspector.textContent).toContain('East (right)');
+    expect(rolls[1]?.textContent).toContain('Col 4');
+    expect(rolls[1]?.textContent).toContain('20 Very Rare');
+    expect(rolls[1]?.textContent).toContain('1 / 12 hours');
+  });
+
+  it('shows the same Outlands benchmark and rate for a clanhold with a stale Civilized tag', async () => {
+    const doc = campaign();
+    doc.domains[0]!.domainType = 'barbarian';
+    start(doc);
+    await openDrawer('open-settlements-panel-btn');
+    const row = document.querySelector('.stronghold-benchmark-row');
+    expect(row?.textContent).toContain('30,000 gp');
+    expect(row?.textContent).toContain('outlands (30,000 gp/hex');
+  });
+
+  it('logs separate tag fixes on the same day and undoes and redoes each with its chronicle entry', async () => {
+    const doc = campaign();
+    doc.campaignClock.autoLogEditsInCampaignMode = true;
+    doc.domains[0]!.currentMoraleScore = 1;
+    doc.hexes6mi['0,0']!.demographics = createDefaultHexDemographics(925);
+    doc.domainTerritories = assignTerritoryPieces([], 'a', Array.from({ length: 5 }, (_, q) => cell(6, q)));
+    start(doc);
+    fireEvent.change(input('overlay-mode-select'), { target: { value: 'territory_classification' } });
+    fireEvent.click(input('fix-territory-tags-btn'));
+    const first = flush();
+    expect(first.domains[0]?.classification).toBe('outlands');
+    fireEvent.click(input('territory-audit-advancement-checkbox'));
+    fireEvent.click(input('fix-territory-tags-btn'));
+    const second = flush();
+    expect(second.domains[0]?.classification).toBe('borderlands');
+    expect(second.campaignClock.events).toHaveLength(2);
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush().campaignClock.events).toEqual(first.campaignClock.events);
+    fireEvent.click(input('topbar-redo-btn'));
+    expect(flush().campaignClock.events).toEqual(second.campaignClock.events);
+    await load(serializeCampaignDocument(campaign('Other')));
+    expect(input('territory-audit-advancement-checkbox').checked).toBe(false);
+    expect(input('territory-audit-results')).toBeNull();
+  });
+
+  it('reports an entirely landless campaign as unchecked and leaves its history alone', () => {
+    const doc = campaign();
+    doc.domainTerritories = [];
+    start(doc);
+    fireEvent.change(input('overlay-mode-select'), { target: { value: 'territory_classification' } });
+    fireEvent.click(input('verify-territory-tags-btn'));
+    expect(input('territory-audit-results').textContent).toContain('No domains with territory to check');
+    expect(input('fix-territory-tags-btn').disabled).toBe(true);
+    expect(input('topbar-undo-btn').disabled).toBe(true);
+  });
+
   it('switches to Territory Class map mode, verifies mismatches, fixes them atomically with undo, and keeps Settled labels distinct', async () => {
     const doc = campaign('Territory Audit');
     // Default domain 'a' is at (0,0) with classification 'civilized', and no Large Town >=625 fam exists -> should be Outlands
@@ -2118,5 +2210,16 @@ describe('campaign sessions', () => {
     expect(document.getElementById('ledger-stronghold-box')?.textContent).toContain('Assumed min built');
     const saved = flush();
     expect(saved.domains[0]?.fiscal?.assumeMinimumStrongholdBuilt).toBe(true);
+    await load(serializeCampaignDocument(saved));
+    if (!input('toggle-domain-fiscal-settings-btn')) await openDrawer('open-domains-panel-btn');
+    fireEvent.click(await waitForControl('toggle-domain-fiscal-settings-btn'));
+    const ratesToggle = await waitForControl('fiscal-assume-min-stronghold-checkbox');
+    expect(ratesToggle.checked).toBe(true);
+    fireEvent.click(ratesToggle);
+    expect(input('ledger-assume-min-stronghold-checkbox').checked).toBe(false);
+    expect(input('ledger-stronghold-box').textContent).toContain('−15,000 gp');
+    expect(flush().domains[0]?.fiscal?.assumeMinimumStrongholdBuilt).toBeUndefined();
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(ratesToggle.checked).toBe(true);
   });
 });

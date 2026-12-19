@@ -34,6 +34,7 @@ import {
   findDirectDomainAtPoint,
   getDirectTerritoriesInHex,
   getDomainMapCached,
+  getEffectiveDomainClassification,
   getEffectiveDomainType,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
@@ -1544,10 +1545,8 @@ export function computeDomainFiscalState(params: {
     );
     const assumeMinimumStrongholdBuilt = fiscal.assumeMinimumStrongholdBuilt === true;
     const effectiveSixMileHexes = normalizeZero(acc.effectiveSixMileHexes);
-    const effectiveClassForBenchmark =
-      getEffectiveDomainType(domain) === 'barbarian' ? 'outlands' : domain.classification;
     const minimumStrongholdValueGp = computeMinimumStrongholdValueGp(
-      effectiveClassForBenchmark,
+      getEffectiveDomainClassification(domain),
       effectiveSixMileHexes,
     );
     const rawStrongholdDeltaGp = normalizeZero(

@@ -196,7 +196,7 @@ export function SingleHexFeatureGenerator({
       {mode === 'stock_hex' && plan.territoryClass !== 'unsettled' && (
         <div className="field-stack">
           <label className="field-label" htmlFor="hex-feature-gen-claimed-policy">
-            Settled hex scaling ({plan.territoryClass})
+            Claimed hex scaling ({plan.territoryClass})
           </label>
           <select
             id="hex-feature-gen-claimed-policy"
@@ -384,8 +384,8 @@ export function BulkOutlandsFeatureGenerator({
       </div>
 
       <p className="field-hint big-brush-intro">
-        Stocks non-civilized 6-mile hexes deterministically from seed. Civilized hexes and any hex
-        already holding features are never overwritten.
+        Stocks eligible 6-mile hexes from the seed. Skips hexes marked Settled, hexes in Civilized
+        domains and any hex that already has features.
       </p>
 
       <div className="field-stack">
@@ -433,7 +433,7 @@ export function BulkOutlandsFeatureGenerator({
 
       <div className="field-stack">
         <label className="field-label" htmlFor="bulk-feature-gen-claimed-policy">
-          Claimed non-civilized hexes
+          Borderlands and Outlands hexes
         </label>
         <select
           id="bulk-feature-gen-claimed-policy"
@@ -498,7 +498,7 @@ export function BulkOutlandsFeatureGenerator({
           </div>
           <div className="revenue-formula">
             Skipped: {plan.skippedExistingCount} existing-feature · {plan.skippedCivilizedCount}{' '}
-            civilized · {plan.skippedWaterCount} water
+            settled or Civilized · {plan.skippedWaterCount} water
             {plan.skippedClaimedCount > 0 ? ` · ${plan.skippedClaimedCount} claimed` : ''}
           </div>
         </div>

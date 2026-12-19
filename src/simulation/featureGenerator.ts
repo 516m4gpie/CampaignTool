@@ -1,8 +1,6 @@
 import {
-  createDefaultHexRecord,
   hexKey,
   normalizeTags,
-  type HexRecord,
   type HexResolutionMiles,
   type MultiscaleHexLayers,
   type TerrainType,
@@ -27,6 +25,7 @@ import type { Point, Size } from '../map/viewport';
 import { gridConfigForResolution, resolveHexAtResolution } from '../geometry/multiscale';
 import {
   findDirectDomainAtPoint,
+  getEffectiveDomainClassification,
   type DomainClassification,
   type DomainRecord,
   type DomainTerritoryPiece,
@@ -641,7 +640,6 @@ export function rollHexSlotCount(params: {
 function resolveHexStockingClass(
   coord: AxialCoord,
   resolution: HexResolutionMiles,
-  hexRecord: HexRecord,
   domains: readonly DomainRecord[],
   territories: readonly DomainTerritoryPiece[],
   baseConfig: HexGridConfig,
@@ -652,9 +650,10 @@ function resolveHexStockingClass(
   const hit = findDirectDomainAtPoint(center, territories, baseConfig, calibration);
   if (hit) {
     const dom = domains.find((d) => d.id === hit.domainId);
-    if (dom) return dom.classification;
+    if (dom) return getEffectiveDomainClassification(dom);
   }
-  return hexRecord.civilized ? 'civilized' : 'unsettled';
+  // The Settled flag protects cells during bulk generation, but grants no ownership.
+  return 'unsettled';
 }
 
 // Save files store marker positions to a tenth of a pixel. Test the final
@@ -807,7 +806,6 @@ export function planSingleHexFeatureGeneration(params: {
   const territoryClass = resolveHexStockingClass(
     coord,
     resolution,
-    resolved.record,
     domains,
     territories,
     baseConfig,
@@ -1102,10 +1100,6 @@ export function planBulkOutlandsFeatureGeneration(params: {
     const territoryClass = resolveHexStockingClass(
       coord,
       6,
-      rec ?? {
-        ...createDefaultHexRecord(coord),
-        terrain,
-      },
       domains,
       territories,
       baseConfig,

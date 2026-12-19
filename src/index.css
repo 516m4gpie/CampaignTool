@@ -2365,12 +2365,19 @@ body,
   align-items: flex-start;
   gap: 8px;
   max-width: calc(100% - 28px);
+  max-height: calc(100% - 24px);
   pointer-events: none;
+}
+
+.territory-class-bar ~ .status-toast {
+  bottom: auto;
+  top: 12px;
 }
 
 .territory-class-pill {
   position: static;
   max-width: 100%;
+  flex: none;
   pointer-events: auto;
   gap: 8px;
 }
@@ -2398,8 +2405,11 @@ body,
 
 .territory-audit-popover {
   pointer-events: auto;
-  width: min(560px, calc(100vw - 48px));
+  width: min(560px, 100%);
   max-height: 290px;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2464,6 +2474,7 @@ body,
 
 .territory-audit-diff {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }

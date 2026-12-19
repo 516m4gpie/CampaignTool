@@ -4,8 +4,8 @@ import type { Point } from '../map/viewport';
 import {
   DOMAIN_COLOR_PALETTE,
   canonicalEdgeKey,
+  getEffectiveDomainClassification,
   getEffectiveDomainType,
-  type DomainClassification,
   type DomainRecord,
   type DomainRenderGeometry,
 } from './domains';
@@ -850,8 +850,7 @@ export function evaluateDomainBaseMorale(params: {
   } = params;
 
   const domainType = getEffectiveDomainType(domain);
-  const effectiveClass: DomainClassification =
-    domainType === 'barbarian' ? 'outlands' : domain.classification;
+  const effectiveClass = getEffectiveDomainClassification(domain);
 
   const rulerCharismaMod = ruler
     ? getCharismaModifier(ruler.charisma, ruler.charismaModOverride)

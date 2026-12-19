@@ -1632,7 +1632,7 @@ export function WorldEntitiesOverviewSection({
                 className={`btn btn-xs${showBulkGen ? ' btn-toggled' : ''}`}
                 aria-expanded={showBulkGen}
                 onClick={() => setShowBulkGen((prev) => !prev)}
-                title="Seeded non-destructive bulk feature generation for outland (non-civilized) hexes"
+                title="Generate features on eligible unsettled hexes without replacing existing features"
               >
                 {showBulkGen ? 'Hide Generator' : 'Generate Outlands'}
               </button>

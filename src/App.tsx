@@ -132,6 +132,7 @@ import {
   assignTerritoryPieces,
   buildDomainRenderGeometry,
   computeDomainSummaries,
+  computeEffectivePieceAreas,
   findDirectDomainAtPoint,
   removeDomainCascade,
   unassignTerritoryPieces,
@@ -414,6 +415,10 @@ export function App() {
     [domains, domainTerritories, hexGridConfig, calibration],
   );
 
+  const pieceAreas = useMemo(
+    () => computeEffectivePieceAreas(domainTerritories, hexGridConfig, calibration),
+    [domainTerritories, hexGridConfig, calibration],
+  );
   const domainSummaries = useMemo(
     () =>
       computeDomainSummaries(
@@ -423,8 +428,9 @@ export function App() {
         features,
         hexGridConfig,
         calibration,
+        pieceAreas,
       ),
-    [domains, domainTerritories, settlements, features, hexGridConfig, calibration],
+    [domains, domainTerritories, settlements, features, hexGridConfig, calibration, pieceAreas],
   );
 
   const domainDemographics = useMemo(
@@ -694,8 +700,9 @@ export function App() {
     featureIndex,
   ]);
 
+  const territoryMode = overlayMode === 'territory_classification';
   const domainBaseMoraleById = useMemo(() => {
-    if (!territoryAuditAllowAdvancement) return undefined;
+    if (!territoryMode || !territoryAuditAllowAdvancement) return undefined;
     const domainById = new Map(domains.map((d) => [d.id, d]));
     const rulerById = new Map(rulers.map((r) => [r.id, r]));
     const map = new Map<string, ReturnType<typeof evaluateDomainBaseMorale>>();
@@ -721,6 +728,7 @@ export function App() {
     }
     return map;
   }, [
+    territoryMode,
     territoryAuditAllowAdvancement,
     domains,
     rulers,
@@ -731,11 +739,10 @@ export function App() {
   ]);
 
   const territoryAuditReport = useMemo(() => {
-    if (overlayMode !== 'territory_classification' && !territoryAuditVisible) {
-      return null;
-    }
+    if (!territoryMode) return null;
     return auditTerritoryClassifications({
       domains,
+      pieceAreas,
       territories: domainTerritories,
       settlements,
       hexGridConfig,
@@ -747,8 +754,8 @@ export function App() {
       options: { includePopulationAdvancement: territoryAuditAllowAdvancement },
     });
   }, [
-    overlayMode,
-    territoryAuditVisible,
+    territoryMode,
+    pieceAreas,
     domains,
     domainTerritories,
     settlements,
@@ -761,20 +768,22 @@ export function App() {
     territoryAuditAllowAdvancement,
   ]);
 
+  const needsTerritoryIndex = territoryMode || (panel === 'inspector' && selectedHexKeys.size === 1);
   const territoryClassificationIndex = useMemo(
-    () =>
-      createTerritoryClassificationIndex({
+    () => needsTerritoryIndex
+      ? createTerritoryClassificationIndex({
         domains,
+        pieceAreas,
         territories: domainTerritories,
         hexLayers,
         hexGridConfig,
         calibration,
-        mismatchedDomainIds:
-          territoryAuditVisible && territoryAuditReport
-            ? territoryAuditReport.mismatchedDomainIds
-            : undefined,
-      }),
+        mismatchedDomainIds: territoryAuditVisible ? territoryAuditReport?.mismatchedDomainIds : undefined,
+      })
+      : null,
     [
+      needsTerritoryIndex,
+      pieceAreas,
       domains,
       domainTerritories,
       hexLayers,
@@ -786,6 +795,7 @@ export function App() {
   );
 
   const sampleOverlayTerritoryClassification = useMemo(() => {
+    if (!territoryClassificationIndex) return undefined;
     const cache = new Map<
       string,
       ReturnType<typeof evaluateHexTerritoryClassificationFast>
@@ -1034,6 +1044,7 @@ export function App() {
     domainBrushRef.current = null;
     setSettlementScope({ kind: 'all' });
     setTerritoryAuditVisible(false);
+    setTerritoryAuditAllowAdvancement(false);
     setCampaignSessionId((id) => id + 1);
   }, [clearSectionRequest, invalidateDetections, cancelWrite, setAmbiguous, setChoice]);
 
@@ -3267,7 +3278,7 @@ export function App() {
       if (eligibleTargets.length === 0) {
         if (skippedCount > 0) {
           setStatusToast(
-            `Skipped ${skippedCount} non-civilized hex${skippedCount === 1 ? '' : 'es'} (domains disabled). Mark hexes Civilized or enable "Auto-enable domains on non-civilized hexes" in Domains.`,
+            `Skipped ${skippedCount} hex${skippedCount === 1 ? '' : 'es'} with domains disabled. Choose Allow domains in Territory or Auto-enable domains in Domains.`,
           );
         }
         return;
@@ -3335,7 +3346,7 @@ export function App() {
       setShowDomainBorders(true);
       if (skippedCount > 0) {
         setStatusToast(
-          `Assigned ${eligibleTargets.length} piece${eligibleTargets.length === 1 ? '' : 's'} (skipped ${skippedCount} non-civilized hex${skippedCount === 1 ? '' : 'es'}).`,
+          `Assigned ${eligibleTargets.length} piece${eligibleTargets.length === 1 ? '' : 's'} (skipped ${skippedCount} hex${skippedCount === 1 ? '' : 'es'} with domains disabled).`,
         );
       }
     },
@@ -3409,89 +3420,35 @@ export function App() {
     [domainSummaries],
   );
 
+  const handleSelectDomain = useCallback((id: string | null) => {
+    viewportRef.current?.cancelGesture();
+    setInteractionMode((mode) => mode === 'paint-domain' || mode === 'erase-domain' ? 'select' : mode);
+    setActiveDomainId(id);
+  }, []);
+
   const handleFocusAuditDomain = useCallback(
     (id: string) => {
-      setActiveDomainId(id);
+      handleSelectDomain(id);
       handleFocusDomain(id);
     },
-    [handleFocusDomain],
+    [handleSelectDomain, handleFocusDomain],
   );
 
   const handleVerifyTerritoryClassifications = useCallback(() => {
     setTerritoryAuditVisible(true);
-    const report = auditTerritoryClassifications({
-      domains,
-      territories: domainTerritories,
-      settlements,
-      hexGridConfig,
-      calibration,
-      realmNetwork: feudalRealmNetwork,
-      domainSummaries,
-      domainDemographics,
-      domainBaseMorale: domainBaseMoraleById,
-      options: { includePopulationAdvancement: territoryAuditAllowAdvancement },
-    });
-    if (report.totalDomains === 0) {
-      setStatusToast('No domains to verify. Unclaimed hexes are always Unsettled (RR p. 338).');
-    } else if (report.mismatchCount === 0) {
-      setStatusToast(
-        `Verified ${report.checkedDomains} domain${report.checkedDomains === 1 ? '' : 's'}: all classifications match ACKS II rules.`,
-      );
-    } else {
-      setStatusToast(
-        `Verified ${report.checkedDomains} domain${report.checkedDomains === 1 ? '' : 's'}: ${report.mismatchCount} mismatched.`,
-      );
-    }
-  }, [
-    domains,
-    domainTerritories,
-    settlements,
-    hexGridConfig,
-    calibration,
-    feudalRealmNetwork,
-    domainSummaries,
-    domainDemographics,
-    domainBaseMoraleById,
-    territoryAuditAllowAdvancement,
-  ]);
+  }, []);
 
   const handleFixTerritoryClassifications = useCallback(() => {
+    const report = territoryAuditReport;
+    if (!report) return;
     setTerritoryAuditVisible(true);
-    const present = worldPresentRef.current;
-    const previewReport = auditTerritoryClassifications({
-      domains: present.domains,
-      territories: present.domainTerritories,
-      settlements: present.settlements,
-      hexGridConfig,
-      calibration,
-      realmNetwork: feudalRealmNetworkRef.current,
-      domainSummaries,
-      domainDemographics,
-      domainBaseMorale: domainBaseMoraleById,
-      options: { includePopulationAdvancement: territoryAuditAllowAdvancement },
-    });
-    const previewResult = applyTerritoryClassificationFixes(present.domains, previewReport);
-    if (previewResult.changedCount === 0) {
-      setStatusToast('All checked domain classifications already match ACKS II rules.');
-      return;
-    }
+    if (!report.fixes.length) return;
+
+    // Apply the same report shown in the overlay. Each button click is a
+    // separate chronicle event, even for equal-sized batches on the same day.
     setWorldHistory((prev) => {
-      const report = auditTerritoryClassifications({
-        domains: prev.present.domains,
-        territories: prev.present.domainTerritories,
-        settlements: prev.present.settlements,
-        hexGridConfig,
-        calibration,
-        realmNetwork: feudalRealmNetworkRef.current,
-        domainSummaries,
-        domainDemographics,
-        domainBaseMorale: domainBaseMoraleById,
-        options: { includePopulationAdvancement: territoryAuditAllowAdvancement },
-      });
       const result = applyTerritoryClassificationFixes(prev.present.domains, report);
-      if (result.changedCount === 0) {
-        return prev;
-      }
+      if (!result.changedCount) return prev;
       const summaryDetails = result.changes
         .slice(0, 6)
         .map((c) => `${c.domainName}: ${c.from} → ${c.to}`)
@@ -3504,21 +3461,13 @@ export function App() {
           category: 'politics',
           title: `Fixed ${result.changedCount} territory classification${result.changedCount === 1 ? '' : 's'}`,
           details: `${summaryDetails}${suffix}`,
-          coalesceKey: `territory-class-fix:${result.changedCount}`,
         }),
       });
     });
     setStatusToast(
-      `Fixed ${previewResult.changedCount} domain classification${previewResult.changedCount === 1 ? '' : 's'}. Undo with Ctrl+Z.`,
+      `Fixed ${report.mismatchCount} domain classification${report.mismatchCount === 1 ? '' : 's'}. Undo with Ctrl+Z.`,
     );
-  }, [
-    hexGridConfig,
-    calibration,
-    domainSummaries,
-    domainDemographics,
-    domainBaseMoraleById,
-    territoryAuditAllowAdvancement,
-  ]);
+  }, [territoryAuditReport]);
 
   const handleFocusRealm = useCallback((rootId: string) => {
     const realms = overlayMode === 'political_realms' ? displayDomainGeometries
@@ -3561,12 +3510,6 @@ export function App() {
     },
     [selectedCoords, activeResolution, handleAssignDomainTargets],
   );
-
-  const handleSelectDomain = useCallback((id: string | null) => {
-    viewportRef.current?.cancelGesture();
-    setInteractionMode((mode) => mode === 'paint-domain' || mode === 'erase-domain' ? 'select' : mode);
-    setActiveDomainId(id);
-  }, []);
 
   const handleOpenSettlementRoster = useCallback((scope?: SettlementScope) => {
     if (scope) setSettlementScope(scope);

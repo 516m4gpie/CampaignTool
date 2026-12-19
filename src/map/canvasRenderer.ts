@@ -33,6 +33,7 @@ import {
 import {
   boxesOverlap,
   getHexPartPolygon,
+  polygonCentroid,
   type BoundingBox,
   type HexPartSelector,
   type HexSplitAxis,
@@ -172,6 +173,7 @@ const SHADOW_COLOR = 'rgba(0, 0, 0, 0.52)';
 const PIXEL_CRISP_SCALE_THRESHOLD = 3;
 export const MIN_SCREEN_HEX_PX_FOR_GRID = 7;
 const MIN_SCREEN_HEX_PX_FOR_LABELS = 44;
+const MIN_SCREEN_HEX_PX_FOR_CLASS_BADGE = 34;
 
 const CIVILIZED_FILL = 'rgba(216, 176, 88, 0.30)';
 const UNCIVILIZED_DOMAIN_FILL = 'rgba(196, 78, 66, 0.34)';
@@ -303,17 +305,25 @@ function getTerritoryClassOverlayStyle(cell: TerritoryClassificationCellSample):
   const meta = TERRITORY_CLASSIFICATION_BY_ID[cell.classification];
   const isCoastalSea = cell.source === 'sea_coastal';
   const label =
-    cell.classification === 'unsettled'
-      ? null
-      : isCoastalSea
-        ? `${meta.shortLabel}~`
-        : meta.shortLabel;
+    isCoastalSea ? `${meta.shortLabel}~`
+      : cell.classification === 'unsettled' ? null : meta.shortLabel;
   return {
     fill: cell.isWater ? meta.seaOverlayFill : meta.overlayFill,
     label,
     isCoastalSea,
     isMismatched: cell.isMismatched === true,
   };
+}
+
+/** Draw the dashes inside the cell so the later border stroke cannot hide them. */
+function strokeTerritoryMismatch(ctx: CanvasRenderingContext2D, screenFlatPx: number) {
+  ctx.save();
+  ctx.clip();
+  ctx.setLineDash([5, 3]);
+  ctx.strokeStyle = 'rgba(255, 214, 102, 0.94)';
+  ctx.lineWidth = Math.min(8, screenFlatPx * 0.4);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawHexGridLayer(
@@ -413,7 +423,8 @@ function drawHexGridLayer(
             pt: Point,
             fontSize: number,
           ) => {
-            if (!label || activeConfig.showCoordinates) return;
+            if (!label || (activeConfig.visible && activeConfig.showCoordinates &&
+                screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS)) return;
             ctx.save();
             ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
             ctx.textAlign = 'center';
@@ -444,24 +455,10 @@ function drawHexGridLayer(
               ctx.fillStyle = style.fill;
               ctx.fill();
               if (style.isMismatched) {
-                ctx.save();
-                ctx.setLineDash([4, 3]);
-                ctx.strokeStyle = 'rgba(255, 214, 102, 0.94)';
-                ctx.lineWidth = 1.8;
-                ctx.stroke();
-                ctx.restore();
+                strokeTerritoryMismatch(ctx, screenFlatPx);
               }
               if (style.label && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_LABELS) {
-                let cx = 0;
-                let cy = 0;
-                for (const pt of poly) {
-                  cx += pt.x;
-                  cy += pt.y;
-                }
-                const labelCenter = imageToScreen(
-                  { x: cx / poly.length, y: cy / poly.length },
-                  viewport,
-                );
+                const labelCenter = imageToScreen(polygonCentroid(poly), viewport);
                 drawClassBadge(style.label, labelCenter, 9);
               }
             }
@@ -473,12 +470,7 @@ function drawHexGridLayer(
             ctx.fillStyle = style.fill;
             ctx.fill();
             if (style.isMismatched) {
-              ctx.save();
-              ctx.setLineDash([5, 3]);
-              ctx.strokeStyle = 'rgba(255, 214, 102, 0.94)';
-              ctx.lineWidth = 1.9;
-              ctx.stroke();
-              ctx.restore();
+              strokeTerritoryMismatch(ctx, screenFlatPx);
             } else if (style.isCoastalSea) {
               ctx.save();
               ctx.setLineDash([3, 3]);
@@ -487,7 +479,7 @@ function drawHexGridLayer(
               ctx.stroke();
               ctx.restore();
             }
-            if (style.label && screenFlatPx >= 34) {
+            if (style.label && screenFlatPx >= MIN_SCREEN_HEX_PX_FOR_CLASS_BADGE) {
               const center = imageToScreen(
                 hexToImagePoint(coord, activeConfig, calibration),
                 viewport,
@@ -1445,6 +1437,7 @@ function drawDomainsLayer(
 ): void {
   const { geometries, showBorders, activeDomainId, brushPreview } = domainsState;
   const isPoliticalMode = isPoliticalOverlayMode(hexGrid?.overlayMode);
+  const isClassMode = hexGrid?.overlayMode === 'territory_classification';
   const shouldDrawDomains =
     geometries.length > 0 && (isPoliticalMode || showBorders || Boolean(brushPreview));
 
@@ -1474,7 +1467,8 @@ function drawDomainsLayer(
 
     // Pass 1: Political territory fills grouped by resolution (6-mi -> 3-mi -> 1-mi)
     // so finer enclaves render cleanly over coarser domains without visual bleeding.
-    for (const res of [6, 3, 1] as const) {
+    const fillResolutions = isClassMode ? [] : [6, 3, 1];
+    for (const res of fillResolutions) {
       for (const geom of visibleGeoms) {
         const isActive = geom.domain.id === activeDomainId;
         const fillAlpha = isPoliticalMode
@@ -1538,9 +1532,17 @@ function drawDomainsLayer(
 
     // Pass 3: Domain name labels at area-weighted centroids
     if (isPoliticalMode || showBorders) {
+      const classHexPx = isClassMode
+        ? hexGrid.activeResolution * hexGrid.calibration.pixelsPerMile * viewport.scale
+        : 0;
+      const hasClassBadges = classHexPx >= MIN_SCREEN_HEX_PX_FOR_CLASS_BADGE;
       for (const geom of geometries) {
         if (!geom.labelPoint || geom.polygons.length === 0) continue;
         const sp = imageToScreen(geom.labelPoint, viewport);
+        if (hasClassBadges) {
+          if (classHexPx < 64) continue;
+          sp.y += 20;
+        }
         if (
           sp.x < -120 ||
           sp.x > viewportSize.width + 120 ||

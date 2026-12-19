@@ -21,7 +21,7 @@ import {
   rollUniqueTerrainEncounter,
   rollValuableOrDangerousEncounter,
 } from '../src/simulation/featureGenerator';
-import { cell, geometry } from './fixtures';
+import { cell, geometry, makeDomain, makeHex } from './fixtures';
 
 const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
 const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
@@ -193,6 +193,23 @@ describe('generation tables', () => {
 });
 
 describe('map generation', () => {
+  it('uses the encounter class for single-hex rolls independently of the Settled flag', () => {
+    const hexLayers = createEmptyMultiscaleLayers();
+    hexLayers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: 'farmland', civilized: true });
+    const params = {
+      ...geometry, hexLayers, existingFeatures: [],
+      request: {
+        coord: { q: 0, r: 0 }, resolution: 6, seed: 'coast', mode: 'stock_hex',
+        includeLairs: true, claimedPolicy: 'jj_unclaimed_only',
+      } as const,
+      domains: [makeDomain('clan', 'Clan', { domainType: 'barbarian' })],
+    };
+    const unclaimed = planSingleHexFeatureGeneration({ ...params, territories: [] });
+    expect(unclaimed.territoryClass).toBe('unsettled');
+    const territories = assignTerritoryPieces([], 'clan', [cell(6)]);
+    expect(planSingleHexFeatureGeneration({ ...params, territories }).territoryClass).toBe('outlands');
+  });
+
   it('keeps seeded features within their source hex', () => {
     const layers = createEmptyMultiscaleLayers();
     layers.hexes6mi['2,3'] = { ...createDefaultHexRecord({ q: 2, r: 3 }), terrain: 'forest', civilized: false };
