@@ -95,6 +95,13 @@ import {
   sanitizeSimulationRules,
   type SimulationRulesConfig,
 } from '../simulation/moraleSimulation';
+import {
+  createDefaultMarketRules,
+  isDefaultMarketRules,
+  sanitizeMarketRules,
+  sanitizeSettlementMarketData,
+  type MarketRulesConfig,
+} from '../simulation/marketTypes';
 
 export const CAMPAIGN_SCHEMA_VERSION = 11;
 export const CAMPAIGN_STORAGE_KEY = 'c1028.campaign.v11';
@@ -154,6 +161,8 @@ export interface CampaignDocumentV11 {
   campaignClock: CampaignClockState;
   /** Stage 11 configurable monthly morale, independent city morale & growth simulation rules. */
   simulationRules: SimulationRulesConfig;
+  /** Stage 13a configurable ACKS II RAW & optional C1028 dynamic market rules (backfilled with defaults on older v11 saves). */
+  marketRules: MarketRulesConfig;
 }
 
 export type CampaignDocumentV10 = CampaignDocumentV11;
@@ -193,6 +202,7 @@ export function createInitialCampaignDocument(
       | 'miningRules'
       | 'campaignClock'
       | 'simulationRules'
+      | 'marketRules'
     >
   >,
 ): CampaignDocumentV11 {
@@ -238,6 +248,9 @@ export function createInitialCampaignDocument(
     simulationRules: overrides?.simulationRules
       ? sanitizeSimulationRules(overrides.simulationRules)
       : createDefaultSimulationRules(),
+    marketRules: overrides?.marketRules
+      ? sanitizeMarketRules(overrides.marketRules)
+      : createDefaultMarketRules(),
   };
 }
 
@@ -746,6 +759,7 @@ function sanitizeSettlements(
       typeof obj.currentMoraleScore === 'number' && Number.isFinite(obj.currentMoraleScore)
         ? Math.max(-4, Math.min(4, Math.round(obj.currentMoraleScore)))
         : null;
+    const market = sanitizeSettlementMarketData(obj.market);
 
     result.push({
       id: rawId,
@@ -779,6 +793,7 @@ function sanitizeSettlements(
       ...(monopolyRatePerFamilyGp > 0 ? { monopolyRatePerFamilyGp } : {}),
       ...(monopolyNotes.trim().length > 0 ? { monopolyNotes } : {}),
       ...(obj.pinnedInDomainBrush === true ? { pinnedInDomainBrush: true } : {}),
+      ...(market ? { market } : {}),
       tags: Array.isArray(obj.tags)
         ? normalizeTags(obj.tags.filter((t): t is string => typeof t === 'string'))
         : [],
@@ -1347,7 +1362,10 @@ export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCamp
   );
   const savedAt = doc.updatedAt || new Date().toISOString();
 
-  const normalized: CampaignDocument = {
+  const sanitizedMarketRules = sanitizeMarketRules(doc.marketRules);
+  const normalized: Omit<CampaignDocument, 'marketRules'> & {
+    marketRules?: MarketRulesConfig;
+  } = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
     campaignName: doc.campaignName.trim() || 'Arrat Campaign',
@@ -1378,6 +1396,7 @@ export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCamp
     miningRules: sanitizeMiningRules(doc.miningRules),
     campaignClock: sanitizeCampaignClockState(doc.campaignClock),
     simulationRules: sanitizeSimulationRules(doc.simulationRules),
+    ...(isDefaultMarketRules(sanitizedMarketRules) ? {} : { marketRules: sanitizedMarketRules }),
   };
 
   const json = `${JSON.stringify(normalized, null, 2)}\n`;
@@ -1529,6 +1548,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     version >= 9 ? sanitizeCampaignClockState(obj.campaignClock) : createDefaultCampaignClockState();
   const simulationRules =
     version >= 10 ? sanitizeSimulationRules(obj.simulationRules) : createDefaultSimulationRules();
+  const marketRules = sanitizeMarketRules(obj.marketRules);
 
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
@@ -1576,6 +1596,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     miningRules,
     campaignClock,
     simulationRules,
+    marketRules,
   };
 }
 

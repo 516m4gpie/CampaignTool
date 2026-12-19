@@ -3173,3 +3173,174 @@ body,
     overflow: auto;
   }
 }
+
+/* -------------------------------------------------------------------------
+ * Stage 13a: Settlement Markets, 29-Commodity Table & Overlay Bar
+ * ------------------------------------------------------------------------- */
+
+.settlement-market-box {
+  margin-top: 8px;
+}
+
+.settlement-market-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.market-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.market-dm-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-subtle);
+}
+
+.market-dm-pill--export {
+  background: rgba(22, 163, 74, 0.16);
+  border-color: rgba(74, 222, 128, 0.45);
+  color: #bbf7d0;
+}
+
+.market-dm-pill--shortage {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.market-ref-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(16, 20, 26, 0.72);
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--text-secondary);
+}
+
+.market-ref-grid strong {
+  color: var(--text-primary);
+}
+
+.market-catchment-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.market-warn-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(234, 179, 8, 0.18);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #fef08a;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.market-stone-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #e2e8f0;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.three-col-inputs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.market-filter-row {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.market-table-wrap {
+  max-height: 280px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: rgba(14, 17, 22, 0.78);
+}
+
+.market-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.market-table th {
+  position: sticky;
+  top: 0;
+  background: rgba(22, 26, 33, 0.96);
+  color: var(--text-secondary);
+  font-weight: 600;
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.market-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  vertical-align: middle;
+}
+
+.market-table .num-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.market-table .dm-cell {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.market-good-name {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.market-ovr-dot {
+  color: var(--accent-brass);
+  font-weight: 700;
+  margin-left: 2px;
+}
+
+.market-dm-select {
+  background: rgba(18, 22, 28, 0.92);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 1px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.market-overlay-select {
+  width: auto;
+  max-width: 220px;
+  padding: 2px 6px;
+  font-size: 11.5px;
+}

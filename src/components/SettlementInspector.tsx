@@ -1,16 +1,18 @@
 import type { SettlementRecord } from '../campaign/worldEntities';
 import type { AxialCoord } from '../geometry/hexGrid';
 import type { WorldEntityRef } from '../map/canvasRenderer';
+import type { SettlementMarketEvaluation } from '../simulation/markets';
 import type { SettlementInfo } from './SettlementScope';
 import { SettlementEditorCard, type SettlementCardProps } from './WorldEntitiesSection';
 
-interface InspectorProps extends Omit<SettlementCardProps, 'settlement' | 'derivedDomainName' | 'owningDomain'> {
+interface InspectorProps extends Omit<SettlementCardProps, 'settlement' | 'derivedDomainName' | 'owningDomain' | 'marketEvaluation'> {
   info: SettlementInfo;
+  marketEvaluations?: ReadonlyMap<string, SettlementMarketEvaluation>;
   onOpenDomain: (id: string) => void;
   onSetSeat: (domainId: string, seatId: string | null) => void;
 }
 
-export function SettlementInspector({ info, onOpenDomain, onSetSeat, ...editor }: InspectorProps) {
+export function SettlementInspector({ info, marketEvaluations, onOpenDomain, onSetSeat, ...editor }: InspectorProps) {
   const { settlement, seats, owningDomain, derivedDomainName, isOverride } = info;
   const isSeat = owningDomain?.seatSettlementId === settlement.id;
   const currentSeat = editor.allSettlements?.find((s) => s.id === owningDomain?.seatSettlementId);
@@ -42,7 +44,8 @@ export function SettlementInspector({ info, onOpenDomain, onSetSeat, ...editor }
         </div>
       )}
       <SettlementEditorCard {...editor} settlement={settlement} owningDomain={owningDomain}
-        derivedDomainName={derivedDomainName} />
+        derivedDomainName={derivedDomainName}
+        marketEvaluation={marketEvaluations?.get(settlement.id) ?? null} />
     </div>
   );
 }

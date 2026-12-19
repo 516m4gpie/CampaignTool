@@ -54,6 +54,8 @@ import {
   SingleHexFeatureGenerator,
 } from './FeatureGeneratorControls';
 import { STRONGHOLD_MAINTENANCE_RATE_MONTHLY } from '../simulation/economyTypes';
+import type { SettlementMarketEvaluation } from '../simulation/markets';
+import { SettlementMarketSection } from './MarketControls';
 import type { MapInteractionMode } from './MapViewport';
 
 // ---------------------------------------------------------------------------
@@ -419,6 +421,7 @@ export interface SettlementCardProps {
   owningDomain?: DomainRecord | null;
   derivedDomainName?: string | null;
   demographicRules?: DemographicRulesConfig;
+  marketEvaluation?: SettlementMarketEvaluation | null;
   onUpdate: (id: string, patch: Partial<SettlementRecord>) => void;
   onRedistributeUrbanWithinDomain?: (request: SettlementUrbanRedistributionRequest) => void;
   onDelete: (id: string) => void;
@@ -436,6 +439,7 @@ export function SettlementEditorCard({
   owningDomain = null,
   derivedDomainName = null,
   demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
+  marketEvaluation = null,
   onUpdate,
   onRedistributeUrbanWithinDomain,
   onDelete,
@@ -745,6 +749,13 @@ export function SettlementEditorCard({
       {/* Stage 10: Per-Settlement "Customize" Fiscal Overrides (RULES.md §3.6 & GM Spreadsheet) */}
       <SettlementCustomizeSection
         settlement={settlement}
+        onUpdate={onUpdate}
+      />
+
+      {/* Stage 13a: ACKS II Market Class Reference, 29 Commodities & Optional Dynamic Production */}
+      <SettlementMarketSection
+        settlement={settlement}
+        evaluation={marketEvaluation}
         onUpdate={onUpdate}
       />
 

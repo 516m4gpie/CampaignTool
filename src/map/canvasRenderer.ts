@@ -78,7 +78,12 @@ export type HexOverlayMode =
   | 'church_share'
   | 'land_value'
   | 'rural_revenue'
-  | 'mines';
+  | 'mines'
+  | 'market_dm';
+
+export interface HexOverlayMarketSample {
+  fill: string;
+}
 
 export interface HexOverlayDemographicResult {
   whole: HexOverlayDemographicSample;
@@ -113,6 +118,7 @@ export interface WorldEntitiesRenderState {
   selectedEntity?: WorldEntityRef | null;
   hoveredEntity?: WorldEntityRef | null;
   draggingEntity?: DraggingEntityPreview | null;
+  settlementMarketBadges?: ReadonlyMap<string, { label: string; color: string }>;
 }
 
 export interface DomainBrushPreview {
@@ -145,6 +151,7 @@ export interface HexGridRenderState {
   sampleOverlayTerritoryClassification?: (
     coord: AxialCoord,
   ) => HexOverlayTerritoryClassificationResult | null;
+  sampleOverlayMarket?: (coord: AxialCoord) => HexOverlayMarketSample | null;
 }
 
 export interface CalibrationMeasureOverlay {
@@ -348,6 +355,7 @@ function drawHexGridLayer(
     sampleOverlayDemographics,
     sampleOverlayEconomy,
     sampleOverlayTerritoryClassification,
+    sampleOverlayMarket,
   } = hexGrid;
 
   const activeConfig = gridConfigForResolution(baseConfig, activeResolution);
@@ -360,10 +368,12 @@ function drawHexGridLayer(
     overlayMode === 'land_value' || overlayMode === 'rural_revenue';
   const isMinesOverlay = overlayMode === 'mines';
   const isTerritoryClassOverlay = overlayMode === 'territory_classification';
+  const isMarketOverlay = overlayMode === 'market_dm';
   const hasOverlay =
     ((overlayMode === 'terrain' || overlayMode === 'civilization') &&
       layersHaveAnyData(hexLayers)) ||
     (isTerritoryClassOverlay && Boolean(sampleOverlayTerritoryClassification)) ||
+    (isMarketOverlay && Boolean(sampleOverlayMarket)) ||
     (isDemographicOverlay && Boolean(sampleOverlayDemographics) && layersHaveAnyData(hexLayers)) ||
     (isEconomyOverlay && Boolean(sampleOverlayEconomy) && layersHaveAnyData(hexLayers)) ||
     (isMinesOverlay && Boolean(hexesWithMines && hexesWithMines.size > 0));
@@ -403,7 +413,7 @@ function drawHexGridLayer(
   ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
   ctx.clip();
 
-  // 1. Optional thematic fill overlay (Terrain, Settled/Unsettled, Territory Class, Demographics, Land Value, Rural Revenue, Mines)
+  // 1. Optional thematic fill overlay (Terrain, Settled/Unsettled, Territory Class, Demographics, Land Value, Rural Revenue, Mines, Markets)
   const activeDirectLayer =
     hexLayers && activeResolution < 6
       ? getLayerForResolution(hexLayers, activeResolution)
@@ -415,7 +425,16 @@ function drawHexGridLayer(
       const coordKey = hexKey(coord);
       let drewOverlayCell = false;
 
-      if (isTerritoryClassOverlay && sampleOverlayTerritoryClassification) {
+      if (isMarketOverlay && sampleOverlayMarket) {
+        const sampled = sampleOverlayMarket(coord);
+        if (sampled) {
+          drewOverlayCell = true;
+          ctx.beginPath();
+          traceHexPath(ctx, coord, activeConfig, calibration, viewport);
+          ctx.fillStyle = hexColorToRgba(sampled.fill, 0.32);
+          ctx.fill();
+        }
+      } else if (isTerritoryClassOverlay && sampleOverlayTerritoryClassification) {
         const sampled = sampleOverlayTerritoryClassification(coord);
         if (sampled) {
           const drawClassBadge = (
@@ -1373,6 +1392,30 @@ function drawWorldEntitiesLayer(
         ctx.fillStyle = isSelected || isHovered ? '#ffe8b6' : '#f7eedb';
         ctx.strokeText(label, sp.x, sp.y + r + 3.5);
         ctx.fillText(label, sp.x, sp.y + r + 3.5);
+      }
+
+      const marketBadge = world.settlementMarketBadges?.get(s.id);
+      if (marketBadge) {
+        ctx.save();
+        ctx.font = '700 10px system-ui, -apple-system, sans-serif';
+        const textW = ctx.measureText(marketBadge.label).width;
+        const padX = 5;
+        const boxW = textW + padX * 2;
+        const boxH = 16;
+        const bx = sp.x - boxW / 2;
+        const by = sp.y - r - boxH - 4;
+        ctx.fillStyle = 'rgba(18, 22, 27, 0.92)';
+        ctx.strokeStyle = marketBadge.color;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.rect(bx, by, boxW, boxH);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = marketBadge.color;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(marketBadge.label, sp.x, by + boxH / 2 + 0.5);
+        ctx.restore();
       }
     }
   }

@@ -126,7 +126,21 @@ import { decodeBrowserMap, matchBrowserMap, readBrowserMap, useMapLibrary } from
 import type { MapImageInfo } from './persistence/mapImageStore';
 import { AutosaveBanner } from './components/AutosaveBanner';
 import { CampaignStart } from './components/CampaignStart';
+import {
+  MarketOverlayBar,
+  type MarketOverlayMetric,
+} from './components/MarketControls';
 import { TerritoryClassificationOverlayBar } from './components/TerritoryClassificationControls';
+import {
+  createDefaultMarketRules,
+  sanitizeMarketRules,
+  type MarketRulesConfig,
+} from './simulation/marketTypes';
+import {
+  evaluateCampaignMarkets,
+  getDmOverlayColor,
+  getMarketClassOverlayColor,
+} from './simulation/markets';
 import {
   HEX_SPLIT_AXES,
   assignTerritoryPieces,
@@ -299,9 +313,13 @@ export function App() {
       demographicRules: initialCampaign.demographicRules,
       mines: initialCampaign.mines,
       miningRules: initialCampaign.miningRules,
+      marketRules: sanitizeMarketRules(initialCampaign.marketRules),
       campaignClock: initialCampaign.campaignClock,
     }),
   );
+
+  const [marketOverlayMetric, setMarketOverlayMetric] =
+    useState<MarketOverlayMetric>('market_class');
 
   const {
     task, switchTask, overlayMode, setOverlayMode,
@@ -383,6 +401,7 @@ export function App() {
   const demographicRules = world.demographicRules;
   const mines = world.mines;
   const miningRules = world.miningRules;
+  const marketRules = world.marketRules;
   const campaignClock = world.campaignClock;
 
   const mapRefMatch = useMemo(
@@ -824,6 +843,86 @@ export function App() {
     calibration,
   ]);
 
+  const campaignMarkets = useMemo(
+    () =>
+      evaluateCampaignMarkets({
+        settlements,
+        hexLayers,
+        features,
+        mines,
+        baseConfig: hexGridConfig,
+        calibration,
+        marketRules,
+        miningRules,
+      }),
+    [settlements, hexLayers, features, mines, hexGridConfig, calibration, marketRules, miningRules],
+  );
+
+  const sampleOverlayMarket = useMemo(() => {
+    if (overlayMode !== 'market_dm') return undefined;
+    const activeCfg = gridConfigForResolution(hexGridConfig, activeResolution);
+    const cache = new Map<string, { fill: string } | null>();
+    return (coord: AxialCoord) => {
+      const k = hexKey(coord);
+      if (cache.has(k)) return cache.get(k) ?? null;
+      const key6 =
+        activeResolution === 6
+          ? k
+          : hexKey(
+              getEntityHexCoord(
+                hexToImagePoint(coord, activeCfg, calibration),
+                hexGridConfig,
+                6,
+                calibration,
+              ),
+            );
+      const assigned = campaignMarkets.catchmentByHex6MiKey.get(key6);
+      if (!assigned) {
+        cache.set(k, null);
+        return null;
+      }
+      const ev = campaignMarkets.bySettlementId.get(assigned.primarySettlementId);
+      if (!ev) {
+        cache.set(k, null);
+        return null;
+      }
+      const fill =
+        marketOverlayMetric === 'market_class'
+          ? getMarketClassOverlayColor(ev.effectiveMarketClass)
+          : getDmOverlayColor(ev.commodities[marketOverlayMetric].effectiveDm);
+      const res = { fill };
+      cache.set(k, res);
+      return res;
+    };
+  }, [
+    overlayMode,
+    activeResolution,
+    hexGridConfig,
+    calibration,
+    campaignMarkets,
+    marketOverlayMetric,
+  ]);
+
+  const settlementMarketBadges = useMemo(() => {
+    if (overlayMode !== 'market_dm') return undefined;
+    const badges = new Map<string, { label: string; color: string }>();
+    for (const [id, ev] of campaignMarkets.bySettlementId.entries()) {
+      if (marketOverlayMetric === 'market_class') {
+        badges.set(id, {
+          label: `Cl.${ev.effectiveMarketClass}`,
+          color: getMarketClassOverlayColor(ev.effectiveMarketClass),
+        });
+      } else {
+        const dm = ev.commodities[marketOverlayMetric].effectiveDm;
+        badges.set(id, {
+          label: dm > 0 ? `+${dm}` : `${dm}`,
+          color: getDmOverlayColor(dm),
+        });
+      }
+    }
+    return badges;
+  }, [overlayMode, campaignMarkets, marketOverlayMetric]);
+
   const layerCounts = useMemo(() => countEditedHexesAcrossLayers(hexLayers), [hexLayers]);
 
   const coarseHexesWithOverrides = useMemo(
@@ -943,6 +1042,7 @@ export function App() {
       demographicRules,
       mines,
       miningRules,
+      marketRules,
       campaignClock,
       simulationRules,
     };
@@ -963,6 +1063,7 @@ export function App() {
     demographicRules,
     mines,
     miningRules,
+    marketRules,
     campaignClock,
     simulationRules,
   ]);
@@ -1218,6 +1319,7 @@ export function App() {
             demographicRules: loaded.demographicRules,
             mines: loaded.mines,
             miningRules: loaded.miningRules,
+            marketRules: sanitizeMarketRules(loaded.marketRules),
             campaignClock: loaded.campaignClock,
           }),
         );
@@ -1297,6 +1399,7 @@ export function App() {
         demographicRules: createDefaultDemographicRules(),
         mines: [],
         miningRules: createDefaultMiningRules(),
+        marketRules: createDefaultMarketRules(),
         campaignClock: createDefaultCampaignClockState(),
       }),
     );
@@ -1795,6 +1898,15 @@ export function App() {
       pushHistoryState(prev, {
         ...prev.present,
         miningRules: { ...nextRules },
+      }),
+    );
+  }, []);
+
+  const handleChangeMarketRules = useCallback((nextRules: MarketRulesConfig) => {
+    setWorldHistory((prev) =>
+      pushHistoryState(prev, {
+        ...prev.present,
+        marketRules: { ...nextRules },
       }),
     );
   }, []);
@@ -3811,6 +3923,8 @@ export function App() {
           sampleOverlayDemographics={sampleOverlayDemographics}
           sampleOverlayEconomy={sampleOverlayEconomy}
           sampleOverlayTerritoryClassification={sampleOverlayTerritoryClassification}
+          sampleOverlayMarket={sampleOverlayMarket}
+          settlementMarketBadges={settlementMarketBadges}
           interactionMode={interactionMode}
           calibrationPoints={calibrationPoints}
           onScaleChange={setScale}
@@ -3847,6 +3961,20 @@ export function App() {
             onFix={handleFixTerritoryClassifications}
             onDismissAudit={() => setTerritoryAuditVisible(false)}
             onFocusDomain={handleFocusAuditDomain}
+          />
+        )}
+
+        {overlayMode === 'market_dm' && (
+          <MarketOverlayBar
+            metric={marketOverlayMetric}
+            onChangeMetric={setMarketOverlayMetric}
+            dynamicMarketsEnabled={marketRules.dynamicMarketsEnabled}
+            onToggleDynamicMarkets={(enabled) =>
+              handleChangeMarketRules({
+                ...marketRules,
+                dynamicMarketsEnabled: enabled,
+              })
+            }
           />
         )}
 
@@ -4198,6 +4326,7 @@ export function App() {
           <CampaignSettingsPanel
             demographicRules={demographicRules}
             miningRules={miningRules}
+            marketRules={marketRules}
             politicsRules={politicsRules}
             formulaVassalCount={
               domains.filter((d) => {
@@ -4208,6 +4337,7 @@ export function App() {
             onLockAllVassalTributes={() => handleLockVassalTributes()}
             onChangeDemographicRules={handleChangeDemographicRules}
             onChangeMiningRules={handleChangeMiningRules}
+            onChangeMarketRules={handleChangeMarketRules}
             onChangePoliticsRules={handleChangePoliticsRules}
             onClose={() => setActiveDrawer('none')}
           />
@@ -4268,6 +4398,7 @@ export function App() {
             territories={domainTerritories}
             domainEconomies={domainEconomies}
             demographicRules={demographicRules}
+            marketEvaluations={campaignMarkets.bySettlementId}
             hexGridConfig={hexGridConfig}
             calibration={calibration}
             showSettlements={showSettlements}
@@ -4451,6 +4582,7 @@ export function App() {
             domainTerritories={domainTerritories}
             demographicRules={demographicRules}
             miningRules={miningRules}
+            marketEvaluations={campaignMarkets.bySettlementId}
             regionalDemographics={regionalDemographics}
             activeDomainId={activeDomainId}
             showSettlements={showSettlements}

@@ -34,6 +34,7 @@ import {
   type DomainBrushPreview,
   type DraggingEntityPreview,
   type HexOverlayDemographicResult,
+  type HexOverlayMarketSample,
   type HexOverlayMode,
   type WorldEntityRef,
 } from '../map/canvasRenderer';
@@ -110,6 +111,8 @@ interface MapViewportProps {
   sampleOverlayTerritoryClassification?: (
     coord: AxialCoord,
   ) => import('../politics/territoryClassification').HexOverlayTerritoryClassificationResult | null;
+  sampleOverlayMarket?: (coord: AxialCoord) => HexOverlayMarketSample | null;
+  settlementMarketBadges?: ReadonlyMap<string, { label: string; color: string }>;
   interactionMode: MapInteractionMode;
   calibrationPoints: { pointA: Point | null; pointB: Point | null };
   onScaleChange: (scale: number) => void;
@@ -238,6 +241,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       sampleOverlayDemographics,
       sampleOverlayEconomy,
       sampleOverlayTerritoryClassification,
+      sampleOverlayMarket,
+      settlementMarketBadges,
       interactionMode,
       calibrationPoints,
       onScaleChange,
@@ -293,6 +298,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const sampleOverlayDemographicsRef = useRef(sampleOverlayDemographics);
     const sampleOverlayEconomyRef = useRef(sampleOverlayEconomy);
     const sampleOverlayTerritoryClassificationRef = useRef(sampleOverlayTerritoryClassification);
+    const sampleOverlayMarketRef = useRef(sampleOverlayMarket);
+    const settlementMarketBadgesRef = useRef(settlementMarketBadges);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
     const calibrationPointsRef = useRef(calibrationPoints);
 
@@ -348,6 +355,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       sampleOverlayDemographicsRef.current = sampleOverlayDemographics;
       sampleOverlayEconomyRef.current = sampleOverlayEconomy;
       sampleOverlayTerritoryClassificationRef.current = sampleOverlayTerritoryClassification;
+      sampleOverlayMarketRef.current = sampleOverlayMarket;
+      settlementMarketBadgesRef.current = settlementMarketBadges;
       interactionModeRef.current = interactionMode;
       calibrationPointsRef.current = calibrationPoints;
     });
@@ -447,6 +456,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           sampleOverlayDemographics: sampleOverlayDemographicsRef.current,
           sampleOverlayEconomy: sampleOverlayEconomyRef.current,
           sampleOverlayTerritoryClassification: sampleOverlayTerritoryClassificationRef.current,
+          sampleOverlayMarket: sampleOverlayMarketRef.current,
         },
         domains: {
           geometries: domainGeometriesRef.current,
@@ -465,6 +475,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           selectedEntity: selectedEntityRef.current,
           hoveredEntity: hoveredEntityRef.current,
           draggingEntity: draggingEntityRef.current,
+          settlementMarketBadges: settlementMarketBadgesRef.current,
         },
         calibrationOverlay,
       });
@@ -620,6 +631,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       sampleOverlayDemographics,
       sampleOverlayEconomy,
       sampleOverlayTerritoryClassification,
+      sampleOverlayMarket,
+      settlementMarketBadges,
       interactionMode,
       calibrationPoints,
       scheduleRender,

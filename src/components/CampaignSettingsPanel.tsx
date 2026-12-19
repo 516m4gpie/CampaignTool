@@ -6,9 +6,11 @@ import {
   type TributeMode,
 } from '../politics/politicsTypes';
 import type { DemographicRulesConfig } from '../simulation/demographicTypes';
+import type { MarketRulesConfig } from '../simulation/marketTypes';
 import type { MiningRulesConfig } from '../simulation/miningTypes';
 import { DemographicRulesSection } from './DemographicControls';
 import { DraftNumberInput } from './DraftNumberInput';
+import { MarketRulesSection } from './MarketControls';
 import { MiningRulesSection } from './MiningControls';
 
 interface PoliticsProps {
@@ -300,19 +302,23 @@ function PoliticsRulesSection({
 interface CampaignSettingsProps extends PoliticsProps {
   demographicRules: DemographicRulesConfig;
   miningRules: MiningRulesConfig;
+  marketRules: MarketRulesConfig;
   onChangeDemographicRules: (next: DemographicRulesConfig) => void;
   onChangeMiningRules: (next: MiningRulesConfig) => void;
+  onChangeMarketRules: (next: MarketRulesConfig) => void;
   onClose: () => void;
 }
 
 export function CampaignSettingsPanel({
   demographicRules,
   miningRules,
+  marketRules,
   politicsRules,
   formulaVassalCount,
   onLockAllVassalTributes,
   onChangeDemographicRules,
   onChangeMiningRules,
+  onChangeMarketRules,
   onChangePoliticsRules,
   onClose,
 }: CampaignSettingsProps) {
@@ -326,6 +332,7 @@ export function CampaignSettingsPanel({
         <p className="field-hint">Changes apply across the campaign. For maps and backups, open File.</p>
         <DemographicRulesSection rules={demographicRules} onChangeRules={onChangeDemographicRules} />
         <MiningRulesSection rules={miningRules} onChange={onChangeMiningRules} />
+        <MarketRulesSection marketRules={marketRules} onChangeMarketRules={onChangeMarketRules} />
         <PoliticsRulesSection
           politicsRules={politicsRules}
           onChangePoliticsRules={onChangePoliticsRules}

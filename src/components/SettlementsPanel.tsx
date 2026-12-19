@@ -37,6 +37,7 @@ interface SettlementsPanelProps extends SettlementScopeProps {
   territories: readonly DomainTerritoryPiece[];
   domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
   demographicRules: DemographicRulesConfig;
+  marketEvaluations?: ReadonlyMap<string, import('../simulation/markets').SettlementMarketEvaluation>;
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
   showSettlements: boolean;
@@ -67,6 +68,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
   territories,
   domainEconomies,
   demographicRules,
+  marketEvaluations,
   hexGridConfig,
   calibration,
   showSettlements,
@@ -539,6 +541,7 @@ export const SettlementsPanel = memo(function SettlementsPanel({
                       <div className="settlement-roster-expanded">
                         <SettlementInspector
                           info={item}
+                          marketEvaluations={marketEvaluations}
                           onOpenDomain={onOpenDomain}
                           onSetSeat={onSetSeat}
                           isHighlighted={isSelected}

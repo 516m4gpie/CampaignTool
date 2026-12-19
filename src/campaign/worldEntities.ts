@@ -24,6 +24,7 @@ import {
   type RaceComposition,
 } from '../simulation/demographicTypes';
 import type { MineRecord, MiningRulesConfig } from '../simulation/miningTypes';
+import type { MarketRulesConfig, SettlementMarketData } from '../simulation/marketTypes';
 import type { CampaignClockState } from './campaignClock';
 
 // ---------------------------------------------------------------------------
@@ -344,6 +345,8 @@ export interface SettlementRecord {
    * bulk redistribution when "Keep pinned fixed" is enabled (omitted/false by default).
    */
   pinnedInDomainBrush?: boolean;
+  /** Stage 13a: Optional per-settlement market profile, craft specialization & GM DM overrides. */
+  market?: SettlementMarketData;
   tags: string[];
   notes: string;
 }
@@ -903,6 +906,7 @@ export interface CampaignWorldState {
   demographicRules: DemographicRulesConfig;
   mines: MineRecord[];
   miningRules: MiningRulesConfig;
+  marketRules: MarketRulesConfig;
   campaignClock: CampaignClockState;
 }
 

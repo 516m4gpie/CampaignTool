@@ -360,7 +360,7 @@ describe('campaign sessions', () => {
     await load(serializeCampaignDocument(doc));
     const canvas = input('map-canvas');
     const overlay = input('overlay-mode-select');
-    expect(overlay.querySelectorAll('option')).toHaveLength(14);
+    expect(overlay.querySelectorAll('option')).toHaveLength(15);
     expect(overlay.value).toBe('civilization');
     fireEvent.change(overlay, { target: { value: 'terrain' } });
     fireEvent.click(input('zoom-in-btn'));
@@ -2221,5 +2221,54 @@ describe('campaign sessions', () => {
     expect(flush().domains[0]?.fiscal?.assumeMinimumStrongholdBuilt).toBeUndefined();
     fireEvent.click(input('topbar-undo-btn'));
     expect(ratesToggle.checked).toBe(true);
+  });
+
+  it('supports Stage 13a Markets & Commodity DMs overlay, RAW/Dynamic toggle, and settlement DM overrides', async () => {
+    const doc = campaign('Market UI');
+    doc.settlements.push({
+      id: 'stl-mkt',
+      name: 'Saltport',
+      x: 120,
+      y: 120,
+      settlementType: 'large_town',
+      urbanFamilies: 1000,
+      marketClassOverride: null,
+      isFortified: true,
+      source: 'manual',
+      tags: [],
+      notes: '',
+    });
+    start(doc);
+
+    // Switch to Markets & Commodity DMs map mode
+    const overlay = document.getElementById('overlay-mode-select') as HTMLSelectElement;
+    fireEvent.change(overlay, { target: { value: 'market_dm' } });
+    expect(overlay.value).toBe('market_dm');
+    expect(document.getElementById('market-overlay-bar')).toBeTruthy();
+
+    // Toggle Dynamic Production mode directly from the map bar and verify persistence
+    const modeBtn = document.getElementById('market-overlay-mode-toggle') as HTMLButtonElement;
+    expect(modeBtn.textContent).toContain('ACKS II RAW');
+    fireEvent.click(modeBtn);
+    expect(modeBtn.textContent).toContain('Dynamic Production');
+    expect(flush().marketRules.dynamicMarketsEnabled).toBe(true);
+
+    // Select a specific commodity in the map bar
+    const metricSelect = document.getElementById('market-overlay-commodity-select') as HTMLSelectElement;
+    fireEvent.change(metricSelect, { target: { value: 'salt' } });
+    expect(metricSelect.value).toBe('salt');
+
+    // Open Settlements roster, expand Saltport, open its Market section, and set a GM DM override
+    await openDrawer('open-settlements-panel-btn');
+    const saltportBtn = await screen.findByText('Saltport');
+    fireEvent.click(saltportBtn);
+    const marketToggle = await waitForControl('stl-market-toggle-stl-mkt');
+    fireEvent.click(marketToggle);
+
+    // Switch filter to All (29) and override Salt DM to -3
+    fireEvent.click(screen.getByRole('button', { name: 'All (29)' }));
+    const saltSelect = screen.getByLabelText('Salt DM override') as HTMLSelectElement;
+    fireEvent.change(saltSelect, { target: { value: '-3' } });
+    expect(flush().settlements.find((s) => s.id === 'stl-mkt')?.market?.dmOverrides?.salt).toBe(-3);
   });
 });
