@@ -345,6 +345,9 @@ export const SettlementsPanel = memo(function SettlementsPanel({
                 {domainBenchmarkRows.map(({ domain, ledger, perHexRate }) => {
                   if (!ledger) return null;
                   const meets = ledger.strongholdBenchmarkDeltaGp >= 0;
+                  const assumedOnly =
+                    ledger.assumeMinimumStrongholdBuilt &&
+                    ledger.totalStrongholdValueGp < ledger.minimumStrongholdValueGp;
                   return (
                     <div key={domain.id} className="stronghold-benchmark-row">
                       <div className="stronghold-benchmark-head">
@@ -365,8 +368,9 @@ export const SettlementsPanel = memo(function SettlementsPanel({
                             meets ? 'domain-pill--enabled' : 'domain-pill--mixed'
                           }`}
                         >
-                          {ledger.totalStrongholdValueGp.toLocaleString()} /{' '}
-                          {ledger.minimumStrongholdValueGp.toLocaleString()} gp
+                          {assumedOnly
+                            ? `Assumed min (${ledger.minimumStrongholdValueGp.toLocaleString()} gp)`
+                            : `${ledger.totalStrongholdValueGp.toLocaleString()} / ${ledger.minimumStrongholdValueGp.toLocaleString()} gp`}
                         </span>
                       </div>
                       <div className="field-hint">

@@ -2101,4 +2101,22 @@ describe('campaign sessions', () => {
     expect(afterUndo.domains.find((d) => d.id === 'far')?.classification).toBe('civilized');
     expect(afterUndo.domains.find((d) => d.id === 'barb')?.classification).toBe('borderlands');
   });
+
+  it('toggles per-domain assumeMinimumStrongholdBuilt to clear shortfall and morale penalty without extra upkeep', async () => {
+    const doc = campaign('Stronghold Toggle');
+    start(doc);
+
+    await openDrawer('open-domains-panel-btn');
+    const toggle = (await waitForControl('ledger-assume-min-stronghold-checkbox')) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    // Civilized 1 hex -> RR p. 338 min = 15,000 gp (0 built -> shortfall -15,000 gp)
+    expect(document.getElementById('ledger-stronghold-box')?.textContent).toContain('15,000 gp');
+    expect(document.getElementById('ledger-stronghold-box')?.textContent).toContain('−15,000 gp');
+
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+    expect(document.getElementById('ledger-stronghold-box')?.textContent).toContain('Assumed min built');
+    const saved = flush();
+    expect(saved.domains[0]?.fiscal?.assumeMinimumStrongholdBuilt).toBe(true);
+  });
 });

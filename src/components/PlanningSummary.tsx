@@ -96,7 +96,17 @@ export function PlanningSummary({
                 <dl className="planning-metrics">
                   {score !== null && <Metric label={domain.currentMoraleScore == null ? 'Morale · base' : 'Morale'}
                     value={`${formatSigned(score)} · ${getMoraleLevelMeta(score).label}`} />}
-                  {ledger && <Metric label="Stronghold value" value={`${formatGp(ledger.totalStrongholdValueGp)} gp`} />}
+                  {ledger && (
+                    <Metric
+                      label="Stronghold value"
+                      value={
+                        ledger.assumeMinimumStrongholdBuilt &&
+                        ledger.totalStrongholdValueGp < ledger.minimumStrongholdValueGp
+                          ? `${formatGp(ledger.totalStrongholdValueGp)} gp (min assumed)`
+                          : `${formatGp(ledger.totalStrongholdValueGp)} gp`
+                      }
+                    />
+                  )}
                   {ledger && <Metric label="Benchmark" value={`${formatGp(ledger.minimumStrongholdValueGp)} gp`} />}
                   {ledger && ledger.strongholdBenchmarkDeltaGp < 0 && (
                     <Metric label="Shortfall" value={`${formatGp(-ledger.strongholdBenchmarkDeltaGp)} gp`} />

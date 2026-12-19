@@ -1484,6 +1484,9 @@ export function sanitizeDomainFiscalSettings(raw: unknown): DomainFiscalSettings
     upkeepRateGp: sanitizeNonNegNumber(obj.upkeepRateGp, d.upkeepRateGp),
     garrisonRateGp: sanitizeNonNegNumber(obj.garrisonRateGp, d.garrisonRateGp),
     strongholdValueGp: sanitizeNonNegNumber(obj.strongholdValueGp, d.strongholdValueGp),
+    ...(obj.assumeMinimumStrongholdBuilt === true
+      ? { assumeMinimumStrongholdBuilt: true }
+      : {}),
     manualTributeReceivedGp: sanitizeNonNegNumber(
       obj.manualTributeReceivedGp,
       d.manualTributeReceivedGp,

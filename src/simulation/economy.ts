@@ -1542,6 +1542,7 @@ export function computeDomainFiscalState(params: {
     const totalStrongholdValueGp = normalizeZero(
       settlementStrongholdValueGp + domainExtraStrongholdValueGp,
     );
+    const assumeMinimumStrongholdBuilt = fiscal.assumeMinimumStrongholdBuilt === true;
     const effectiveSixMileHexes = normalizeZero(acc.effectiveSixMileHexes);
     const effectiveClassForBenchmark =
       getEffectiveDomainType(domain) === 'barbarian' ? 'outlands' : domain.classification;
@@ -1549,9 +1550,12 @@ export function computeDomainFiscalState(params: {
       effectiveClassForBenchmark,
       effectiveSixMileHexes,
     );
-    const strongholdBenchmarkDeltaGp = normalizeZero(
+    const rawStrongholdDeltaGp = normalizeZero(
       totalStrongholdValueGp - minimumStrongholdValueGp,
     );
+    const strongholdBenchmarkDeltaGp = assumeMinimumStrongholdBuilt
+      ? Math.max(0, rawStrongholdDeltaGp)
+      : rawStrongholdDeltaGp;
     const strongholdMaintenanceGp =
       totalStrongholdValueGp > 0
         ? normalizeZero(totalStrongholdValueGp * STRONGHOLD_MAINTENANCE_RATE_MONTHLY)
@@ -1688,6 +1692,7 @@ export function computeDomainFiscalState(params: {
       totalStrongholdValueGp,
       effectiveSixMileHexes,
       minimumStrongholdValueGp,
+      assumeMinimumStrongholdBuilt,
       strongholdBenchmarkDeltaGp,
       strongholdMaintenanceGp,
       upkeepExpenseGp,

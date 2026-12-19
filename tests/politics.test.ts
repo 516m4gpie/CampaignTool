@@ -280,6 +280,35 @@ describe('rulers and tribute', () => {
       totalBaseMorale: 0,
     });
 
+    // When assumeMinimumStrongholdBuilt is enabled on domain.fiscal, strongholdMod is cleared to 0
+    const moraleAssumed = evaluateDomainBaseMorale({
+      domain: {
+        ...subjectBarony,
+        fiscal: {
+          ruralTaxRateGp: 2,
+          defaultUrbanTaxRateGp: 2,
+          liturgyRateGp: 1,
+          titheRateGp: 1,
+          upkeepRateGp: 1,
+          garrisonRateGp: 2,
+          strongholdValueGp: 0,
+          assumeMinimumStrongholdBuilt: true,
+          manualTributeReceivedGp: 0,
+          manualTributePaidGp: 0,
+          manualMiningRevenueGp: 0,
+        },
+      },
+      ruler: baron,
+      liegeDomain: clanhold,
+      monthlyDomainIncomeGp: 1000,
+      totalStrongholdValueGp: 0,
+      minimumStrongholdValueGp: 30000,
+      garrisonRateGp: 2,
+      freedomMoraleMod: 1,
+    });
+    expect(moraleAssumed.strongholdMod).toBe(0);
+    expect(moraleAssumed.totalBaseMorale).toBe(1);
+
     // Barbarian compliance warnings
     const network = computeFeudalRealmNetwork({
       domains: [clanhold, subjectBarony],

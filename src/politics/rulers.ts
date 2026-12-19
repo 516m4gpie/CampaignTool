@@ -828,6 +828,8 @@ export function evaluateDomainBaseMorale(params: {
   monthlyDomainIncomeGp: number;
   totalStrongholdValueGp: number;
   minimumStrongholdValueGp: number;
+  /** When true (or domain.fiscal.assumeMinimumStrongholdBuilt === true), clears RR p. 348 stronghold penalty. */
+  assumeMinimumStrongholdBuilt?: boolean;
   garrisonRateGp: number;
   freedomMoraleMod: number | null;
   politicsRules?: PoliticsRulesConfig;
@@ -841,6 +843,7 @@ export function evaluateDomainBaseMorale(params: {
     monthlyDomainIncomeGp,
     totalStrongholdValueGp,
     minimumStrongholdValueGp,
+    assumeMinimumStrongholdBuilt,
     garrisonRateGp,
     freedomMoraleMod,
     politicsRules = DEFAULT_POLITICS_RULES,
@@ -859,8 +862,15 @@ export function evaluateDomainBaseMorale(params: {
   const leadershipMod = ruler?.proficiencies.leadership ? 1 : 0;
 
   // RR p. 348 Insufficient Stronghold: -1 if >= 1/2 min, -2 if >= 1/4 min, -3 if < 1/4 min
+  // Cleared when assumeMinimumStrongholdBuilt is enabled for the domain.
+  const minStrongholdAssumed =
+    assumeMinimumStrongholdBuilt ?? (domain.fiscal?.assumeMinimumStrongholdBuilt === true);
   let strongholdMod = 0;
-  if (minimumStrongholdValueGp > 0 && totalStrongholdValueGp < minimumStrongholdValueGp) {
+  if (
+    !minStrongholdAssumed &&
+    minimumStrongholdValueGp > 0 &&
+    totalStrongholdValueGp < minimumStrongholdValueGp
+  ) {
     const ratio = totalStrongholdValueGp / minimumStrongholdValueGp;
     if (ratio >= 0.5) strongholdMod = -1;
     else if (ratio >= 0.25) strongholdMod = -2;

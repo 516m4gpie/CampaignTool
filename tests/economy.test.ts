@@ -889,9 +889,9 @@ describe('revenue attribution', () => {
     const pt0 = hexToImagePoint(c0, gridConfigForResolution(BASE_GRID, 6), CALIBRATION);
     const pt1 = hexToImagePoint(c1, gridConfigForResolution(BASE_GRID, 6), CALIBRATION);
 
-    // Civilized owns 1.5 six-mile hexes -> RR p. 338 min = 30,000 × 1.5 = 45,000 gp
+    // Civilized owns 1.5 six-mile hexes -> RR p. 338 min = 15,000 × 1.5 = 22,500 gp
     // Borderlands owns 0.5 six-mile hex -> RR p. 338 min = 22,500 × 0.5 = 11,250 gp
-    // Outlands owns 1.0 six-mile hex -> RR p. 338 min = 15,000 × 1.0 = 15,000 gp
+    // Outlands owns 1.0 six-mile hex -> RR p. 338 min = 30,000 × 1.0 = 30,000 gp
     let territories = assignTerritoryPieces([], domCiv.id, [
       { resolution: 6, coord: c0, part: { kind: 'full' } },
       { resolution: 6, coord: c1, part: { kind: 'half', axis: 'vertical', side: 'negative' } },
@@ -940,8 +940,9 @@ describe('revenue attribution', () => {
       settlementStrongholdValueGp: 40000,
       domainExtraStrongholdValueGp: 10000,
       totalStrongholdValueGp: 50000,
-      minimumStrongholdValueGp: 45000,
-      strongholdBenchmarkDeltaGp: 5000,
+      minimumStrongholdValueGp: 22500,
+      strongholdBenchmarkDeltaGp: 27500,
+      assumeMinimumStrongholdBuilt: false,
     });
     expect(civ.strongholdMaintenanceGp).toBeCloseTo(250, 6); // 0.5% of 50,000
     expect(civ.includedSettlements.find((s) => s.settlementId === 'stl-keep')?.strongholdValueGp).toBe(40000);
@@ -955,6 +956,7 @@ describe('revenue attribution', () => {
       totalStrongholdValueGp: 8000,
       minimumStrongholdValueGp: 11250,
       strongholdBenchmarkDeltaGp: -3250,
+      assumeMinimumStrongholdBuilt: false,
     });
     expect(border.strongholdMaintenanceGp).toBeCloseTo(40, 6); // 0.5% of 8,000
 
@@ -964,10 +966,40 @@ describe('revenue attribution', () => {
       settlementStrongholdValueGp: 0,
       domainExtraStrongholdValueGp: 15000,
       totalStrongholdValueGp: 15000,
-      minimumStrongholdValueGp: 15000,
-      strongholdBenchmarkDeltaGp: 0,
+      minimumStrongholdValueGp: 30000,
+      strongholdBenchmarkDeltaGp: -15000,
+      assumeMinimumStrongholdBuilt: false,
     });
     expect(out.strongholdMaintenanceGp).toBeCloseTo(75, 6); // 0.5% of 15,000
+
+    // Turning on assumeMinimumStrongholdBuilt clears shortfall without adding extra 0.5%/mo maintenance
+    const domAssumed = {
+      ...domOut,
+      fiscal: {
+        ...createDefaultDomainFiscalSettings(),
+        strongholdValueGp: 0,
+        assumeMinimumStrongholdBuilt: true,
+      },
+    };
+    const assumedLedgers = computeDomainEconomies({
+      ...geometry,
+      domains: [domAssumed],
+      territories: assignTerritoryPieces([], domAssumed.id, [
+        { resolution: 6, coord: c2, part: { kind: 'full' } },
+      ]),
+      settlements: [],
+      features: [],
+      hexLayers: createEmptyMultiscaleLayers(),
+      demographicRules: createDefaultDemographicRules(),
+    });
+    const assumed = assumedLedgers.get(domAssumed.id)!;
+    expect(assumed).toMatchObject({
+      totalStrongholdValueGp: 0,
+      minimumStrongholdValueGp: 30000,
+      assumeMinimumStrongholdBuilt: true,
+      strongholdBenchmarkDeltaGp: 0,
+      strongholdMaintenanceGp: 0,
+    });
   });
 
   it('uses finer terrain and rivers in the ledger', () => {

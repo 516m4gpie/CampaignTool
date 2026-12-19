@@ -312,9 +312,16 @@ export interface DomainFiscalSettings {
    * Optional stronghold value in gp (default 0).
    * When > 0, adds 0.5% / month (0.005 × strongholdValueGp) to Upkeep & Maintenance.
    * Note: ACKS II RR p. 342 models landed stronghold maintenance via 1 gp/family while
-   * RR p. 338 tracks Minimum Stronghold Value (15k/22.5k/30k per 6-mi hex).
+   * RR p. 338 tracks Minimum Stronghold Value (15k Civilized / 22.5k Borderlands / 30k Outlands per 6-mi hex).
    */
   strongholdValueGp: number;
+  /**
+   * When true, assumes the domain's RR p. 338 minimum stronghold value has been built:
+   * clears the Insufficient Stronghold morale penalty and benchmark shortfall WITHOUT
+   * adding extra 0.5%/mo stronghold maintenance (per RR p. 342, landed stronghold upkeep
+   * is already covered by 1 gp/family). Defaults to false / omitted.
+   */
+  assumeMinimumStrongholdBuilt?: boolean;
   /** External / off-map monthly tribute received in gp (additive with in-realm vassal tribute, default 0). */
   manualTributeReceivedGp: number;
   /** External / off-map monthly tribute paid in gp (additive with in-realm liege tribute, default 0). */
@@ -350,15 +357,15 @@ export const DEFAULT_DOMAIN_FISCAL_SETTINGS: Readonly<DomainFiscalSettings> =
 export const STRONGHOLD_MAINTENANCE_RATE_MONTHLY = 0.005;
 
 /**
- * ACKS II Revised Rulebook p. 338 Minimum Stronghold Value per 6-mile hex by domain
- * classification: Outlands 15,000 gp · Borderlands 22,500 gp · Civilized 30,000 gp.
+ * ACKS II Revised Rulebook pp. 338–339 Minimum Stronghold Value per 6-mile hex by domain
+ * classification: Civilized 15,000 gp · Borderlands 22,500 gp · Outlands 30,000 gp.
  */
 export const MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP: Readonly<
   Record<'outlands' | 'borderlands' | 'civilized', number>
 > = {
-  outlands: 15000,
+  civilized: 15000,
   borderlands: 22500,
-  civilized: 30000,
+  outlands: 30000,
 };
 
 /**
@@ -372,7 +379,7 @@ export function computeMinimumStrongholdValueGp(
   if (!Number.isFinite(effectiveSixMileHexes) || effectiveSixMileHexes <= 0) {
     return 0;
   }
-  const perHex = MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP[classification] ?? 30000;
+  const perHex = MINIMUM_STRONGHOLD_VALUE_PER_6MI_HEX_GP[classification] ?? 15000;
   return Math.round(perHex * effectiveSixMileHexes);
 }
 
@@ -542,9 +549,11 @@ export interface DomainFiscalLedger {
   totalStrongholdValueGp: number;
   /** Effective 6-mile hex area of this domain (accounting for half-hexes & finer enclaves). */
   effectiveSixMileHexes: number;
-  /** ACKS II RR p. 338 Minimum Stronghold Value benchmark (15k / 22.5k / 30k × effectiveSixMileHexes). */
+  /** ACKS II RR p. 338 Minimum Stronghold Value benchmark (15k Civ / 22.5k Bord / 30k Out × effectiveSixMileHexes). */
   minimumStrongholdValueGp: number;
-  /** totalStrongholdValueGp − minimumStrongholdValueGp (>= 0 meets RR p. 338 benchmark). */
+  /** True when the domain assumes its minimum stronghold is built (clears morale penalty & shortfall without extra 0.5%/mo upkeep). */
+  assumeMinimumStrongholdBuilt: boolean;
+  /** Effective benchmark delta (>= 0 meets RR p. 338 benchmark; never negative when assumeMinimumStrongholdBuilt is true). */
   strongholdBenchmarkDeltaGp: number;
   strongholdMaintenanceGp: number;
   upkeepExpenseGp: number;

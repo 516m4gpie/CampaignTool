@@ -898,6 +898,22 @@ export function DomainFiscalLedgerSection({
             />
           </div>
 
+          <label className="checkbox-row" htmlFor="fiscal-assume-min-stronghold-checkbox">
+            <input
+              id="fiscal-assume-min-stronghold-checkbox"
+              type="checkbox"
+              checked={fiscal.assumeMinimumStrongholdBuilt === true}
+              onChange={(e) =>
+                patchFiscal({
+                  assumeMinimumStrongholdBuilt: e.target.checked ? true : undefined,
+                })
+              }
+            />
+            <span>
+              Assume minimum stronghold built (clears RR p. 348 morale penalty &amp; shortfall; no extra 0.5%/mo upkeep)
+            </span>
+          </label>
+
           <div className="two-col-inputs">
             <div className="field-block">
               <label htmlFor="fiscal-tribute-in">External Tribute Received (gp)</label>
@@ -1199,12 +1215,16 @@ export function DomainFiscalLedgerSection({
                     : 'domain-pill--mixed'
               }`}
             >
-              {ledger.totalStrongholdValueGp.toLocaleString()} gp
-              {ledger.minimumStrongholdValueGp > 0
-                ? ledger.strongholdBenchmarkDeltaGp >= 0
-                  ? ' · Meets min'
-                  : ` · −${Math.abs(ledger.strongholdBenchmarkDeltaGp).toLocaleString()} gp`
-                : ''}
+              {ledger.assumeMinimumStrongholdBuilt &&
+              ledger.totalStrongholdValueGp < ledger.minimumStrongholdValueGp
+                ? `${ledger.totalStrongholdValueGp.toLocaleString()} gp · Assumed min built`
+                : `${ledger.totalStrongholdValueGp.toLocaleString()} gp${
+                    ledger.minimumStrongholdValueGp > 0
+                      ? ledger.strongholdBenchmarkDeltaGp >= 0
+                        ? ' · Meets min'
+                        : ` · −${Math.abs(ledger.strongholdBenchmarkDeltaGp).toLocaleString()} gp`
+                      : ''
+                  }`}
             </span>
           </div>
           <div className="field-hint">
@@ -1213,6 +1233,19 @@ export function DomainFiscalLedgerSection({
             <strong>{ledger.minimumStrongholdValueGp.toLocaleString()} gp</strong> (
             {ledger.effectiveSixMileHexes.toFixed(2)} × 6-mi hex)
           </div>
+          <label className="checkbox-row" htmlFor="ledger-assume-min-stronghold-checkbox">
+            <input
+              id="ledger-assume-min-stronghold-checkbox"
+              type="checkbox"
+              checked={fiscal.assumeMinimumStrongholdBuilt === true}
+              onChange={(e) =>
+                patchFiscal({
+                  assumeMinimumStrongholdBuilt: e.target.checked ? true : undefined,
+                })
+              }
+            />
+            <span>Assume min stronghold built (no penalty, no extra 0.5%/mo upkeep)</span>
+          </label>
         </div>
       )}
 
