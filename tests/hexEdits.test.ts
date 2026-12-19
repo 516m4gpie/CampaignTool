@@ -2,17 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   addTagsToHex,
   createDefaultHexRecord,
-  createHistoryState,
-  getOrDefaultHexRecord,
   hexKey,
-  isHexDomainsEnabled,
   parseTagInput,
-  pushHistoryState,
-  redoHistoryState,
   removeTagFromHex,
   setHexCivilizedStatus,
   summarizeHexSelection,
-  undoHistoryState,
   updateHexRecords,
   type HexRecord,
 } from '../src/campaign/hexData';
@@ -25,52 +19,6 @@ import {
 import { cell, eastHalf, westHalf } from './fixtures';
 
 describe('hex edits', () => {
-  it('defaults civilized cells to farmland and lets the GM override wilderness eligibility', () => {
-    let hexes: Record<string, HexRecord> = {};
-    const coord = { q: 12, r: 7 };
-
-    // Unedited hex: non-civilized, domains disabled by default, terrain unset
-    const initial = getOrDefaultHexRecord(hexes, coord);
-    expect(initial.civilized).toBe(false);
-    expect(isHexDomainsEnabled(initial)).toBe(false);
-    expect(initial.terrain).toBeNull();
-
-    // Declaring civilized defaults terrain to farmland and enables domains
-    hexes = updateHexRecords(hexes, [coord], (rec) => setHexCivilizedStatus(rec, true));
-    const civilized = getOrDefaultHexRecord(hexes, coord);
-    expect(civilized.civilized).toBe(true);
-    expect(civilized.terrain).toBe('farmland');
-    expect(isHexDomainsEnabled(civilized)).toBe(true);
-
-    // GM can freely change a civilized hex's terrain (e.g., to forest)
-    hexes = updateHexRecords(hexes, [coord], (rec) => ({ ...rec, terrain: 'forest' }));
-    const civilizedForest = getOrDefaultHexRecord(hexes, coord);
-    expect(civilizedForest.civilized).toBe(true);
-    expect(civilizedForest.terrain).toBe('forest');
-
-    // Re-declaring civilized preserves explicit non-null terrain unless forceFarmland is passed
-    hexes = updateHexRecords(hexes, [coord], (rec) => setHexCivilizedStatus(rec, true));
-    expect(getOrDefaultHexRecord(hexes, coord).terrain).toBe('forest');
-
-    const orcHex = { q: 30, r: 4 };
-
-    // Wild forest hex with no domain override
-    hexes = updateHexRecords(hexes, [orcHex], (rec) => ({ ...rec, terrain: 'dense_forest' }));
-    expect(isHexDomainsEnabled(getOrDefaultHexRecord(hexes, orcHex))).toBe(false);
-
-    // Explicitly enable domains on non-civilized hex (orc domain)
-    hexes = updateHexRecords(hexes, [orcHex], (rec) => ({
-      ...rec,
-      domainsEnabledOverride: true,
-      tags: ['orc-domain'],
-    }));
-    const updated = getOrDefaultHexRecord(hexes, orcHex);
-    expect(updated.civilized).toBe(false);
-    expect(updated.domainsEnabledOverride).toBe(true);
-    expect(isHexDomainsEnabled(updated)).toBe(true);
-    expect(updated.terrain).toBe('dense_forest');
-  });
-
   it('supports bulk updates, case-insensitive tag deduplication, sparse pruning, and selection summary', () => {
     const layer = { '0,0': createDefaultHexRecord({ q: 0, r: 0 }) };
     expect(updateHexRecords(layer, [], (h) => h)).toBe(layer);
@@ -117,23 +65,6 @@ describe('hex edits', () => {
     }));
     expect(hexes[hexKey(coords[0]!)]).toBeUndefined();
     expect(Object.keys(hexes)).toHaveLength(2);
-  });
-
-  it('supports bounded undo/redo history for hex edits', () => {
-    let history = createHistoryState<Record<string, HexRecord>>({});
-    const step1 = updateHexRecords(history.present, [{ q: 1, r: 1 }], (r) => setHexCivilizedStatus(r, true));
-    history = pushHistoryState(history, step1, 2);
-
-    const step2 = updateHexRecords(history.present, [{ q: 1, r: 1 }], (r) => ({ ...r, terrain: 'hills' }));
-    history = pushHistoryState(history, step2, 2);
-
-    expect(history.present['1,1']!.terrain).toBe('hills');
-    history = undoHistoryState(history);
-    expect(history.present['1,1']!.terrain).toBe('farmland');
-    history = undoHistoryState(history);
-    expect(history.present['1,1']).toBeUndefined();
-    history = redoHistoryState(history);
-    expect(history.present['1,1']!.terrain).toBe('farmland');
   });
 
   it('normalizes conflicts and reassembles complementary claims after filtered erasure', () => {

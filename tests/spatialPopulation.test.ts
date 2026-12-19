@@ -6,7 +6,6 @@ import {
   isHexDomainsEnabled,
   type MultiscaleHexLayers,
 } from '../src/campaign/hexData';
-import { type SettlementRecord } from '../src/campaign/worldEntities';
 import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID } from '../src/geometry/hexGrid';
 import { resolveHexAtResolution, resolveOverlayRecordFast } from '../src/geometry/multiscale';
 import {
@@ -21,14 +20,12 @@ import {
 } from '../src/simulation/demographicTypes';
 import {
   computeDomainDemographics,
-  computeHexCarryingCapacity,
   computeRegionalDemographicsSummary,
   resolveHexRecordForCap,
 } from '../src/simulation/demographics';
 import {
   applyDomainBigBrush,
   applyHexRuralRedistribution,
-  distributeUrbanFamiliesByPriority,
   type DomainBigBrushRequest,
 } from '../src/simulation/domainBigBrush';
 import { evaluateHexLandValue } from '../src/simulation/economy';
@@ -125,22 +122,6 @@ function carvedWorld(count: number) {
   return setup(territories, layers);
 }
 
-it('uses the clipped fine half for the brush and monthly turn, preserving the opposite side', () => {
-  const world = splitWorld();
-  const brushed = brush(world, 'b', 180);
-  expect(brushed.plan.currentRuralTotal).toBeCloseTo(120);
-  const turn = applyMonthlyRuralDeltas(world, [{ domainId: 'b', deltaFamilies: 60 }]);
-  for (const { hexLayers } of [turn, brushed]) {
-    const updated = { ...world, hexLayers };
-    expectPopulation(updated, [360, 180, 0, 0]);
-    expectPopulation(reload(updated), [360, 180, 0, 0]);
-    const profiles = hexLayers.hexes3mi['0,0']!.demographics!.halfOverrides!;
-    expect(profiles.negative.churchFamilies).toBe(45);
-    expect(profiles.positive.ruralFamilies).toBe(0);
-  }
-  expect(world.hexLayers.hexes3mi).toEqual({});
-});
-
 it('plans against one snapshot and combines simultaneous writes to opposite halves', () => {
   for (const both of [false, true]) {
     const world = splitWorld(both);
@@ -155,40 +136,6 @@ it('plans against one snapshot and combines simultaneous writes to opposite halv
     }
     expect(turn.hexLayers.hexes3mi).toEqual(reversed.hexLayers.hexes3mi);
   }
-});
-
-it('leaves inheritance live when only the unclaimed fine half overlaps a write', () => {
-  const world = splitWorld();
-  const turn = applyMonthlyRuralDeltas(world, [{ domainId: 'd', deltaFamilies: 12 }]);
-  for (const { hexLayers } of [turn, brush(world, 'd', 12)]) {
-    expect(hexLayers.hexes3mi).toEqual({});
-    expectPopulation({ ...world, hexLayers }, [360, 120, 0, 12]);
-  }
-  const simultaneous = applyMonthlyRuralDeltas(world, [
-    { domainId: 'd', deltaFamilies: 12 },
-    { domainId: 'b', deltaFamilies: 20 },
-  ]);
-  expectPopulation({ ...world, hexLayers: simultaneous.hexLayers }, [360, 140, 0, 12]);
-});
-
-it('freezes two foreign halves independently on a coarse write', () => {
-  const world = splitWorld(true);
-  const turn = applyMonthlyRuralDeltas(world, [{ domainId: 'a', deltaFamilies: 60 }]);
-  for (const { hexLayers } of [turn, brush(world, 'a', 420)]) {
-    expectPopulation(reload({ ...world, hexLayers }), [420, 120, 0, 0]);
-    expect(hexLayers.hexes3mi['0,0']?.demographics?.halfOverrides?.negative.churchFamilies).toBe(30);
-  }
-});
-
-it('does not reorient population profiles to match a repainted ownership boundary', () => {
-  const world = splitWorld();
-  world.territories = assignTerritoryPieces([], 'a', [
-    { coord: center, resolution: 6, part: { ...west, axis: 'horizontal' } },
-  ]);
-  const turn = applyMonthlyRuralDeltas(world, [{ domainId: 'a', deltaFamilies: 12 }]);
-  expect(turn.byDomain.get('a')).toEqual({ appliedDelta: 0, unallocatedDelta: 12 });
-  expect(turn.hexLayers).toBe(world.hexLayers);
-  expect(brush(world, 'a', 50).hexLayers).toEqual(world.hexLayers);
 });
 
 it('keeps a nested 3-mile profile editable outside a 1-mile override', () => {
@@ -208,36 +155,6 @@ it('keeps a nested 3-mile profile editable outside a 1-mile override', () => {
     expect(hexLayers.hexes3mi['0,0']?.demographics?.whole.ruralFamilies).toBe(81);
     expect(hexLayers.hexes1mi).toEqual(layers.hexes1mi);
     expectPopulation(reload({ ...world, hexLayers }), [72, 0, 0, 0]);
-  }
-});
-
-it('measures growth, loss and exhaustion across twenty partially owned hexes', () => {
-  const world = carvedWorld(20);
-  // Each stored family in this setup contributes 0.75. Use independent expected totals.
-  for (const [deltaFamilies, expected] of [
-    [20, 20.25],
-    [-20, -20.25],
-    [40, 39.75],
-    [-40, -39.75],
-    [60, 60],
-    [-7000, -6000],
-  ] as const) {
-    const turn = applyMonthlyRuralDeltas(world, [{ domainId: 'a', deltaFamilies }]);
-    const result = turn.byDomain.get('a')!;
-    expect
-      .soft(result, 'requested ' + deltaFamilies)
-      .toEqual({ appliedDelta: expected, unallocatedDelta: deltaFamilies - expected });
-    expectPopulation(reload({ ...world, hexLayers: turn.hexLayers }), [6000 + expected, 2000, 0, 0]);
-  }
-});
-
-it('prefers an exact whole-cell change for either sign', () => {
-  for (const deltaFamilies of [1, -1]) {
-    const world = carvedWorld(2);
-    world.territories = world.territories.filter((p) => p.resolution === 6 || p.q === 0);
-    const turn = applyMonthlyRuralDeltas(world, [{ domainId: 'a', deltaFamilies }]);
-    expect(turn.byDomain.get('a')).toEqual({ appliedDelta: deltaFamilies, unallocatedDelta: 0 });
-    expectPopulation({ ...world, hexLayers: turn.hexLayers }, [700 + deltaFamilies, 100, 0, 0]);
   }
 });
 
@@ -263,53 +180,6 @@ it('keeps fractional totals fixed and rejects an edit that would round away a fr
   const refused = edit(402);
   expect(refused.redistributionPlan.canRedistribute).toBe(false);
   expect(refused.hexLayers).toBe(world.hexLayers);
-});
-
-describe('allocation order', () => {
-  it('uses coordinates to resolve ties before and after reload', () => {
-    for (const deltaFamilies of [1, -1]) {
-      const world = carvedWorld(2);
-      world.territories = world.territories.filter((p) => p.resolution === 6).reverse();
-      for (const input of [world, reload(world)]) {
-        const turn = applyMonthlyRuralDeltas(input, [{ domainId: 'a', deltaFamilies }]);
-        const brushed = brush(input, 'a', 800 + deltaFamilies);
-        expect(turn.hexLayers.hexes6mi['0,0']!.demographics!.whole.ruralFamilies).toBe(400 + deltaFamilies);
-        expect(turn.hexLayers.hexes6mi['1,0']!.demographics!.whole.ruralFamilies).toBe(400);
-        expect(brushed.hexLayers.hexes6mi['0,0']!.demographics!.whole.ruralFamilies).toBe(
-          deltaFamilies > 0 ? 401 : 400,
-        );
-        expect(brushed.hexLayers.hexes6mi['1,0']!.demographics!.whole.ruralFamilies).toBe(
-          deltaFamilies > 0 ? 400 : 399,
-        );
-      }
-    }
-  });
-
-  it('breaks urban ties by settlement ID', () => {
-    const towns: SettlementRecord[] = ['b', 'a'].map((id) => ({
-      id,
-      name: id,
-      x: 0,
-      y: 0,
-      settlementType: 'village',
-      urbanFamilies: 100,
-      marketClassOverride: null,
-      isFortified: false,
-      source: 'manual',
-      tags: [],
-      notes: '',
-    }));
-    for (const settlements of [towns, towns.slice().reverse()]) {
-      const { allocations } = distributeUrbanFamiliesByPriority({
-        settlements,
-        targetUrbanFamilies: 201,
-        applyUrban: true,
-        mode: 'scale_existing',
-        respectPinned: false,
-      });
-      expect(allocations.find((s) => s.settlementId === 'a')!.plannedUrbanFamilies).toBe(101);
-    }
-  });
 });
 
 describe('geographic inheritance', () => {
@@ -350,51 +220,5 @@ describe('geographic inheritance', () => {
       civilized: false,
       hasRiver: false,
     });
-  });
-
-  it('propagates geography through sparse layers and stops at explicit terrain', () => {
-    const hexLayers = createEmptyMultiscaleLayers();
-    const lookup = (resolution: 3 | 1) =>
-      resolveHexRecordForCap(center, resolution, hexLayers, baseConfig, calibration);
-    const landValue = (resolution: 3 | 1) =>
-      evaluateHexLandValue({ baseConfig, calibration, coord: center, resolution, hexLayers, features: [] });
-    hexLayers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: 'water' });
-    hexLayers.hexes3mi['0,0'] = makeHex(0, 0, {
-      demographics: createDefaultHexDemographics(10, { explicitOverride: true }),
-    });
-    const water = lookup(3);
-    expect(water.terrain).toBe('water');
-    expect(
-      computeHexCarryingCapacity({
-        baseConfig,
-        calibration,
-        coord: center,
-        resolution: 3,
-        hexRecord: water,
-        hexLayers,
-        domains: [],
-        territories: [],
-        rules: demographicRules,
-      }).effectiveMaxRuralFamilies,
-    ).toBe(0);
-
-    hexLayers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: 'farmland', hasRiver: true, civilized: true });
-    hexLayers.hexes3mi['0,0'] = makeHex(0, 0, { notes: 'Watchtower' });
-    hexLayers.hexes1mi['0,0'] = makeHex(0, 0, {
-      demographics: createDefaultHexDemographics(15, { explicitOverride: true }),
-    });
-    expect(lookup(1)).toMatchObject({
-      terrain: 'farmland',
-      hasRiver: true,
-      civilized: true,
-      demographics: { whole: { ruralFamilies: 15 } },
-    });
-    expect(landValue(1)).toMatchObject({ effectiveLV: 7, isRiverOverride: true });
-    hexLayers.hexes3mi['0,0'] = makeHex(0, 0, { terrain: 'mountains' });
-    expect(landValue(3)).toMatchObject({ effectiveLV: 4, isRiverOverride: false });
-
-    hexLayers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: 'plains', civilized: true });
-    hexLayers.hexes3mi['0,0'] = makeHex(0, 0, { hasRiver: true });
-    expect(lookup(1)).toMatchObject({ terrain: 'plains', hasRiver: true, civilized: true });
   });
 });

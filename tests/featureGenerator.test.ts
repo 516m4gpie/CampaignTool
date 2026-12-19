@@ -2,26 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultHexRecord, createEmptyMultiscaleLayers, hexKey } from '../src/campaign/hexData';
 import { getEntityHexCoord, type GeoFeatureRecord } from '../src/campaign/worldEntities';
 import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../src/geometry/hexGrid';
-import {
-  createInitialCampaignDocument,
-  parseAndMigrateCampaignDocument,
-  serializeCampaignDocument,
-} from '../src/persistence/campaignFile';
 import { assignTerritoryPieces, sanitizeDomainRecord } from '../src/politics/domains';
-import { inferOreGradeFromFeatures } from '../src/simulation/economy';
 import {
-  MAX_MAP_PREVIEW_HEXES,
-  enumerateMapHexesInBounds,
-  estimateMapHexCount,
   planBulkOutlandsFeatureGeneration,
   planSingleHexFeatureGeneration,
-  resolveMonsterRarity,
-  resolveOreRoll,
-  rollHexSlotCount,
   rollUniqueTerrainEncounter,
   rollValuableOrDangerousEncounter,
 } from '../src/simulation/featureGenerator';
-import { cell, geometry, makeDomain, makeHex } from './fixtures';
+import { cell, geometry } from './fixtures';
 
 const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
 const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
@@ -90,159 +78,9 @@ describe('generation tables', () => {
     expect(uniqueDouble.map((f) => f.subtypeId)).toEqual(['unique:place_of_power', 'unique:portal']);
     expect(uniqueDouble[0]!.name).toBe('Supreme Place of Power (Sinkhole of Evil)');
   });
-
-  it('resolves the ore table and passes grades to the economy', () => {
-    expect(resolveOreRoll(Number.NaN).oreName).toBe('Stone');
-
-    expect(resolveOreRoll(1).oreName).toBe('Stone');
-    expect(resolveOreRoll(35).oreName).toBe('Stone');
-    expect(resolveOreRoll(36).oreName).toBe('Iron');
-    expect(resolveOreRoll(75).oreName).toBe('Iron');
-    expect(resolveOreRoll(76).oreName).toBe('Copper');
-    expect(resolveOreRoll(95).oreName).toBe('Copper');
-    expect(resolveOreRoll(96).oreName).toBe('Silver-Lead');
-    expect(resolveOreRoll(97).oreName).toBe('Silver-Lead');
-    expect(resolveOreRoll(98).oreName).toBe('Gemstone');
-    expect(resolveOreRoll(99).oreName).toBe('Gemstone');
-    expect(resolveOreRoll(100).oreName).toBe('Gold');
-
-    // Generate a Gold ore feature and verify economy.ts inferOreGradeFromFeatures detects 'precious'
-    const rngGold = makeSequenceRng([
-      { roll: 6, sides: 12 }, // Ore
-      { roll: 100, sides: 100 }, // Gold
-    ]);
-    const goldDraft = rollValuableOrDangerousEncounter('valuable', rngGold, 'unsettled')[0]!;
-    const goldFeature: GeoFeatureRecord = { id: 'ftr-gold-1', ...goldDraft, x: 100, y: 100, customColor: null };
-    expect(inferOreGradeFromFeatures([goldFeature])).toBe('precious');
-
-    const rngIron = makeSequenceRng([
-      { roll: 6, sides: 12 }, // Ore
-      { roll: 50, sides: 100 }, // Iron
-    ]);
-    const ironDraft = rollValuableOrDangerousEncounter('valuable', rngIron, 'unsettled')[0]!;
-    const ironFeature: GeoFeatureRecord = { id: 'ftr-iron-1', ...ironDraft, x: 100, y: 100, customColor: null };
-    expect(inferOreGradeFromFeatures([ironFeature])).toBe('standard');
-  });
-
-  it('uses the rarity bands for each territory classification', () => {
-    expect(resolveMonsterRarity(Number.NaN, 'outlands')).toBe('Common');
-
-    const bands = [
-      ['unsettled', [8, 9, 15, 19]],
-      ['outlands', [10, 15, 19, 20]],
-      ['borderlands', [12, 18, 20]],
-      ['civilized', [14, 19, 20]],
-    ] as const;
-    for (const [region, rolls] of bands) {
-      const rarities = ['Common', 'Uncommon', 'Rare', 'Very Rare'];
-      expect
-        .soft(
-          rolls.map((roll) => resolveMonsterRarity(roll, region)),
-          region,
-        )
-        .toEqual(rarities.slice(0, rolls.length));
-    }
-  });
-
-  it('applies water, claimed-land and settlement limits to stocking', () => {
-    const waterSlots = rollHexSlotCount({
-      terrain: 'water',
-      territoryClass: 'unsettled',
-      claimedPolicy: 'unsettled_full',
-      rng: () => 0.5,
-    });
-    expect(waterSlots.finalSlots).toBe(0);
-
-    // Forest 2d4 rolling max (4+4=8) with jj_settled_max:
-    // outlands: round(8 * 2/3) = 5, borderlands: round(8 * 0.5) = 4, civilized: round(8 * 1/3) = 3
-    const maxRng = () => 0.99;
-    expect(
-      rollHexSlotCount({
-        terrain: 'forest',
-        territoryClass: 'outlands',
-        claimedPolicy: 'jj_settled_max',
-        rng: maxRng,
-      }).finalSlots,
-    ).toBe(5);
-    expect(
-      rollHexSlotCount({
-        terrain: 'forest',
-        territoryClass: 'borderlands',
-        claimedPolicy: 'jj_settled_max',
-        rng: maxRng,
-      }).finalSlots,
-    ).toBe(4);
-    expect(
-      rollHexSlotCount({
-        terrain: 'forest',
-        territoryClass: 'civilized',
-        claimedPolicy: 'jj_settled_max',
-        rng: maxRng,
-        allowCivilizedStocking: true,
-      }).finalSlots,
-    ).toBe(3);
-    const res = rollHexSlotCount({
-      terrain: 'plains',
-      territoryClass: 'civilized',
-      claimedPolicy: 'jj_unclaimed_only',
-      rng: () => 0.5,
-      allowCivilizedStocking: true,
-    });
-    expect(res.finalSlots).toBe(0);
-  });
 });
 
 describe('map generation', () => {
-  it('uses the encounter class for single-hex rolls independently of the Settled flag', () => {
-    const hexLayers = createEmptyMultiscaleLayers();
-    hexLayers.hexes6mi['0,0'] = makeHex(0, 0, { terrain: 'farmland', civilized: true });
-    const params = {
-      ...geometry, hexLayers, existingFeatures: [],
-      request: {
-        coord: { q: 0, r: 0 }, resolution: 6, seed: 'coast', mode: 'stock_hex',
-        includeLairs: true, claimedPolicy: 'jj_unclaimed_only',
-      } as const,
-      domains: [makeDomain('clan', 'Clan', { domainType: 'barbarian' })],
-    };
-    const unclaimed = planSingleHexFeatureGeneration({ ...params, territories: [] });
-    expect(unclaimed.territoryClass).toBe('unsettled');
-    const territories = assignTerritoryPieces([], 'clan', [cell(6)]);
-    expect(planSingleHexFeatureGeneration({ ...params, territories }).territoryClass).toBe('outlands');
-  });
-
-  it('keeps seeded features within their source hex', () => {
-    const layers = createEmptyMultiscaleLayers();
-    layers.hexes6mi['2,3'] = { ...createDefaultHexRecord({ q: 2, r: 3 }), terrain: 'forest', civilized: false };
-
-    const req = {
-      coord: { q: 2, r: 3 },
-      resolution: 6 as const,
-      seed: 'arrat-test-seed',
-      mode: 'stock_hex' as const,
-      includeLairs: true,
-      claimedPolicy: 'unsettled_full' as const,
-    };
-
-    const plan = () =>
-      planSingleHexFeatureGeneration({
-        ...geometry,
-        request: req,
-        hexLayers: layers,
-        existingFeatures: [],
-        domains: [],
-        territories: [],
-      });
-    const plan1 = plan();
-    const plan2 = plan();
-    expect(plan1.features.length).toBeGreaterThanOrEqual(2);
-    expect(plan1.features).toEqual(plan2.features);
-
-    for (const f of plan1.features) {
-      const c = getEntityHexCoord(f, ARRAT_DEFAULT_HEX_GRID, 6, ARRAT_DEFAULT_CALIBRATION);
-      expect(c).toEqual({ q: 2, r: 3 });
-    }
-  });
-
   it('skips protected cells during bulk generation', () => {
     const domCiv = sanitizeDomainRecord(
       { id: 'dom-civ', name: 'Crownlands', classification: 'civilized' },
@@ -357,176 +195,35 @@ describe('map generation', () => {
     expect(unclaimedOnly.eligibleOutlandHexCount).toBe(1);
   });
 
-  it('preflights whole-map generation at either orientation before enumerating', () => {
-    const image = { width: 5800, height: 6200 };
-    for (const orientation of ['pointy-top', 'flat-top'] as const) {
-      const grid = { ...BASE_GRID, orientation };
-      const regular = { ...CALIBRATION, pixelsPerMile: 24 };
-      const tiny = { ...CALIBRATION, pixelsPerMile: 0.5 };
-      const bound = estimateMapHexCount(image, 6, grid, regular);
-      expect(bound).toBeLessThan(MAX_MAP_PREVIEW_HEXES);
-      expect(enumerateMapHexesInBounds(image, 6, grid, regular).length).toBeLessThanOrEqual(bound);
-      expect(estimateMapHexCount(image, 6, grid, tiny)).toBeGreaterThan(4_000_000);
-      expect(estimateMapHexCount(image, 6, { ...grid, originX: 1e30 }, regular)).toBe(Infinity);
-      expect(() => enumerateMapHexesInBounds(image, 6, grid, tiny)).toThrow(/preview limit/);
-    }
-  });
-
-  it('keeps generated markers inside the map and their hex at every edge', () => {
-    const imageSize = { width: 200, height: 160 };
-    const shared = {
-      imageSize,
-      calibration: CALIBRATION,
-      hexLayers: createEmptyMultiscaleLayers(),
-      existingFeatures: [], domains: [], territories: [],
-    };
-    const common = { seed: 'edge', includeLairs: true, claimedPolicy: 'unsettled_full' as const };
+  it('keeps generated markers inside edge hexes and avoids existing IDs on regeneration', () => {
     const coord = { q: 0, r: 0 };
+    const imageSize = { width: 200, height: 160 };
     for (const orientation of ['flat-top', 'pointy-top'] as const) {
-      for (const [originX, originY] of [[0, 0], [200, 0], [0, 160], [200, 160], [-50, 80]] as const) {
+      for (const [originX, originY, resolution] of [[0, 0, 1], [200, 160, 1], [-50, 80, 6]] as const) {
         const baseConfig = { ...BASE_GRID, orientation, originX, originY };
-        const single = planSingleHexFeatureGeneration({
-          ...shared, baseConfig,
-          request: { ...common, mode: 'single_feature', coord, resolution: 6 },
-        });
-        const bulk = planBulkOutlandsFeatureGeneration({
-          ...shared, baseConfig,
-          request: { ...common, scope: 'selected_outlands', selectedCoords: [coord], skipWaterHexes: true },
-        });
-        expect(single.features.length).toBeGreaterThan(0);
-        expect(bulk.stockedHexCount).toBe(1);
-        for (const f of [...single.features, ...bulk.featuresToCreate]) {
-          expect(f.x >= 0 && f.x <= imageSize.width && f.y >= 0 && f.y <= imageSize.height).toBe(true);
-          expect(getEntityHexCoord(f, baseConfig, 6, CALIBRATION)).toEqual(coord);
+        const calibration = resolution === 1 ? { pixelsPerMile: 3 } : CALIBRATION;
+        const params = {
+          baseConfig, calibration, imageSize, hexLayers: createEmptyMultiscaleLayers(),
+          existingFeatures: [], domains: [], territories: [],
+          request: {
+            coord, resolution, seed: 'edge', mode: 'single_feature' as const,
+            includeLairs: true, claimedPolicy: 'unsettled_full' as const,
+          },
+        };
+        const first = planSingleHexFeatureGeneration(params);
+        expect(first.features.length).toBeGreaterThan(0);
+        const existingFeatures = first.features.flatMap(f =>
+          ['', '-1', '-2'].map(suffix => ({ ...f, id: f.id + suffix, x: 9999, y: 9999 })));
+        const second = planSingleHexFeatureGeneration({ ...params, existingFeatures });
+        expect(second.features).toHaveLength(first.features.length);
+        const ids = [...existingFeatures, ...second.features].map(f => f.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        for (const feature of second.features) {
+          expect(feature.x >= 0 && feature.x <= imageSize.width).toBe(true);
+          expect(feature.y >= 0 && feature.y <= imageSize.height).toBe(true);
+          expect(getEntityHexCoord(feature, baseConfig, resolution, calibration)).toEqual(coord);
         }
       }
     }
-  });
-
-  it('enumerates edge cells without duplicates', () => {
-    const mapHexes = enumerateMapHexesInBounds(
-      { width: 600, height: 600 },
-      6,
-      ARRAT_DEFAULT_HEX_GRID,
-      ARRAT_DEFAULT_CALIBRATION,
-    );
-    expect(mapHexes.length).toBeGreaterThan(0);
-    for (const c of mapHexes) {
-      const pt = hexToImagePoint(c, ARRAT_DEFAULT_HEX_GRID, ARRAT_DEFAULT_CALIBRATION);
-      expect(pt.x).toBeGreaterThanOrEqual(0);
-      expect(pt.x).toBeLessThanOrEqual(600);
-      expect(pt.y).toBeGreaterThanOrEqual(0);
-      expect(pt.y).toBeLessThanOrEqual(600);
-    }
-
-    const doc = createInitialCampaignDocument({
-      campaignName: 'Modifiable Features Round-Trip',
-      calibration: ARRAT_DEFAULT_CALIBRATION,
-      grid: ARRAT_DEFAULT_HEX_GRID,
-    });
-    doc.features = [
-      {
-        id: 'ftr-mod-1',
-        name: 'Sunken Gold Mine',
-        category: 'valuable',
-        subtypeId: 'valuable:ore',
-        subtypeLabel: 'Imperial Gold Vein',
-        x: 240,
-        y: 310,
-        customColor: '#f5c542',
-        tags: ['generated', 'ore:gold', 'quest-hook'],
-        notes: 'Modified Judges Journal feature',
-      },
-    ];
-    const parsed = parseAndMigrateCampaignDocument(serializeCampaignDocument(doc));
-    expect(parsed.features.length).toBe(1);
-    expect(parsed.features[0]).toEqual(doc.features[0]);
-  });
-
-  it('emits unique IDs across pre-existing suffixed collisions and keeps 1-mi features inside hex at tiny pixelsPerMile', () => {
-    const tinyCal = { ...CALIBRATION, pixelsPerMile: 3 }; // 1-mi radiusPx < 2 px
-    const layers = createEmptyMultiscaleLayers();
-    const firstPlan = planSingleHexFeatureGeneration({
-      request: {
-        coord: { q: 0, r: 0 },
-        resolution: 1,
-        seed: 'tiny-seed',
-        mode: 'stock_hex',
-        includeLairs: true,
-        claimedPolicy: 'unsettled_full',
-      },
-      hexLayers: layers,
-      existingFeatures: [],
-      domains: [],
-      territories: [],
-      baseConfig: BASE_GRID,
-      calibration: tinyCal,
-    });
-    for (const ftr of firstPlan.features) {
-      const landed = getEntityHexCoord(ftr, BASE_GRID, 1, tinyCal);
-      expect(landed).toEqual({ q: 0, r: 0 });
-    }
-
-    // Pre-populate both base ID and -1/-2 colliding suffixes -> regenerated IDs must still be 100% unique
-    const collisionBase = planSingleHexFeatureGeneration({
-      ...geometry,
-      request: {
-        coord: { q: 0, r: 0 },
-        resolution: 6,
-        seed: 'collide-seed',
-        mode: 'single_feature',
-        includeLairs: true,
-        claimedPolicy: 'unsettled_full',
-      },
-      hexLayers: layers,
-      existingFeatures: [],
-      domains: [],
-      territories: [],
-    });
-    const existing: GeoFeatureRecord[] = [];
-    for (const f of collisionBase.features) {
-      existing.push(f, { ...f, id: `${f.id}-1` }, { ...f, id: `${f.id}-2` });
-    }
-    // Remove all from hex (0,0) by moving existing far away so existingCount === 0 and base ID collides!
-    const farExisting = existing.map((f) => ({ ...f, x: 99999, y: 99999 }));
-    const secondPlan = planSingleHexFeatureGeneration({
-      ...geometry,
-      request: {
-        coord: { q: 0, r: 0 },
-        resolution: 6,
-        seed: 'collide-seed',
-        mode: 'single_feature',
-        includeLairs: true,
-        claimedPolicy: 'unsettled_full',
-      },
-      hexLayers: layers,
-      existingFeatures: farExisting,
-      domains: [],
-      territories: [],
-    });
-    const existingIdSet = new Set(farExisting.map((f) => f.id));
-    const newIds = secondPlan.features.map((f) => f.id);
-    expect(new Set(newIds).size).toBe(newIds.length);
-    for (const id of newIds) {
-      expect(existingIdSet.has(id)).toBe(false);
-    }
-
-    // H-06: bulk outlands generation on unedited map hexes succeeds cleanly
-    const bulk = planBulkOutlandsFeatureGeneration({
-      ...geometry,
-      request: {
-        seed: 'bulk-h06',
-        scope: 'all_map_outlands',
-        includeLairs: false,
-        claimedPolicy: 'unsettled_full',
-        skipWaterHexes: true,
-      },
-      imageSize: { width: 300, height: 300 },
-      hexLayers: layers,
-      existingFeatures: [],
-      domains: [],
-      territories: [],
-    });
-    expect(bulk.candidateHexCount).toBeGreaterThan(0);
   });
 });

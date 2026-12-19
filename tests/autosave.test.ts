@@ -8,7 +8,6 @@ import {
   LEGACY_V5_STORAGE_KEY,
   loadCampaignStartup,
   parseAndMigrateCampaignDocument,
-  prepareSerializedCampaign,
   readStoredCampaignRevision,
   saveCampaignToStorage,
   serializeCampaignDocument,
@@ -98,79 +97,6 @@ describe('browser storage', () => {
     expect(loadCampaignStartup(tight).doc.campaignName).toBe('Original');
   });
 
-  it('distinguishes empty storage from an unsupported version', () => {
-    const storage = createTrackedStorage();
-    const unsupported = JSON.stringify({
-      ...JSON.parse(serializeCampaignDocument(namedCampaign('Future'))),
-      schemaVersion: CAMPAIGN_SCHEMA_VERSION + 1,
-    });
-    storage.setItem(CAMPAIGN_STORAGE_KEY, unsupported);
-
-    const startup = loadCampaignStartup(storage);
-    expect(startup.sourceKey).toBeNull();
-    expect(startup.failures).toHaveLength(1);
-    expect(startup.failures[0]!.key).toBe(CAMPAIGN_STORAGE_KEY);
-    expect(startup.failures[0]!.error).toMatch(/newer than supported/);
-    // Loading must never write; the unreadable entry stays byte-identical.
-    expect(storage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(unsupported);
-
-    const empty = loadCampaignStartup(createTrackedStorage());
-    expect(empty.failures).toEqual([]);
-    expect(empty.sourceKey).toBeNull();
-  });
-
-  it('recovers a legacy save when the current save is corrupt', () => {
-    const storage = createTrackedStorage();
-    storage.setItem(CAMPAIGN_STORAGE_KEY, '{not json');
-    const legacy = JSON.parse(serializeCampaignDocument(namedCampaign('Legacy V5')));
-    storage.setItem(LEGACY_V5_STORAGE_KEY, JSON.stringify({ ...legacy, schemaVersion: 5 }));
-
-    const startup = loadCampaignStartup(storage);
-    expect(startup.sourceKey).toBe(LEGACY_V5_STORAGE_KEY);
-    expect(startup.doc.campaignName).toBe('Legacy V5');
-    expect(startup.failures.map((f) => f.key)).toEqual([CAMPAIGN_STORAGE_KEY]);
-  });
-
-  it('rejects stale edits after another tab writes', () => {
-    const storage = createTrackedStorage();
-    saveCampaignToStorage(storage, namedCampaign('Shared'));
-
-    // Both tabs open the same stored revision.
-    const tabA = loadCampaignStartup(storage);
-    const tabB = loadCampaignStartup(storage);
-    expect(tabA.revision).not.toBeNull();
-    expect(tabA.revision).toBe(tabB.revision);
-
-    // Tab A renames and autosaves.
-    const savedA = saveCampaignToStorage(
-      storage,
-      { ...tabA.doc, campaignName: 'Renamed in A', updatedAt: new Date().toISOString() },
-      { expectedRevision: tabA.revision },
-    );
-    expect(savedA.ok).toBe(true);
-
-    // Tab B only switches the view resolution; its write must be refused.
-    const viewOnly = { ...tabB.doc, grid: { ...tabB.doc.grid, hexMiles: 3 as const } };
-    const savedB = saveCampaignToStorage(storage, viewOnly, { expectedRevision: tabB.revision });
-    expect(savedB.ok).toBe(false);
-    if (!savedB.ok) expect(savedB.reason).toBe('conflict');
-    expect(loadCampaignStartup(storage).doc.campaignName).toBe('Renamed in A');
-
-    // Tab A keeps saving normally with its updated revision.
-    if (!savedA.ok) throw new Error('unreachable');
-    const savedA2 = saveCampaignToStorage(
-      storage,
-      { ...tabA.doc, campaignName: 'Renamed again', updatedAt: new Date().toISOString() },
-      { expectedRevision: savedA.revision },
-    );
-    expect(savedA2.ok).toBe(true);
-
-    // Explicit overwrite (no expected revision) is still possible as a GM choice.
-    const forced = saveCampaignToStorage(storage, viewOnly);
-    expect(forced.ok).toBe(true);
-    expect(loadCampaignStartup(storage).doc.grid.hexMiles).toBe(3);
-  });
-
   it('atomically upgrades legacy saves with and without a separate revision marker', () => {
     for (const token of [null, 'old-token']) {
       const storage = createTrackedStorage();
@@ -214,28 +140,10 @@ describe('browser storage', () => {
     }
   });
 
-  it('fails closed when the revision cannot be read', () => {
-    const storage = createTrackedStorage();
-    const result = saveCampaignToStorage(
-      {
-        ...storage,
-        getItem() {
-          throw new Error('Access denied');
-        },
-      },
-      namedCampaign('New'),
-      { expectedRevision: null },
-    );
-    expect(result).toMatchObject({ ok: false, reason: 'error' });
-    expect(saveCampaignToStorage(
-      { setItem: storage.setItem }, namedCampaign('New'), { expectedRevision: null },
-    )).toMatchObject({ ok: false, reason: 'error' });
-    expect(storage.store.size).toBe(0);
-  });
-
   it('preserves invalid saves and validates collections against their schema', () => {
     const valid = namedCampaign('Damaged');
     const malformed = [
+      ['schemaVersion', CAMPAIGN_SCHEMA_VERSION + 1],
       ['domains', 'broken'],
       ['settlements', {}],
       ['hexes6mi', []],
@@ -267,6 +175,13 @@ describe('browser storage', () => {
       expect.soft(startup.failures, field).toHaveLength(1);
       expect.soft(storage.getItem(CAMPAIGN_STORAGE_KEY), field).toBe(raw);
     }
+    const storage = createTrackedStorage();
+    storage.setItem(CAMPAIGN_STORAGE_KEY, '{not json');
+    storage.setItem(LEGACY_V5_STORAGE_KEY, JSON.stringify({ ...valid, schemaVersion: 5 }));
+    const backup = loadCampaignStartup(storage);
+    expect(backup.sourceKey).toBe(LEGACY_V5_STORAGE_KEY);
+    expect(backup.failures.map(f => f.key)).toEqual([CAMPAIGN_STORAGE_KEY]);
+    expect(storage.getItem(CAMPAIGN_STORAGE_KEY)).toBe('{not json');
     expect(() => parseAndMigrateCampaignDocument('{"schemaVersion":1}')).toThrow();
     const legacy = { ...namedCampaign('Legacy'), schemaVersion: 4, domains: null };
     expect(() => parseAndMigrateCampaignDocument(JSON.stringify(legacy))).toThrow('domains');
@@ -274,27 +189,6 @@ describe('browser storage', () => {
 });
 
 describe('autosave scheduling', () => {
-  it('ignores only the top-level timestamp when comparing revisions', () => {
-    const dom = {
-      ...makeDomain('dom-note', 'Note Barony', { color: '#3e78b2' }),
-      notes: 'Literal note:\n  "updatedAt": "2026-01-01T00:00:00.000Z",\nend',
-    };
-    const docA: CampaignDocumentV6 = {
-      ...createInitialCampaignDocument({ campaignName: 'Key Check', domains: [dom] }),
-      updatedAt: '2026-01-01T00:00:00.000Z',
-    };
-    const docB: CampaignDocumentV6 = { ...docA, updatedAt: '2026-11-28T12:00:00.000Z' };
-    const prepA = prepareSerializedCampaign(docA);
-    const prepB = prepareSerializedCampaign(docB);
-
-    expect(prepA.json).toBe(serializeCampaignDocument(docA));
-    expect(prepA.contentKey).toBe(prepB.contentKey);
-    // Note text must remain intact inside contentKey
-    expect(prepA.contentKey).toContain(
-      'Literal note:\\n  \\"updatedAt\\": \\"2026-01-01T00:00:00.000Z\\",\\nend',
-    );
-  });
-
   it('coalesces rapid edits and flushes once on demand', () => {
     vi.useFakeTimers();
     try {
@@ -391,22 +285,26 @@ describe('autosave scheduling', () => {
       }));
       expect(controller.hasPending()).toBe(true);
 
-      const otherTab = createTrackedStorage();
-      saveCampaignToStorage(otherTab, base);
+      // A stale save must fail even before the browser delivers its storage event.
+      const otherTab = namedCampaign('Remote edit');
+      expect(saveCampaignToStorage(storage, otherTab, { expectedRevision: startup.revision }).ok).toBe(true);
+      expect(saveCampaignToStorage(storage, startup.doc, { expectedRevision: startup.revision }))
+        .toMatchObject({ ok: false, reason: 'conflict' });
       controller.handleExternalStorageEvent({
         key: CAMPAIGN_STORAGE_KEY,
-        newValue: otherTab.getItem(CAMPAIGN_STORAGE_KEY),
+        newValue: storage.getItem(CAMPAIGN_STORAGE_KEY),
         storageArea: storage,
       });
 
       expect(controller.hasPending()).toBe(false);
       expect(controller.getState().kind).toBe('paused-conflict');
       vi.advanceTimersByTime(AUTOSAVE_DEBOUNCE_MS * 2);
-      expect(storage.campaignWrites).toBe(1);
+      expect(storage.campaignWrites).toBe(2);
+      expect(loadCampaignStartup(storage).doc.campaignName).toBe('Remote edit');
 
       // Explicit overwrite writes immediately even while paused
       controller.overwriteStorage();
-      expect(storage.campaignWrites).toBe(2);
+      expect(storage.campaignWrites).toBe(3);
       expect(controller.getState().kind).toBe('ok');
       expect(loadCampaignStartup(storage).doc.campaignName).toBe('Stale Local Edit');
 

@@ -243,6 +243,8 @@ npm run build                 # Production typecheck + code-split bundle verific
 
 The full suite checks an 8,000-claim save and reload for correctness. Run `npm run test:perf` separately to check the 150 ms budget for each operation on an idle machine.
 
+For new rule values or save versions, extend the relevant test with a labeled case. Keep independent failures in separate tests. Use the full app for workflows that cross components, such as importing a campaign and undoing an edit.
+
 Vitest reuses workers for core tests. Create fresh mutable data in each test and restore clocks and mocks after use. Tests that touch browser globals belong under `tests/ui/`, where each file gets an isolated happy-dom environment. Shared map and population builders live in `tests/fixtures.ts`.
 
 ---

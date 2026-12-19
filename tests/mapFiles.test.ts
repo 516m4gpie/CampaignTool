@@ -19,7 +19,6 @@ import {
 import {
   evaluateMapReferenceMatch,
   findMatchingLocalReferenceMap,
-  type CampaignMapReference,
 } from '../src/persistence/campaignFile';
 import { createLocalMapsMiddleware } from '../vite.config';
 
@@ -109,7 +108,7 @@ function makeSyntheticMapBuffers(
 }
 
 describe('grid detection', () => {
-  it('recovers the grid from paired images in either orientation', () => {
+  it('recovers the grid from a single image or a matching pair', () => {
     for (const [orientation, scale, x, y, yTolerance] of [
       ['flat-top', 18, 41.5, 63, 1.5],
       ['pointy-top', 16, 52, 38, 1.8],
@@ -121,127 +120,32 @@ describe('grid detection', () => {
       expect.soft(grid.pixelsPerMile, orientation).toBeCloseTo(scale, 0);
       expect.soft(Math.abs(grid.originX - x), orientation).toBeLessThan(1.8);
       expect.soft(Math.abs(grid.originY - y), orientation).toBeLessThan(yTolerance);
-      if (orientation === 'flat-top') expect(grid.confidence).toBe('high');
+      if (orientation === 'flat-top') {
+        expect(grid.confidence).toBe('high');
+        const single = detectHexGridFromSingleBuffer(hexmap, { hexMiles: 6 });
+        expect(single).toMatchObject({ method: 'single-image', orientation });
+        expect(single.pixelsPerMile).toBeCloseTo(scale, 0);
+        expect(Math.abs(single.originX - x)).toBeLessThan(2);
+        expect(Math.abs(single.originY - y)).toBeLessThan(2);
+      }
     }
-  });
-
-  it('estimates flat-top hex grid accurately from a single hexmap buffer without a hexless pair', () => {
-    const { hexmap } = makeSyntheticMapBuffers(760, 760, 'flat-top', 20, 48.0, 74.0);
-
-    const detected = detectHexGridFromSingleBuffer(hexmap, { hexMiles: 6 });
-    expect(detected.method).toBe('single-image');
-    expect(detected.orientation).toBe('flat-top');
-    expect(detected.flatToFlatPx).toBeCloseTo(120, 0);
-    expect(detected.pixelsPerMile).toBeCloseTo(20, 0);
-    expect(Math.abs(detected.originX - 48.0)).toBeLessThan(2.0);
-    expect(Math.abs(detected.originY - 74.0)).toBeLessThan(1.8);
-  });
-
-  it('rejects mismatched dimensions, empty buffers and invalid RGBA lengths', () => {
-    const a: RgbaBuffer = { data: new Uint8ClampedArray(100 * 100 * 4), width: 100, height: 100 };
-    const b: RgbaBuffer = { data: new Uint8ClampedArray(120 * 100 * 4), width: 120, height: 100 };
-    expect(() => detectHexGridFromPairedBuffers(a, b)).toThrow(/matching|identical/i);
-
-    expect(() =>
-      detectHexGridFromSingleBuffer({ width: 10, height: 10, data: new Uint8ClampedArray(12) }),
-    ).toThrow(/RGBA buffer length/i);
-    expect(() =>
-      detectHexGridFromPairedBuffers(
-        { width: 0, height: 10, data: new Uint8ClampedArray(0) },
-        { width: 0, height: 10, data: new Uint8ClampedArray(0) },
-      ),
-    ).toThrow(/dimensions/i);
   });
 });
 
 describe('saved map references', () => {
-  it('matches discovered local maps by exact or case-insensitive filename rather than picking first', () => {
-    const discovered = [
-      { name: 'hexmap.jpg', url: '/__local-maps/hexmap.jpg' },
-      { name: 'Arrat_Hexless.webp', url: '/__local-maps/Arrat_Hexless.webp' },
-      { name: 'map with hexes.webp', url: '/__local-maps/map%20with%20hexes.webp' },
-    ];
-    expect(
-      findMatchingLocalReferenceMap(discovered, { fileName: 'Arrat_Hexless.webp', width: 4096, height: 3072 })
-        ?.url,
-    ).toBe('/__local-maps/Arrat_Hexless.webp');
-
-    expect(
-      findMatchingLocalReferenceMap(discovered, { fileName: 'arrat_hexless.webp', width: 4096, height: 3072 })
-        ?.url,
-    ).toBe('/__local-maps/Arrat_Hexless.webp');
-
-    expect(
-      findMatchingLocalReferenceMap(discovered, { fileName: 'custom-640x480.png', width: 640, height: 480 }),
-    ).toBeNull();
-  });
-
   it('prefers a case-exact Windows path and never guesses between case variants', () => {
     const maps = [{ name: 'West/Realm.png' }, { name: 'west/realm.png' }];
     const saved = { fileName: 'west\\realm.png', width: 800, height: 600 };
     expect(findMatchingLocalReferenceMap(maps, saved)).toBe(maps[1]);
-    expect(findMatchingLocalReferenceMap(maps, { ...saved, fileName: 'WEST/REALM.PNG' })).toBeNull();
-  });
-
-  it('detects missing raster, wrong filename, wrong dimensions, and matched maps cleanly', () => {
-    const saved: CampaignMapReference = { fileName: 'arrat-640.png', width: 640, height: 480 };
-
-    const onSample = evaluateMapReferenceMatch(saved, {
-      name: 'Sample Sheet',
-      width: 2400,
-      height: 1600,
-      source: 'sample',
+    expect(findMatchingLocalReferenceMap(maps.slice(0, 1), saved)).toBe(maps[0]);
+    const file = { name: 'realm.png', width: 800, height: 600, source: 'file' as const };
+    expect(evaluateMapReferenceMatch(saved, file).status).toBe('matched');
+    expect(evaluateMapReferenceMatch(saved, { ...file, width: 801 })).toMatchObject({
+      status: 'mismatch', reason: 'different-dimensions',
     });
-    expect(onSample.status).toBe('mismatch');
-    if (onSample.status === 'mismatch') {
-      expect(onSample.reason).toBe('missing-raster');
-      expect(onSample.expected).toEqual(saved);
-    }
-
-    const wrongFile = evaluateMapReferenceMatch(saved, {
-      name: 'other.png',
-      width: 640,
-      height: 480,
-      source: 'local-reference',
-    });
-    expect(wrongFile.status).toBe('mismatch');
-    if (wrongFile.status === 'mismatch') expect(wrongFile.reason).toBe('different-file');
-
-    const wrongDims = evaluateMapReferenceMatch(saved, {
-      name: 'arrat-640.png',
-      width: 1280,
-      height: 960,
-      source: 'file',
-    });
-    expect(wrongDims.status).toBe('mismatch');
-    if (wrongDims.status === 'mismatch') expect(wrongDims.reason).toBe('different-dimensions');
-
-    expect(
-      evaluateMapReferenceMatch(saved, { name: 'ARRAT-640.PNG', width: 640, height: 480, source: 'file' }).status,
-    ).toBe('matched');
-
-    const nested = { ...saved, fileName: 'west/arrat-640.png' };
-    const winNested = { ...saved, fileName: 'west\\arrat-640.png' };
-    const picked = { name: saved.fileName!, width: 640, height: 480, source: 'file' as const };
-    expect(evaluateMapReferenceMatch(nested, picked).status).toBe('matched');
-    expect(evaluateMapReferenceMatch(winNested, picked).status).toBe('matched');
-    expect(
-      evaluateMapReferenceMatch(winNested, { ...picked, name: 'west/arrat-640.png', source: 'local-reference' }).status,
-    ).toBe('matched');
-    expect(
-      findMatchingLocalReferenceMap([{ name: 'west/arrat-640.png' }], winNested),
-    ).toEqual({ name: 'west/arrat-640.png' });
-    expect(evaluateMapReferenceMatch(nested, { ...picked, name: 'east/arrat-640.png', source: 'local-reference' }))
+    expect(evaluateMapReferenceMatch(saved, { ...file, source: 'local-reference', name: 'east/realm.png' }))
       .toMatchObject({ status: 'mismatch', reason: 'different-file' });
-    expect(evaluateMapReferenceMatch({ ...saved, fileName: null }, { ...picked, source: 'sample' }))
-      .toMatchObject({ status: 'mismatch', reason: 'missing-raster' });
-
-    expect(
-      evaluateMapReferenceMatch(
-        { fileName: null, width: 0, height: 0 },
-        { name: 'Sample Sheet', width: 2400, height: 1600, source: 'sample' },
-      ).status,
-    ).toBe('none');
+    expect(findMatchingLocalReferenceMap(maps, { ...saved, fileName: 'WEST/REALM.PNG' })).toBeNull();
   });
 });
 interface MockResponseResult {

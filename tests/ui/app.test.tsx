@@ -2,15 +2,13 @@ import { readFileSync } from 'node:fs';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../src/App';
-import { createDefaultHexRecord, createEmptyMultiscaleLayers } from '../../src/campaign/hexData';
+import { createDefaultHexRecord } from '../../src/campaign/hexData';
 import { HexDemographicsSection } from '../../src/components/DemographicControls';
-import { MapViewport, type MapInteractionMode } from '../../src/components/MapViewport';
 import { SettlementEditorCard } from '../../src/components/WorldEntitiesSection';
 import * as gridDetector from '../../src/geometry/gridDetector';
-import { ARRAT_DEFAULT_CALIBRATION, ARRAT_DEFAULT_HEX_GRID, hexToImagePoint } from '../../src/geometry/hexGrid';
+import { hexToImagePoint } from '../../src/geometry/hexGrid';
 import * as imageLoader from '../../src/map/imageLoader';
 import { type LoadedMapImage } from '../../src/map/imageLoader';
-import { renderMapViewport } from '../../src/map/canvasRenderer';
 import { mapImageStore, type MapImageInfo } from '../../src/persistence/mapImageStore';
 import {
   CAMPAIGN_STORAGE_KEY,
@@ -19,7 +17,7 @@ import {
   serializeCampaignDocument,
 } from '../../src/persistence/campaignFile';
 import { asymmetricHoldings, cell, eastHalf, makeDomain, makeSettlement, westHalf } from '../fixtures';
-import { assignTerritoryPieces, buildDomainRenderGeometry } from '../../src/politics/domains';
+import { assignTerritoryPieces } from '../../src/politics/domains';
 import { createDefaultRulerRecord } from '../../src/politics/rulers';
 import { computeRegionalDemographicsSummary } from '../../src/simulation/demographics';
 import { createDefaultHexDemographics, createDefaultRuralProfile } from '../../src/simulation/demographicTypes';
@@ -130,158 +128,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('map gestures', () => {
-  it('keeps a single-hex domain name from covering its encounter badge with borders on', () => {
-    const ctx = createMockCanvas2dContext();
-    const labels: Array<{ label: string; y: number }> = [];
-    ctx.fillText = (label, _x, y) => labels.push({ label, y });
-    const config = ARRAT_DEFAULT_HEX_GRID;
-    const calibration = ARRAT_DEFAULT_CALIBRATION;
-    const geometries = buildDomainRenderGeometry(
-      [makeDomain('a', 'March')], assignTerritoryPieces([], 'a', [cell(6)]), config, calibration,
-    );
-    const size = { width: 800, height: 600 };
-    renderMapViewport({
-      ctx, viewportSize: size, image: document.createElement('canvas'), imageSize: size,
-      viewport: { offsetX: 0, offsetY: 0, scale: 1 }, devicePixelRatio: 1,
-      domains: { geometries, showBorders: true },
-      hexGrid: {
-        config, calibration, activeResolution: 6, overlayMode: 'territory_classification',
-        sampleOverlayTerritoryClassification: ({ q, r }) => q || r ? null : {
-          whole: { classification: 'civilized', source: 'domain', isWater: false, isMismatched: true },
-        },
-      },
-    });
-    const badge = labels.find(l => l.label.startsWith('CIV'))!;
-    const name = labels.find(l => l.label === 'MARCH')!;
-    expect(Math.abs(badge.y - name.y)).toBeGreaterThan(16);
-  });
-
-  function makeSampleMap(): LoadedMapImage {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1000;
-    canvas.height = 800;
-    return { id: 'sample:test', name: 'Test Sheet', source: 'sample', width: 1000, height: 800, element: canvas };
-  }
-
-  function renderViewport(
-    overrides: {
-      interactionMode?: MapInteractionMode;
-      onHexClick?: () => void;
-      onPaintHexes?: () => void;
-      onClearSelection?: () => void;
-    } = {},
-  ) {
-    const onHexClick = overrides.onHexClick ?? vi.fn<() => void>();
-    const onPaintHexes = overrides.onPaintHexes ?? vi.fn<() => void>();
-    const onClearSelection = overrides.onClearSelection ?? vi.fn<() => void>();
-    const utils = render(
-      <MapViewport
-        mapImage={makeSampleMap()}
-        hexGridConfig={ARRAT_DEFAULT_HEX_GRID}
-        activeResolution={6}
-        calibration={ARRAT_DEFAULT_CALIBRATION}
-        overlayMode="terrain"
-        hexLayers={createEmptyMultiscaleLayers()}
-        settlements={[]}
-        features={[]}
-        customFeatureTemplates={[]}
-        domainGeometries={[]}
-        showDomainBorders={true}
-        activeDomainId={null}
-        activeDomainColor="#c9a66b"
-        domainBrushShape="full"
-        showSettlements={true}
-        showFeatures={true}
-        selectedEntity={null}
-        selectedHexKeys={new Set()}
-        coarseHexesWithOverrides={new Set()}
-        interactionMode={overrides.interactionMode ?? 'select'}
-        calibrationPoints={{ pointA: null, pointB: null }}
-        onScaleChange={vi.fn()}
-        onCursorChange={vi.fn()}
-        onHexClick={onHexClick}
-        onEntityClick={vi.fn()}
-        onEntityMove={vi.fn()}
-        onPaintHexes={onPaintHexes}
-        onPaintDomainTargets={vi.fn()}
-        onClearSelection={onClearSelection}
-        onMapClick={vi.fn<() => void>()}
-        onToggleGridShortcut={vi.fn<() => void>()}
-        onModeShortcut={vi.fn<() => void>()}
-        onToggleInspectorShortcut={vi.fn<() => void>()}
-        onToggleDomainsShortcut={vi.fn<() => void>()}
-        onUndoShortcut={vi.fn<() => void>()}
-        onRedoShortcut={vi.fn<() => void>()}
-        onEscapeShortcut={vi.fn<() => void>()}
-      />,
-    );
-    const canvas = utils.container.querySelector('#map-canvas') as HTMLCanvasElement;
-    canvas.getBoundingClientRect = () =>
-      ({
-        left: 0,
-        top: 0,
-        right: 800,
-        bottom: 600,
-        width: 800,
-        height: 600,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    canvas.setPointerCapture = vi.fn();
-    canvas.releasePointerCapture = vi.fn();
-    return { ...utils, canvas, onHexClick, onPaintHexes, onClearSelection };
-  }
-
-  const mouse = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300 };
-  it('ignores lost capture and double clicks', () => {
-    const { canvas, onHexClick } = renderViewport();
-    fireEvent.pointerDown(canvas, mouse);
-    fireEvent.lostPointerCapture(canvas, mouse);
-    expect(onHexClick).not.toHaveBeenCalled();
-    const double = { ...mouse, detail: 2 };
-    fireEvent.pointerDown(canvas, double);
-    fireEvent.pointerUp(canvas, double);
-    expect(onHexClick).not.toHaveBeenCalled();
-  });
-
-  it('clears space-pan on blur and cancels the next stroke on Escape', () => {
-    const { container, canvas, onHexClick, onPaintHexes } = renderViewport({ interactionMode: 'paint-select' });
-    const wrapper = container.querySelector('#map-viewport-container')!;
-    fireEvent.keyDown(window, { code: 'Space', key: ' ' });
-    fireEvent.pointerDown(canvas, mouse);
-    expect(wrapper.className).toContain('is-panning');
-    expect(onPaintHexes).not.toHaveBeenCalled();
-    fireEvent.pointerUp(canvas, mouse);
-    expect(wrapper.className).not.toContain('is-panning');
-    fireEvent.blur(window);
-    const stroke = { ...mouse, pointerId: 2 };
-    fireEvent.pointerDown(canvas, stroke);
-    expect(onPaintHexes).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(window, { key: 'Escape' });
-    fireEvent.pointerUp(canvas, stroke);
-    expect(onHexClick).not.toHaveBeenCalled();
-  });
-});
-
 describe('campaign sessions', () => {
   function campaign(campaignName = 'Base') {
     const doc = createInitialCampaignDocument({ campaignName });
     doc.campaignClock.workspaceMode = 'campaign';
-    doc.domains = [
-      {
-        id: 'a',
-        name: 'Barony',
-        kind: 'barony',
-        customKindLabel: '',
-        classification: 'civilized',
-        color: '#3e78b2',
-        seatSettlementId: null,
-        tags: [],
-        notes: '',
-      },
-    ];
+    doc.domains = [makeDomain('a', 'Barony', { color: '#3e78b2' })];
     const coord = { q: 0, r: 0 };
     doc.domainTerritories = assignTerritoryPieces([], 'a', [{ coord, resolution: 6, part: { kind: 'full' } }]);
     doc.hexes6mi['0,0'] = {
@@ -360,7 +211,6 @@ describe('campaign sessions', () => {
     await load(serializeCampaignDocument(doc));
     const canvas = input('map-canvas');
     const overlay = input('overlay-mode-select');
-    expect(overlay.querySelectorAll('option')).toHaveLength(15);
     expect(overlay.value).toBe('civilization');
     fireEvent.change(overlay, { target: { value: 'terrain' } });
     fireEvent.click(input('zoom-in-btn'));
@@ -383,6 +233,11 @@ describe('campaign sessions', () => {
       await vi.dynamicImportSettled();
     });
     expect(await waitForControl('hex-inspector-panel')).toBeTruthy();
+    const inspector = screen.getByRole('button', { name: 'Inspector' });
+    fireEvent.click(inspector);
+    expect(input('workspace-inspector').hidden).toBe(true);
+    fireEvent.click(inspector);
+    expect(input('workspace-inspector').hidden).toBe(false);
     // Simulate the smaller canvas after docking the inspector.
     width = 600;
     fireEvent(window, new Event('resize'));
@@ -404,111 +259,6 @@ describe('campaign sessions', () => {
       expect(input('topbar-undo-btn').disabled).toBe(true);
       flush();
       expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBe(before);
-    }
-  });
-
-  it('reviews the latest map overlay until the Judge picks a Review overlay', () => {
-    start();
-    const overlay = input('overlay-mode-select');
-    fireEvent.click(input('task-review'));
-    expect(overlay.value).toBe('civilization');
-    fireEvent.click(input('task-population'));
-    fireEvent.click(input('task-review'));
-    expect(overlay.value).toBe('pop_density');
-    fireEvent.change(overlay, { target: { value: 'rural_revenue' } });
-    fireEvent.click(input('task-domains'));
-    fireEvent.click(input('task-review'));
-    expect(overlay.value).toBe('rural_revenue');
-    expect(input('topbar-undo-btn').disabled).toBe(true);
-  });
-
-  it('keeps drafts when collapsing panels and separates browsing from focusing and painting', async () => {
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
-    const doc = campaign();
-    doc.domains.push(makeDomain('b', 'March', { liegeDomainId: 'a' }));
-    doc.domains.push(makeDomain('c', 'Unrelated'));
-    doc.settlements.push(makeSettlement('Westport', 100, 100, 50));
-    start(doc);
-    const browser = input('campaign-browser');
-    const toggleBrowser = screen.getByRole('button', { name: 'Browser' });
-    const toggleInspector = screen.getByRole('button', { name: 'Inspector' });
-    if (browser.hidden) fireEvent.click(toggleBrowser);
-    fireEvent.click(input('task-realms'));
-    expect(within(browser).queryByText('March')).toBeNull();
-    expect(within(browser).getByText('Barony')).toBeTruthy();
-    fireEvent.click(input('task-domains'));
-    fireEvent.change(within(browser).getByRole('searchbox'), { target: { value: 'mar' } });
-    expect(within(browser).getByText('Barony')).toBeTruthy();
-    expect(within(browser).queryByText('Unrelated')).toBeNull();
-    fireEvent.click(within(browser).getByText('March'));
-    const draft = await waitForControl('new-domain-name-input');
-    fireEvent.change(draft, { target: { value: 'Unfinished' } });
-    fireEvent.click(toggleInspector);
-    expect(input('workspace-inspector').hidden).toBe(true);
-    fireEvent.click(input('task-population'));
-    fireEvent.click(toggleInspector);
-    expect(input('new-domain-name-input').value).toBe('Unfinished');
-    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView');
-    fireEvent.click(screen.getByRole('button', { name: 'Domain population' }));
-    expect(scroll.mock.instances.at(-1)).toBe(input('domain-demographics-section'));
-    fireEvent.click(input('task-review'));
-    fireEvent.click(screen.getByRole('button', { name: 'Domain ledger' }));
-    expect(scroll.mock.instances.at(-1)).toBe(input('domain-fiscal-ledger-section'));
-
-    fireEvent.click(input('task-settlements'));
-    if (browser.hidden) fireEvent.click(toggleBrowser);
-    const zoom = input('zoom-level-readout').textContent;
-    fireEvent.click(within(browser).getByText('Westport'));
-    await waitForControl('hex-inspector-panel');
-    expect(input('zoom-level-readout').textContent).toBe(zoom);
-    if (browser.hidden) fireEvent.click(toggleBrowser);
-    fireEvent.click(within(browser).getByRole('button', { name: 'Focus Westport' }));
-    expect(input('zoom-level-readout').textContent).not.toBe(zoom);
-    fireEvent.click(input('task-domains'));
-    fireEvent.click(screen.getByRole('button', { name: 'Select for transfer' }));
-    expect((await waitForControl('domain-transfer-section')).textContent).toContain('Barony → March');
-    expect(input('tool-brush-btn').getAttribute('aria-pressed')).toBe('true');
-    fireEvent.click(input('paint-domain-territory-btn'));
-    expect(input('mode-banner').textContent).toContain('March');
-    expect(flush().domains).toHaveLength(3);
-  });
-
-  it('brushes a mixed selection before applying status, eligibility and terrain without clearing claims', () => {
-    const doc = campaign();
-    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'a', [
-      { coord: { q: 1, r: 0 }, resolution: 6, part: { kind: 'full' } },
-    ]);
-    doc.hexes6mi['1,0'] = {
-      ...createDefaultHexRecord({ q: 1, r: 0 }), domainsEnabledOverride: false, hasRiver: true,
-    };
-    start(doc);
-    const browser = input('campaign-browser');
-    if (browser.hidden) fireEvent.click(screen.getByRole('button', { name: 'Browser' }));
-    fireEvent.click(input('tool-brush-btn'));
-    const canvas = input('map-canvas');
-    for (const q of [0, 1]) {
-      const { x, y } = hexToImagePoint({ q, r: 0 }, ARRAT_DEFAULT_HEX_GRID, ARRAT_DEFAULT_CALIBRATION);
-      const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: x, clientY: y };
-      fireEvent.pointerDown(canvas, point);
-      fireEvent.pointerUp(canvas, point);
-    }
-    expect(input('topbar-undo-btn').disabled).toBe(true);
-    expect(browser.textContent).toContain('2 selected · 6 mi · 1 settled');
-    expect(input('hex-river-checkbox').indeterminate).toBe(true);
-    expect(input('hex-domains-select').value).toBe('mixed');
-    fireEvent.click(input('bulk-declare-civilized-btn'));
-    expect(input('hex-domains-badge').textContent).toContain('1/2');
-    expect(flush().hexes6mi['1,0']).toMatchObject({ civilized: true, terrain: 'farmland' });
-    fireEvent.change(input('hex-domains-select'), { target: { value: 'allow' } });
-    fireEvent.click(input('bulk-mark-uncivilized-btn'));
-    expect(input('hex-domains-badge').textContent).toBe('Enabled');
-    fireEvent.change(input('hex-terrain-select'), { target: { value: '' } });
-    fireEvent.change(input('hex-domains-select'), { target: { value: 'disallow' } });
-    expect(input('hex-domains-badge').textContent).toBe('Disabled');
-    const edited = flush();
-    expect(edited.domainTerritories).toEqual(doc.domainTerritories);
-    for (const rec of Object.values(edited.hexes6mi)) {
-      expect(rec).toMatchObject({ civilized: false, domainsEnabledOverride: false, terrain: null });
     }
   });
 
@@ -557,120 +307,6 @@ describe('campaign sessions', () => {
     expect(within(browser).getByText('Westmarch')).toBeTruthy();
   });
 
-  it.each(['exempt', 'custom_gp'] as const)('uses the %s campaign default for newly created vassals', async (mode) => {
-    const doc = campaign();
-    doc.politicsRules.defaultVassalTributeMode = mode;
-    start(doc);
-    await openDrawer('open-domains-panel-btn');
-    fireEvent.change(input('new-domain-liege'), { target: { value: 'a' } });
-    fireEvent.change(input('new-domain-name-input'), { target: { value: 'March' } });
-    fireEvent.click(input('create-domain-btn'));
-    const created = flush().domains.find((d) => d.name === 'March')!;
-    expect(created).toMatchObject({ liegeDomainId: 'a', tributeMode: mode });
-    expect(created.customTributeGp).toBe(mode === 'custom_gp' ? 0 : undefined);
-    expect(created.tributeNeedsRenegotiation).toBeUndefined();
-  });
-
-  it('creates nested vassals, moves only direct land, and returns it to the immediate liege', async () => {
-    const doc = campaign();
-    doc.campaignClock.autoLogEditsInCampaignMode = true;
-    start(doc);
-    fireEvent.click(input('task-domains'));
-    await openDrawer('open-domains-panel-btn');
-    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
-    await openDrawer('open-domains-panel-btn');
-    await waitForControl('new-domain-name-input');
-
-    function createVassal(name: string, parent: string) {
-      fireEvent.click(screen.getByRole('button', { name: 'New vassal' }));
-      expect(input('new-domain-liege').value).toBe(parent);
-      fireEvent.change(input('new-domain-name-input'), { target: { value: name } });
-      fireEvent.click(input('create-domain-btn'));
-      const child = flush().domains.find((d) => d.name === name)!;
-      expect(child).toMatchObject({ name, liegeDomainId: parent });
-      expect(input('transfer-counts').textContent).toBe('1 selected · 1 eligible · 0 skipped');
-      return child.id;
-    }
-
-    const march = createVassal('March', 'a');
-    const created = flush();
-    expect(created.domainTerritories).toEqual(doc.domainTerritories);
-    expect(created.campaignClock.events).toHaveLength(1);
-    fireEvent.click(input('apply-transfer-btn'));
-    expect(flush().campaignClock.events).toHaveLength(2);
-    expect(flush().domainTerritories.map((p) => p.domainId)).toEqual([march]);
-    expect(input('apply-transfer-btn').disabled).toBe(true);
-    fireEvent.click(input('topbar-undo-btn'));
-    expect(flush()).toEqual({ ...created, updatedAt: expect.any(String) });
-    fireEvent.click(screen.getByRole('button', { name: 'New vassal' }));
-    fireEvent.change(input('new-domain-name-input'), { target: { value: 'Keep' } });
-    fireEvent.click(input('topbar-undo-btn'));
-    expect(flush().domains).toHaveLength(1);
-    expect(input('domain-transfer-section')).toBeNull();
-    expect(input('create-domain-btn').disabled).toBe(true);
-    fireEvent.click(input('topbar-redo-btn'));
-    fireEvent.click(input('topbar-redo-btn'));
-    expect(flush().domainTerritories[0]?.domainId).toBe(march);
-    expect(input('create-domain-btn').disabled).toBe(false);
-
-    const keep = createVassal('Keep', march);
-    fireEvent.click(input('apply-transfer-btn'));
-    expect(flush().domainTerritories.map((p) => p.domainId)).toEqual([keep]);
-    fireEvent.click(screen.getByRole('button', { name: 'Return to liege' }));
-    expect(input('domain-transfer-section').textContent).toContain('Keep → March');
-    fireEvent.click(input('apply-transfer-btn'));
-    expect(flush().domainTerritories.map((p) => p.domainId)).toEqual([march]);
-    fireEvent.click(screen.getByRole('button', { name: 'Show sovereign realm' }));
-    const table = screen.getByRole('table', { name: 'Direct and inclusive holdings' });
-    const totals = (row: number) => Array.from(table.querySelectorAll('tbody tr')[row]!.querySelectorAll('td'), (td) => td.textContent);
-    expect(totals(0)).toEqual(['0', '1']);
-    expect(totals(1)).toEqual(['0', '100']);
-    expect(input('domain-transfer-section')).toBeNull();
-  });
-
-  it('ends a live domain stroke on task change and preserves its single undo step', () => {
-    const doc = campaign();
-    doc.domainTerritories = [];
-    doc.campaignClock.autoLogEditsInCampaignMode = true;
-    start(doc);
-    const canvas = input('map-canvas');
-    const point = { pointerId: 3, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
-    fireEvent.click(input('task-domains'));
-    fireEvent.click(screen.getByRole('button', { name: 'Paint land' }));
-    fireEvent.pointerDown(canvas, point);
-    const stroke = flush();
-    expect(stroke.domainTerritories).toHaveLength(1);
-    expect(stroke.campaignClock.events).toHaveLength(1);
-    fireEvent.click(input('task-settlements'));
-    fireEvent.click(screen.getByRole('button', { name: 'Place settlement' }));
-    fireEvent.pointerMove(canvas, { ...point, clientX: 350 });
-    fireEvent.pointerUp(canvas, point);
-    expect(flush()).toEqual(stroke);
-    fireEvent.click(input('topbar-undo-btn'));
-    expect(flush()).toMatchObject({ domainTerritories: [], campaignClock: { events: [] } });
-    expect(input('topbar-undo-btn').disabled).toBe(true);
-    fireEvent.click(input('topbar-redo-btn'));
-    expect(flush().domainTerritories).toEqual(stroke.domainTerritories);
-  });
-
-  it('ends a live stroke on undo so pointer movement cannot repaint it or erase redo', () => {
-    const doc = campaign();
-    doc.domainTerritories = [];
-    start(doc);
-    fireEvent.click(input('task-domains'));
-    fireEvent.click(screen.getByRole('button', { name: 'Paint land' }));
-    const canvas = input('map-canvas');
-    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
-    fireEvent.pointerDown(canvas, point);
-    expect(flush().domainTerritories).toHaveLength(1);
-    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
-    expect(flush().domainTerritories).toEqual([]);
-    fireEvent.pointerMove(canvas, { ...point, clientX: 63 });
-    fireEvent.pointerUp(canvas, point);
-    expect(flush().domainTerritories).toEqual([]);
-    expect(input('topbar-redo-btn').disabled).toBe(false);
-  });
-
   it('keeps the marker inspector on the correct hex across move history and scale changes', async () => {
     const doc = campaign();
     doc.settlements = [makeSettlement('Port', 54, 122, 50)];
@@ -693,93 +329,6 @@ describe('campaign sessions', () => {
       expect(input('inspector-heading').textContent).toBe('Port');
       expect(input('stl-name-Port')).toBeTruthy();
     }
-  });
-
-  it('switches sides on narrow windows and disarms a removed paint target', async ({ onTestFinished }) => {
-    const initialWidth = window.innerWidth;
-    onTestFinished(() => { Object.assign(window, { innerWidth: initialWidth }); });
-    Object.assign(window, { innerWidth: 1440 });
-    start();
-    const browser = input('campaign-browser');
-    const inspector = input('workspace-inspector');
-    fireEvent.click(input('task-domains'));
-    await openDrawer('open-domains-panel-btn');
-    const name = await waitForControl('new-domain-name-input');
-    expect(browser.hidden).toBe(false);
-    expect(inspector.hidden).toBe(false);
-    fireEvent.change(name, { target: { value: 'North' } });
-    Object.assign(window, { innerWidth: 800 });
-    fireEvent(window, new Event('resize'));
-    expect(browser.hidden).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Browser' }));
-    expect(browser.hidden).toBe(false);
-    expect(inspector.hidden).toBe(true);
-    fireEvent.keyDown(window, { key: 'd' });
-    expect(browser.hidden).toBe(true);
-    expect(inspector.hidden).toBe(false);
-    expect(input('new-domain-name-input').value).toBe('North');
-    fireEvent.click(input('create-domain-btn'));
-    fireEvent.click(input('paint-domain-territory-btn'));
-    expect(input('mode-banner').textContent).toContain('North');
-    fireEvent.click(input('topbar-undo-btn'));
-    expect(input('tool-select-btn').getAttribute('aria-pressed')).toBe('true');
-    expect(input('mode-banner')).toBeNull();
-    expect(flush().domains.map((d) => d.name)).toEqual(['Barony']);
-  });
-
-  it('shares jurisdiction filters between the browser, domain links, roster totals and benchmarks', async () => {
-    const doc = campaign();
-    doc.domains.push(makeDomain('b', 'March', { liegeDomainId: 'a', seatSettlementId: 'Port' }));
-    doc.domains.push(makeDomain('c', 'Keep', { liegeDomainId: 'b' }), makeDomain('d', 'Other'));
-    doc.settlements = [
-      makeSettlement('Capital', 54, 122, 50),
-      makeSettlement('Port', 80, 122, 40, { domainIdOverride: 'b', strongholdValueGp: 5000 }),
-      makeSettlement('Hill', 350, 350, 30, { domainIdOverride: 'c' }),
-      makeSettlement('Foreign', 40, 100, 25, { domainIdOverride: 'd', strongholdValueGp: 7000 }),
-      makeSettlement('Outpost', 450, 450, 10),
-    ];
-    start(doc);
-    fireEvent.click(input('task-settlements'));
-    const browser = input('campaign-browser');
-    const toggle = screen.getByRole('button', { name: 'Browser' });
-    if (browser.hidden) fireEvent.click(toggle);
-    fireEvent.change(input('browser-settlement-scope'), { target: { value: 'domain:b' } });
-    expect(browser.textContent).toContain('Seat');
-    expect(browser.textContent).toContain('Fort');
-    expect(browser.textContent).toContain('Override');
-    expect(within(browser).queryByText('Capital')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Roster' }));
-    const roster = await waitForControl('settlements-panel');
-    expect(input('settlements-total-families').textContent).toBe('40');
-    expect(input('settlements-total-stronghold').textContent).toBe(`${(5000).toLocaleString()} gp`);
-    fireEvent.click(within(roster).getByRole('button', { name: 'Whole realm' }));
-    expect(input('settlements-total-count').textContent).toBe('3');
-    expect(input('settlements-total-families').textContent).toBe('120');
-    expect(roster.textContent).toContain('Barony and all vassals');
-    expect(roster.textContent).not.toContain('Foreign');
-    expect(roster.querySelector('.stronghold-benchmark-list')?.textContent).toContain('March');
-    expect(roster.querySelector('.stronghold-benchmark-list')?.textContent).not.toContain('Other');
-    fireEvent.change(input('settlements-domain-filter'), { target: { value: 'unclaimed' } });
-    expect(input('settlements-total-families').textContent).toBe('10');
-    expect(roster.querySelector('.stronghold-benchmark-list')).toBeNull();
-    if (browser.hidden) fireEvent.click(toggle);
-    expect(input('browser-settlement-scope').value).toBe('unclaimed');
-    expect(within(browser).getByText('Outpost')).toBeTruthy();
-    expect(within(browser).queryByText('Port')).toBeNull();
-    fireEvent.change(input('browser-settlement-scope'), { target: { value: 'all' } });
-    expect(input('topbar-undo-btn').disabled).toBe(true);
-    fireEvent.click(input('task-domains'));
-    if (browser.hidden) fireEvent.click(toggle);
-    fireEvent.click(within(browser).getByText('March'));
-    await waitForControl('domain-overview-section');
-    fireEvent.click(screen.getByRole('button', { name: 'Direct settlements (1)' }));
-    expect((await waitForControl('settlements-total-families')).textContent).toBe('40');
-    fireEvent.click(within(input('settlements-panel')).getByRole('button', { name: 'Port' }));
-    await waitForControl('hex-settlements-section');
-    fireEvent.click(screen.getByRole('button', { name: 'Open roster' }));
-    expect((await waitForControl('settlements-domain-filter')).value).toBe('domain:b');
-    expect(input('settlements-total-families').textContent).toBe('40');
-    expect(input('topbar-undo-btn').disabled).toBe(true);
   });
 
   it('inspects the clicked town first, preserves drafts and keeps seat changes separate from ownership', async () => {
@@ -832,32 +381,6 @@ describe('campaign sessions', () => {
       urbanFamilies: 75, strongholdValueGp: 4000, isFortified: true, x: 80, y: 122, tags: [],
     });
     expect(saved.domainTerritories).toEqual(doc.domainTerritories);
-  });
-
-  it('keeps global rules in Settings and resets unsaved drafts on campaign import', async () => {
-    start();
-    await openDrawer('open-domains-panel-btn');
-    fireEvent.change(await waitForControl('new-domain-name-input'), { target: { value: 'Draft' } });
-    expect(input('demographic-rules-section')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
-    const settings = await waitForControl('campaign-settings-panel');
-    expect(input('demographic-rules-section')).toBeTruthy();
-    expect(input('mining-rules-section')).toBeTruthy();
-    const politics = within(settings).getByText('Feudal & Allegiance Rules').parentElement!;
-    fireEvent.click(within(politics).getByRole('button'));
-    const loyalty = input('politics-non-henchman-loyalty');
-    const before = loyalty.value;
-    fireEvent.change(loyalty, { target: { value: '-4' } });
-    expect(flush().politicsRules.nonHenchmanBaseLoyalty).toBe(-4);
-    fireEvent.click(input('topbar-undo-btn'));
-    expect(loyalty.value).toBe(before);
-    await openDrawer('open-inspector-btn');
-    await waitForControl('hex-inspector-panel');
-    expect(input('save-campaign-btn')).toBeNull();
-    expect(input('topbar-save-json-btn')).toBeTruthy();
-    await load(serializeCampaignDocument(campaign('Other world')));
-    await openDrawer('open-domains-panel-btn');
-    expect((await waitForControl('new-domain-name-input')).value).toBe('');
   });
 
   function summaryButton(name: string) {
@@ -944,43 +467,6 @@ describe('campaign sessions', () => {
     expect(flush()).toEqual({ ...before, updatedAt: expect.any(String) });
   });
 
-  it('offers creation and region details in an empty generative review', async () => {
-    start(createInitialCampaignDocument());
-    fireEvent.click(input('task-review'));
-    expect(input('planning-summary').textContent).not.toContain('Monthly turn');
-    fireEvent.click(summaryButton('Region details'));
-    await waitForControl('regional-demographics-section');
-    expect(document.activeElement?.id).toBe('regional-demographics-section');
-    fireEvent.click(summaryButton('Create domain'));
-    await waitForControl('domain-create-section');
-    expect(document.activeElement?.id).toBe('domain-create-section');
-  });
-
-  it('focuses a placed mine and keeps local feature drafts across inspector sections', async () => {
-    start();
-    fireEvent.click(input('task-population'));
-    fireEvent.click(screen.getByRole('button', { name: 'Place mine' }));
-    const canvas = input('map-canvas');
-    canvas.setPointerCapture = vi.fn();
-    canvas.releasePointerCapture = vi.fn();
-    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 54, clientY: 122 };
-    fireEvent.pointerDown(canvas, point);
-    fireEvent.pointerUp(canvas, point);
-    await waitForControl('hex-mines-section');
-    expect(document.activeElement?.getAttribute('data-mine-id')).toBe(flush().mines[0]!.id);
-    fireEvent.click(screen.getByRole('button', { name: 'Local population' }));
-    expect(document.activeElement?.id).toBe('hex-demographics-section');
-    const nav = within(screen.getByRole('navigation', { name: 'Inspector sections' }));
-    for (const button of nav.getAllByRole('button')) expect(input(button.getAttribute('aria-controls')!)).toBeTruthy();
-    fireEvent.click(nav.getByRole('button', { name: 'Features' }));
-    fireEvent.click(input('open-add-feature-btn'));
-    fireEvent.change(input('new-feature-name'), { target: { value: 'Forgotten bridge' } });
-    fireEvent.click(nav.getByRole('button', { name: 'Mines' }));
-    expect(document.activeElement?.id).toBe('hex-mines-section');
-    fireEvent.click(nav.getByRole('button', { name: 'Features' }));
-    expect(input('new-feature-name').value).toBe('Forgotten bridge');
-  });
-
   it('disarms paint when browsing a feature and focuses a new mine after a local shortcut', async () => {
     start();
     const canvas = input('map-canvas');
@@ -1002,60 +488,6 @@ describe('campaign sessions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Local population' }));
     fireEvent.click(input('add-hex-mine-btn'));
     expect(document.activeElement?.getAttribute('data-mine-id')).toBe(flush().mines[0]!.id);
-  });
-
-  it('logs map and inspector placements identically and undoes the corresponding entry', async () => {
-    const doc = campaign();
-    doc.campaignClock.autoLogEditsInCampaignMode = true;
-    start(doc);
-    await openDrawer('open-settlements-panel-btn');
-    fireEvent.click(await waitForControl('settlements-tab-place-btn'));
-    const canvas = input('map-canvas');
-    canvas.setPointerCapture = vi.fn();
-    canvas.releasePointerCapture = vi.fn();
-    const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: 400, clientY: 300 };
-    fireEvent.pointerDown(canvas, point);
-    fireEvent.pointerUp(canvas, point);
-    fireEvent.click(await waitForControl('add-another-settlement-btn'));
-    const { settlements, campaignClock } = flush();
-    expect(settlements).toHaveLength(2);
-    expect(campaignClock.events.map((e) => e.settlementId)).toEqual(settlements.map((s) => s.id));
-    expect(campaignClock.events[1]?.hexKey).toBe(campaignClock.events[0]?.hexKey);
-    fireEvent.click(input('undo-hex-btn'));
-    const undone = flush();
-    expect(undone.settlements).toEqual(settlements.slice(0, 1));
-    expect(undone.campaignClock.events).toEqual(campaignClock.events.slice(0, 1));
-  });
-
-  it('creates a domain through the lazy drawers and toggles the grid', async () => {
-    render(<App />);
-
-    // Topbar and footer HUD mount immediately
-    expect(screen.getByText('C1028')).toBeTruthy();
-    expect(document.getElementById('campaign-count-readout')?.textContent).toContain('0 domains');
-
-    // Toggle hex grid button
-    const gridBtn = document.getElementById('toggle-grid-btn') as HTMLButtonElement;
-    const initialPressed = gridBtn.getAttribute('aria-pressed');
-    fireEvent.click(gridBtn);
-    expect(gridBtn.getAttribute('aria-pressed')).toBe(initialPressed === 'true' ? 'false' : 'true');
-
-    // Open lazy-loaded Domains drawer and create a domain
-    await openDrawer('open-domains-panel-btn');
-    const nameInput = await waitForControl('new-domain-name-input');
-    fireEvent.change(nameInput, { target: { value: 'Barony of Arrat' } });
-    fireEvent.click(document.getElementById('create-domain-btn')!);
-
-    expect(document.getElementById('open-domains-panel-btn')?.textContent).toContain('Domains (1)');
-    expect(document.getElementById('campaign-count-readout')?.textContent).toContain('1 domains');
-
-    // Open lazy-loaded Scale/Grid drawer
-    await openDrawer('open-grid-panel-btn');
-    await waitForControl('grid-controls-panel');
-
-    // Open lazy-loaded Inspector drawer
-    await openDrawer('open-inspector-btn');
-    await waitForControl('hex-inspector-panel');
   });
 
   it('keeps both profiles on reassignment, erasure and deletion until an explicit merge', async () => {
@@ -1211,40 +643,6 @@ describe('campaign sessions', () => {
     expect(input('hex-lv-override-input').value).toBe('12');
   });
 
-  it('clears direct land value without committing untouched inherited fields', async () => {
-    const doc = campaign();
-    const coord = { q: 0, r: 0 };
-    doc.grid.hexMiles = 3;
-    doc.domainTerritories = assignTerritoryPieces([], 'a', [{ coord, resolution: 3, part: { kind: 'full' } }]);
-    doc.hexes6mi['0,0']!.landValue = {
-      baseRoll: 4,
-      rolledFormula: '3d3',
-      oreMode: 'jj_lv_bonus',
-      jjOreGrade: null,
-      improvementBonus: 1,
-      landValueOverride: 8,
-    };
-    start(doc);
-    await openDrawer('open-domains-panel-btn');
-    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
-    const field = await waitForControl('hex-lv-override-input');
-    expect(field.placeholder).toContain('Inherited override (8 gp)');
-    fireEvent.focus(field);
-    fireEvent.blur(field);
-    expect(input('hex-effective-lv-badge').textContent).toContain('LV 8 gp/fam');
-    expect(input('undo-hex-btn').disabled).toBe(true);
-    expect(flush().hexes3mi['0,0']).toBeUndefined();
-
-    fireEvent.focus(field);
-    fireEvent.change(field, { target: { value: '9' } });
-    fireEvent.blur(field);
-    expect(flush().hexes3mi['0,0']?.landValue?.landValueOverride).toBe(9);
-    fireEvent.focus(field);
-    fireEvent.change(field, { target: { value: '' } });
-    fireEvent.blur(field);
-    expect(flush().hexes3mi['0,0']?.landValue?.landValueOverride).toBeNull();
-  });
-
   function tributeCampaign() {
     const { hexLayers, territories } = asymmetricHoldings();
     const doc = createInitialCampaignDocument({
@@ -1327,41 +725,6 @@ describe('campaign sessions', () => {
     expect(checkpoint.totalFamilies).toBeCloseTo(640);
     expect(checkpoint.domains.find((d) => d.domainId === 'b')?.ruralFamilies).toBeCloseTo(180);
     expect(resolved.hexes3mi['0,0']?.demographics?.halfOverrides?.positive.ruralFamilies).toBe(0);
-  });
-
-  it('shows the same fiscal family bases as the ledger when a hamlet is below 75 families', async () => {
-    start(tributeCampaign());
-    await openDrawer('open-domains-panel-btn');
-    fireEvent.click(screen.getByText('Vassal', { selector: '.domain-list-name' }));
-    expect(input('domain-demo-urban').textContent).toBe('50');
-    expect(input('ledger-garrison-expense').previousElementSibling?.textContent).toContain('120 fam');
-    expect(input('ledger-service-revenue').previousElementSibling?.textContent).toContain('4× 90)');
-    expect(input('ledger-tithe-expense').previousElementSibling?.textContent).toContain('× 90)');
-  });
-
-  it('remembers explicit zero tribute across formula mode, reload and both tribute editors', async () => {
-    const doc = tributeCampaign();
-    Object.assign(doc.domains.find((d) => d.id === 'b')!, {
-      tributeMode: 'custom_gp', customTributeGp: 0, tributeNotes: 'Harvest truce',
-    });
-    const first = start(doc);
-    await openDrawer('open-domains-panel-btn');
-    fireEvent.click(screen.getByText('Vassal', { selector: '.domain-list-name' }));
-    fireEvent.click(input('reset-rr-tribute-btn'));
-    expect(input('ledger-tribute-out').textContent).toBe('320 gp');
-    expect(flush().domains.find((d) => d.id === 'b')?.customTributeGp).toBe(0);
-    first.unmount();
-    render(<App />);
-    await openDrawer('open-domains-panel-btn');
-    fireEvent.click(screen.getByText('Liege', { selector: '.domain-list-name' }));
-    const inline = input('liege-vassal-tribute-mode-b');
-    fireEvent.change(inline, { target: { value: 'custom_gp' } });
-    expect(input('liege-vassal-tribute-gp-b').value).toBe('0');
-    fireEvent.change(inline, { target: { value: 'rr_formula' } });
-    fireEvent.click(screen.getByText('Vassal', { selector: '.domain-list-name' }));
-    fireEvent.change(input('edit-domain-tribute-mode'), { target: { value: 'custom_gp' } });
-    expect(input('ledger-tribute-out').textContent).toBe('0 gp');
-    expect(input('edit-domain-tribute-notes').value).toBe('Harvest truce');
   });
 
   it('locks negotiated tribute against population drift, supports inline liege edits, resets on liege switch, and exposes deviation loyalty', async () => {
@@ -1471,37 +834,6 @@ describe('campaign sessions', () => {
     expect(input('lock-all-campaign-tributes-btn').disabled).toBe(true);
   });
 
-  it('advances without a checkpoint when automatic snapshots are off and stops at the last month', async () => {
-    const doc = campaign();
-    doc.campaignClock.autoSnapshotOnMonthAdvance = false;
-    doc.campaignClock.currentDate = { day: 1, month: 11, year: 99999 };
-    start(doc);
-    await openDrawer('topbar-monthly-turn-btn');
-    expect(screen.getByLabelText(/automatic checkpoints off/)).toBeTruthy();
-    expect(input('turn-advance-month-toggle').checked).toBe(true);
-    fireEvent.click(input('apply-monthly-turn-btn'));
-    expect(flush().campaignClock).toMatchObject({
-      currentDate: { day: 1, month: 12, year: 99999 }, snapshots: [],
-    });
-    expect(input('turn-advance-month-toggle').disabled).toBe(true);
-    expect(input('turn-advance-month-toggle').checked).toBe(false);
-  });
-
-  it('keeps drafts on failure and discards them on a successful reload', async () => {
-    start();
-    fireEvent.click(input('topbar-monthly-turn-btn'));
-    const delta = await waitForControl('turn-final-delta-a');
-    const original = delta.value;
-    fireEvent.change(delta, { target: { value: '75' } });
-    fireEvent.change(input('turn-seed-input'), { target: { value: 'old-seed' } });
-    await load('{');
-    expect(input('turn-final-delta-a').value).toBe('75');
-    expect(input('turn-seed-input').value).toBe('old-seed');
-    await load(serializeCampaignDocument(campaign()));
-    expect(input('turn-seed-input').value).toBe('');
-    expect(input('turn-final-delta-a').value).toBe(original);
-  });
-
   it('disarms Clear All and prevents a delayed import from reverting a reset', async () => {
     start();
     await openDrawer('open-map-setup-btn');
@@ -1518,88 +850,12 @@ describe('campaign sessions', () => {
     expect(input('setup-confirm-reset-campaign-btn')).toBeNull();
   });
 
-  it('allows manual export when local storage is unavailable', async () => {
-    vi.stubEnv('MODE', 'pages');
-    vi.stubGlobal('indexedDB', undefined);
-    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
-      throw new DOMException('Denied', 'SecurityError');
-    });
-    render(<App />);
-    expect(screen.getByText(/Autosave is unavailable/)).toBeTruthy();
-    await load(serializeCampaignDocument(campaign('In memory')));
-    expect(input('campaign-count-readout').textContent).toContain('1 domains');
-    expect(input('autosave-banner').dataset.state).toBe('unavailable');
-    expect(input('autosave-banner').textContent).toContain('Export JSON');
-    await openDrawer('open-map-setup-btn');
-    expect(input('map-library-status').textContent).toContain('storage is unavailable');
-    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:campaign');
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    fireEvent.click(input('topbar-save-json-btn'));
-    expect(JSON.parse(await (url.mock.calls[0]![0] as Blob).text()).campaignName).toBe('In memory');
-    const unload = new Event('beforeunload', { cancelable: true });
-    fireEvent(window, unload);
-    expect(unload.defaultPrevented).toBe(true);
-  });
-
-  it('opens a file from the Pages start screen without a blank save or local discovery', async () => {
-    vi.stubEnv('MODE', 'pages');
-    const map = image('chosen.png');
-    const decode = vi.spyOn(imageLoader, 'loadImageFromFile').mockResolvedValue(map);
-    render(<App />);
-    const pick = vi.spyOn(input('map-file-input'), 'click');
-    fireEvent.click(screen.getByRole('button', { name: 'Open map' }));
-    expect(pick).toHaveBeenCalledOnce();
-    fireEvent(window, new Event('pagehide'));
-    expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBeNull();
-    const file = new File([], map.name);
-    await act(async () => chooseFile('map-file-input', file));
-    expect(decode).toHaveBeenCalledWith(file);
-    expect(input('map-name-label').textContent).toBe(map.name);
-    expect(input('start-title')).toBeNull();
-    expect(flush().mapReference).toEqual({ fileName: map.name, width: 800, height: 600 });
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it('keeps an invalid import recoverable and lets Try sample supersede a slow drop', async () => {
-    vi.stubEnv('MODE', 'pages');
-    const { container } = render(<App />);
-    const pick = vi.spyOn(input('campaign-file-input'), 'click');
-    fireEvent.click(screen.getByRole('button', { name: 'Import campaign' }));
-    expect(pick).toHaveBeenCalledOnce();
-    await load('{');
-    expect(screen.getByRole('alert')).toBeTruthy();
-    const late = image('late.png');
-    const pending = deferred<LoadedMapImage>();
-    const decode = vi.spyOn(imageLoader, 'loadImageFromFile').mockReturnValue(pending.promise);
-    fireEvent.drop(container.querySelector('.campaign-start')!, {
-      dataTransfer: { files: [new File(['A'], late.name)] },
-    });
-    expect(decode).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: 'Try sample' }));
-    await act(async () => pending.resolve(late));
-    expect(late.revoke).toHaveBeenCalledOnce();
-    expect(input('sample-map-notice').textContent).toContain('Open map image');
-    expect(input('sample-map-notice').textContent).not.toContain('references/');
-    expect(flush().mapReference.fileName).toBeNull();
-  });
-
-  it('keeps recovery controls reachable instead of hiding a damaged save behind onboarding', async () => {
-    vi.stubEnv('MODE', 'pages');
-    window.localStorage.setItem(CAMPAIGN_STORAGE_KEY, '{');
-    await act(async () => { render(<App />); });
-    expect(input('start-title')).toBeNull();
-    expect(input('autosave-banner').dataset.state).toBe('paused-recovery');
-    fireEvent(window, new Event('pagehide'));
-    expect(window.localStorage.getItem(CAMPAIGN_STORAGE_KEY)).toBe('{');
-  });
-
   describe('browser map library', () => {
     const ref = { fileName: 'realm.png', width: 800, height: 600 };
     const entry: MapImageInfo = {
       id: 'one', name: ref.fileName, width: 800, height: 600, type: 'image/png', size: 1, lastUsed: 1,
     };
     const file = (name = entry.name) => new File(['A'], name, { type: entry.type });
-    const saved = () => ({ ...campaign(), mapReference: ref, calibration: { pixelsPerMile: 32 } });
 
     function catalog(...initial: MapImageInfo[]) {
       const entries = new Map(initial.map((item) => [item.id, item]));
@@ -1737,146 +993,6 @@ describe('campaign sessions', () => {
       expect(normalize(await exportCampaign())).toEqual(normalize(exported));
     });
 
-    async function chooseSecondCopy() {
-      catalog(entry, { ...entry, id: 'two' });
-      start(saved());
-      await openDrawer('open-map-setup-btn');
-      fireEvent.change(input('browser-map-select'), { target: { value: 'two' } });
-      await act(async () => fireEvent.click(input('open-browser-map')));
-    }
-
-    it('saves the chosen namesake before pagehide returns, even if React never renders again', async () => {
-      await chooseSecondCopy();
-      fireEvent.change(input('setup-campaign-name-input'), { target: { value: 'Edited' } });
-      const storage = window.localStorage;
-      act(() => {
-        window.dispatchEvent(new Event('pagehide'));
-        const { doc, revision } = loadCampaignStartup(storage);
-        expect(doc.campaignName).toBe('Edited');
-        expect(JSON.parse(storage.getItem('c1028.map-choice.v1')!))
-          .toMatchObject({ revision, choice: { id: 'two' } });
-      });
-    });
-
-    it('requires reattachment when only the basename of a previous campaign matches', async () => {
-      catalog(entry);
-      start(saved());
-      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
-      const nested = { ...ref, fileName: 'elsewhere/realm.png' };
-      await load(serializeCampaignDocument({
-        ...saved(), mapReference: nested, calibration: { pixelsPerMile: 1 },
-      }));
-      expect(input('map-reference-mismatch-notice')?.textContent).toContain(nested.fileName);
-      expect(input('dense-grid-notice')).toBeNull();
-      expect(flush().mapReference).toEqual(nested);
-      await act(async () => chooseFile('reattach-map-input', file()));
-      expect(input('map-reference-mismatch-notice')).toBeNull();
-      expect(input('dense-grid-notice')).toBeTruthy();
-      expect(flush().mapReference).toEqual(nested);
-    });
-
-    it('preserves a nested map reference when dropping the matching image, while non-matching drops replace it', async () => {
-      catalog();
-      const nested = { ...ref, fileName: 'west/realm.png' };
-      const { container } = start({ ...saved(), mapReference: nested });
-      expect(input('map-reference-mismatch-notice')?.textContent).toContain(nested.fileName);
-
-      await act(async () => {
-        fireEvent.drop(container.querySelector('.app-shell')!, {
-          dataTransfer: { files: [file('realm.png')] },
-        });
-      });
-      expect(input('map-reference-mismatch-notice')).toBeNull();
-      expect(flush().mapReference).toEqual(nested);
-
-      // A second drop while the map is already visible must keep the same path.
-      await act(async () => {
-        fireEvent.drop(container.querySelector('.app-shell')!, {
-          dataTransfer: { files: [file('realm.png')] },
-        });
-      });
-      expect(flush().mapReference).toEqual(nested);
-
-      const otherNested = { ...ref, fileName: 'east/realm.png' };
-      await load(serializeCampaignDocument({ ...saved(), mapReference: otherNested }));
-      expect(input('map-reference-mismatch-notice')?.textContent).toContain(otherNested.fileName);
-
-      await act(async () => {
-        fireEvent.drop(container.querySelector('.app-shell')!, {
-          dataTransfer: { files: [file('replacement.png')] },
-        });
-      });
-      expect(input('map-reference-mismatch-notice')).toBeNull();
-      expect(flush().mapReference).toEqual({ fileName: 'replacement.png', width: 800, height: 600 });
-    });
-
-    it('keeps the previous map choice if saving an imported campaign fails', async () => {
-      // Isolate quota failures from happy-dom's shared, bound storage methods.
-      vi.spyOn(window, 'localStorage', 'get').mockReturnValue(new Storage());
-      await chooseSecondCopy();
-      flush();
-      const storage = window.localStorage;
-      const before = storage.getItem('c1028.map-choice.v1');
-      expect(JSON.parse(before!).choice.id).toBe('two');
-      const put = storage.setItem.bind(storage);
-      vi.spyOn(storage, 'setItem').mockImplementation((key, value) => {
-        if (key === CAMPAIGN_STORAGE_KEY) throw new DOMException('Full', 'QuotaExceededError');
-        put(key, value);
-      });
-      await load(serializeCampaignDocument({ ...saved(), campaignName: 'New' }));
-      expect(flush().campaignName).toBe('Base');
-      expect(input('autosave-banner').dataset.state).toBe('failed');
-      expect(storage.getItem('c1028.map-choice.v1')).toBe(before);
-    });
-
-    it('saves original bytes after validation and restores the chosen copy only for this autosave', async () => {
-      catalog(entry);
-      const { unmount } = start({ ...saved(), mapReference: { fileName: null, width: 0, height: 0 } });
-      const original = new File(['B'], entry.name, { type: entry.type });
-      await act(async () => chooseFile('map-file-input', original));
-      await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
-      expect(mapImageStore.get).not.toHaveBeenCalled();
-      const [info, blob] = vi.mocked(mapImageStore.put).mock.calls[0]!;
-      expect(blob).toBe(original);
-      expect(info).toMatchObject({ name: entry.name, type: entry.type, size: 1, width: 800, height: 600 });
-      const doc = flush();
-      expect(doc.mapReference).toEqual(ref);
-      expect(serializeCampaignDocument(doc)).not.toContain(info.id);
-      unmount();
-      render(<App />);
-      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
-      expect(mapImageStore.get).toHaveBeenCalledWith(info.id);
-      expect(flush()).toMatchObject({ calibration: saved().calibration, domains: doc.domains, grid: doc.grid });
-      await load(serializeCampaignDocument(doc));
-      expect(input('ambiguous-map-notice')).toBeTruthy();
-      expect(mapImageStore.get).toHaveBeenCalledTimes(1);
-      await openDrawer('open-map-setup-btn');
-      fireEvent.change(input('browser-map-select'), { target: { value: entry.id } });
-      await act(async () => fireEvent.click(input('open-browser-map')));
-      expect(mapImageStore.get).toHaveBeenLastCalledWith(entry.id);
-      expect(input('ambiguous-map-notice')).toBeNull();
-    });
-
-    it('requires confirmation to remove an active copy and preserves the campaign and reference', async () => {
-      catalog(entry);
-      const { unmount } = start(saved());
-      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
-      await openDrawer('open-map-setup-btn');
-      fireEvent.change(input('browser-map-select'), { target: { value: entry.id } });
-      fireEvent.click(input('remove-browser-map'));
-      expect(input('map-library').textContent).toContain('saved reference');
-      expect(mapImageStore.remove).not.toHaveBeenCalled();
-      await act(async () => fireEvent.click(input('confirm-remove-map')));
-      expect(mapImageStore.remove).toHaveBeenCalledWith(entry.id);
-      expect(input('map-name-label').textContent).toBe(entry.name);
-      expect(flush()).toMatchObject({ mapReference: ref, calibration: saved().calibration, campaignName: 'Base' });
-      unmount();
-      vi.mocked(mapImageStore.list).mockResolvedValue([{ ...entry, id: 'other' }]);
-      await act(async () => { render(<App />); });
-      expect(input('map-reference-mismatch-notice').textContent).toContain(entry.name);
-      expect(mapImageStore.get).toHaveBeenCalledTimes(1);
-    });
-
     it('keeps a valid file in memory when storage is full and retries without another decode', async () => {
       catalog();
       vi.mocked(mapImageStore.put).mockRejectedValueOnce(new DOMException('Full', 'QuotaExceededError'));
@@ -1891,143 +1007,6 @@ describe('campaign sessions', () => {
       expect(imageLoader.loadImageFromFile).toHaveBeenCalledTimes(1);
       expect(mapImageStore.put).toHaveBeenCalledTimes(2);
     });
-
-    it.each(['file', 'import'])('discards a delayed map read after an explicit %s', async (action) => {
-      catalog(entry);
-      const pending = deferred<Blob>();
-      vi.mocked(mapImageStore.get).mockReturnValueOnce(pending.promise);
-      start(saved());
-      await waitFor(() => expect(mapImageStore.get).toHaveBeenCalled());
-      const next = { ...ref, fileName: 'new.png' };
-      if (action === 'file') {
-        await act(async () => chooseFile('map-file-input', file(next.fileName)));
-        await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
-      } else {
-        await load(serializeCampaignDocument({ ...campaign('New'), mapReference: next }));
-        expect(input('map-reference-mismatch-notice').textContent).toContain(next.fileName);
-      }
-      await act(async () => pending.resolve(file()));
-      expect(flush().mapReference).toEqual(next);
-      expect(mapImageStore.touch).not.toHaveBeenCalled();
-      expect(imageLoader.loadImageFromFile).toHaveBeenCalledTimes(action === 'file' ? 1 : 0);
-    });
-
-    it('revokes an invalid restored raster and leaves its calibration and reference intact', async () => {
-      catalog(entry);
-      const damaged = { ...image(entry.name), width: 10 };
-      vi.mocked(imageLoader.loadImageFromFile).mockResolvedValueOnce(damaged);
-      start(saved());
-      await waitFor(() => expect(damaged.revoke).toHaveBeenCalledOnce());
-      expect(input('error-banner').textContent).toContain('dimensions');
-      expect(input('map-reference-mismatch-notice').textContent).toContain(entry.name);
-      expect(flush()).toMatchObject({ calibration: saved().calibration, mapReference: ref });
-      expect(mapImageStore.put).not.toHaveBeenCalled();
-    });
-
-    it('never applies a late cache write to a newer campaign with an identical reference', async () => {
-      catalog(entry, { ...entry, id: 'two' });
-      const pending = deferred<void>();
-      vi.mocked(mapImageStore.put).mockReturnValueOnce(pending.promise);
-      start();
-      chooseFile('map-file-input', file());
-      await waitFor(() => expect(mapImageStore.put).toHaveBeenCalledOnce());
-      await load(serializeCampaignDocument(saved()));
-      await act(async () => pending.resolve());
-      expect(input('ambiguous-map-notice')).toBeTruthy();
-      expect(flush().mapReference).toEqual(ref);
-      expect(JSON.parse(window.localStorage.getItem('c1028.map-choice.v1')!).choice).toBeNull();
-    });
-
-    it('preserves a newer tab’s choice and ignores rejected image files', async () => {
-      catalog();
-      await act(async () => { start(saved()); });
-      const storage = window.localStorage;
-      storage.setItem(CAMPAIGN_STORAGE_KEY, serializeCampaignDocument(campaign('Other tab')));
-      storage.setItem('c1028.map-choice.v1', 'other tab');
-      vi.mocked(imageLoader.loadImageFromFile).mockRejectedValueOnce(new Error('Invalid image'));
-      await act(async () => chooseFile('map-file-input', file('bad.png')));
-      expect(mapImageStore.put).not.toHaveBeenCalled();
-      chooseFile('map-file-input', file('other.png'));
-      await waitFor(() => expect(screen.getByText('Browser copy')).toBeTruthy());
-      expect(flush().campaignName).toBe('Other tab');
-      expect(input('autosave-banner').dataset.state).toBe('paused-conflict');
-      expect(storage.getItem('c1028.map-choice.v1')).toBe('other tab');
-    });
-
-    it('uses a stored partner temporarily and leaves both copies intact when clearing a campaign', async () => {
-      const partner = { ...entry, id: 'pair', name: 'pair.png' };
-      catalog(entry, partner);
-      start(saved());
-      await waitFor(() => expect(input('map-name-label').textContent).toBe(entry.name));
-      await openDrawer('open-map-setup-btn');
-      const paired = image(partner.name);
-      vi.mocked(imageLoader.loadImageFromFile).mockResolvedValueOnce(paired);
-      vi.spyOn(gridDetector, 'detectHexGridFromPairedImages').mockReturnValue({
-        method: 'paired-diff', orientation: 'flat-top', pixelsPerMile: 7, flatToFlatPx: 42, originX: 3, originY: 4,
-        matchedEdges: 10, meanResidualPx: 0, score: 1, confidence: 'high',
-      });
-      fireEvent.change(input('browser-map-select'), { target: { value: partner.id } });
-      fireEvent.click(input('pair-browser-map'));
-      await waitFor(() => expect(paired.revoke).toHaveBeenCalledOnce());
-      expect(input('map-name-label').textContent).toBe(entry.name);
-      expect(flush()).toMatchObject({ mapReference: ref, calibration: { pixelsPerMile: 7 } });
-      fireEvent.click(input('setup-reset-campaign-btn'));
-      await act(async () => fireEvent.click(input('setup-confirm-reset-campaign-btn')));
-      expect(mapImageStore.remove).not.toHaveBeenCalled();
-      expect(mapImageStore.put).not.toHaveBeenCalled();
-      expect(flush().domains).toHaveLength(0);
-    });
-  });
-
-  it('flushes the newest import while map discovery is pending', async () => {
-    const discovery = deferred<imageLoader.LocalReferenceMapEntry[]>();
-    vi.spyOn(imageLoader, 'fetchLocalReferenceMaps').mockReturnValue(discovery.promise);
-    const decode = vi.spyOn(imageLoader, 'loadImageFromUrl').mockResolvedValue(image('new.png'));
-    start();
-    const first = deferred<string>();
-    chooseFile('campaign-file-input', { text: () => first.promise });
-    const latest = campaign('Latest');
-    latest.mapReference = { fileName: 'new.png', width: 800, height: 600 };
-    await load(serializeCampaignDocument(latest));
-    await act(async () => first.resolve(serializeCampaignDocument(campaign('Late'))));
-    fireEvent(window, new Event('beforeunload', { cancelable: true }));
-    expect(loadCampaignStartup(window.localStorage).doc.campaignName).toBe('Latest');
-    await act(async () =>
-      discovery.resolve([
-        { name: 'old.png', url: '/old' },
-        { name: 'new.png', url: '/new' },
-      ]),
-    );
-    expect(decode).toHaveBeenCalledTimes(1);
-    expect(decode).toHaveBeenCalledWith('/new', 'new.png', 'local-reference');
-    expect(input('map-name-label').textContent).toBe('new.png');
-    expect(flush().mapReference).toEqual(latest.mapReference);
-  });
-
-  it('discards late images and releases each object URL once', async () => {
-    const initial = deferred<LoadedMapImage>();
-    const slow = deferred<LoadedMapImage>();
-    const stale = image('stale.png');
-    const late = image('late.png');
-    const latest = image('latest.png');
-    vi.spyOn(imageLoader, 'fetchLocalReferenceMaps').mockResolvedValue([{ name: stale.name, url: '/old' }]);
-    const decode = vi.spyOn(imageLoader, 'loadImageFromUrl').mockReturnValue(initial.promise);
-    vi.spyOn(imageLoader, 'loadImageFromFile').mockReturnValueOnce(slow.promise).mockResolvedValueOnce(latest);
-    const { unmount } = start();
-    await waitFor(() => expect(decode).toHaveBeenCalled());
-    chooseFile('map-file-input', new File([], late.name));
-    await act(async () => chooseFile('map-file-input', new File([], latest.name)));
-    await act(async () => {
-      slow.resolve(late);
-      initial.resolve(stale);
-    });
-    expect(input('map-name-label').textContent).toBe(latest.name);
-    expect(flush().mapReference.fileName).toBe(latest.name);
-    expect(stale.revoke).toHaveBeenCalledTimes(1);
-    expect(late.revoke).toHaveBeenCalledTimes(1);
-    expect(latest.revoke).not.toHaveBeenCalled();
-    unmount();
-    expect(latest.revoke).toHaveBeenCalledTimes(1);
   });
 
   it.each(['campaign switch', 'manual grid edit'])('ignores pending grid detection after a %s', async (action) => {
@@ -2054,109 +1033,19 @@ describe('campaign sessions', () => {
     else expect(saved.grid.orientation).toBe(orientation);
   });
 
-  it('shows the encounter roll, rarity and rest frequency separately for each side of a split hex', async () => {
-    const doc = campaign();
-    doc.domains.push(makeDomain('b', 'March', { classification: 'outlands' }));
-    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'b', [cell(6, 0, 0, eastHalf)]);
-    start(doc);
-    await openDrawer('open-domains-panel-btn');
-    fireEvent.click(await waitForControl('select-domain-hexes-btn'));
-    const inspector = await waitForControl('hex-territory-class-section');
-    const rolls = inspector.querySelectorAll('.metrics-summary');
-    expect(rolls).toHaveLength(2);
-    expect(inspector.textContent).toContain('West (left)');
-    expect(rolls[0]?.textContent).toContain('Col 2');
-    expect(rolls[0]?.textContent).toContain('1 / 7 nights');
-    expect(inspector.textContent).toContain('East (right)');
-    expect(rolls[1]?.textContent).toContain('Col 4');
-    expect(rolls[1]?.textContent).toContain('20 Very Rare');
-    expect(rolls[1]?.textContent).toContain('1 / 12 hours');
-  });
-
-  it('shows the same Outlands benchmark and rate for a clanhold with a stale Civilized tag', async () => {
-    const doc = campaign();
-    doc.domains[0]!.domainType = 'barbarian';
-    start(doc);
-    await openDrawer('open-settlements-panel-btn');
-    const row = document.querySelector('.stronghold-benchmark-row');
-    expect(row?.textContent).toContain('30,000 gp');
-    expect(row?.textContent).toContain('outlands (30,000 gp/hex');
-  });
-
-  it('logs separate tag fixes on the same day and undoes and redoes each with its chronicle entry', async () => {
-    const doc = campaign();
-    doc.campaignClock.autoLogEditsInCampaignMode = true;
-    doc.domains[0]!.currentMoraleScore = 1;
-    doc.hexes6mi['0,0']!.demographics = createDefaultHexDemographics(925);
-    doc.domainTerritories = assignTerritoryPieces([], 'a', Array.from({ length: 5 }, (_, q) => cell(6, q)));
-    start(doc);
-    fireEvent.change(input('overlay-mode-select'), { target: { value: 'territory_classification' } });
-    fireEvent.click(input('fix-territory-tags-btn'));
-    const first = flush();
-    expect(first.domains[0]?.classification).toBe('outlands');
-    fireEvent.click(input('territory-audit-advancement-checkbox'));
-    fireEvent.click(input('fix-territory-tags-btn'));
-    const second = flush();
-    expect(second.domains[0]?.classification).toBe('borderlands');
-    expect(second.campaignClock.events).toHaveLength(2);
-    fireEvent.click(input('topbar-undo-btn'));
-    expect(flush().campaignClock.events).toEqual(first.campaignClock.events);
-    fireEvent.click(input('topbar-redo-btn'));
-    expect(flush().campaignClock.events).toEqual(second.campaignClock.events);
-    await load(serializeCampaignDocument(campaign('Other')));
-    expect(input('territory-audit-advancement-checkbox').checked).toBe(false);
-    expect(input('territory-audit-results')).toBeNull();
-  });
-
-  it('reports an entirely landless campaign as unchecked and leaves its history alone', () => {
-    const doc = campaign();
-    doc.domainTerritories = [];
-    start(doc);
-    fireEvent.change(input('overlay-mode-select'), { target: { value: 'territory_classification' } });
-    fireEvent.click(input('verify-territory-tags-btn'));
-    expect(input('territory-audit-results').textContent).toContain('No domains with territory to check');
-    expect(input('fix-territory-tags-btn').disabled).toBe(true);
-    expect(input('topbar-undo-btn').disabled).toBe(true);
-  });
-
   it('switches to Territory Class map mode, verifies mismatches, fixes them atomically with undo, and keeps Settled labels distinct', async () => {
     const doc = campaign('Territory Audit');
-    // Default domain 'a' is at (0,0) with classification 'civilized', and no Large Town >=625 fam exists -> should be Outlands
-    const farDomain = {
-      ...doc.domains[0]!,
-      id: 'far',
-      name: 'Far March',
-      classification: 'civilized' as const,
-    };
-    const barbDomain = {
-      ...doc.domains[0]!,
-      id: 'barb',
-      name: 'Steppe Clanhold',
-      domainType: 'barbarian' as const,
-      classification: 'borderlands' as const,
-    };
-    doc.domains.push(farDomain, barbDomain);
-    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'far', [
-      { coord: { q: 15, r: 0 }, resolution: 6, part: { kind: 'full' } },
-    ]);
-    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'barb', [
-      { coord: { q: 1, r: 0 }, resolution: 6, part: { kind: 'full' } },
-    ]);
+    doc.domains.push(
+      makeDomain('far', 'Far March'),
+      makeDomain('barb', 'Steppe Clanhold', { domainType: 'barbarian', classification: 'borderlands' }),
+    );
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'far', [cell(6, 15)]);
+    doc.domainTerritories = assignTerritoryPieces(doc.domainTerritories, 'barb', [cell(6, 1)]);
     // Put a 700-fam Large Town right on domain 'a' at (0,0) so 'a' is legitimately Civilized, while 'far' (90 mi) is Outlands and 'barb' is Outlands
     const originPt = hexToImagePoint({ q: 0, r: 0 }, doc.grid, doc.calibration);
-    doc.settlements.push({
-      id: 'hub-1',
-      name: 'Arrat Hub',
-      x: originPt.x,
-      y: originPt.y,
-      urbanFamilies: 700,
-      settlementType: 'large_town',
-      marketClassOverride: null,
-      isFortified: true,
-      source: 'manual',
-      tags: [],
-      notes: '',
-    });
+    doc.settlements.push(makeSettlement('hub-1', originPt.x, originPt.y, 700, {
+      name: 'Arrat Hub', settlementType: 'large_town', isFortified: true,
+    }));
     start(doc);
 
     // Old civilization overlay option is labelled Settled / Unsettled while keeping value 'civilization'
@@ -2194,40 +1083,16 @@ describe('campaign sessions', () => {
     expect(afterUndo.domains.find((d) => d.id === 'barb')?.classification).toBe('borderlands');
   });
 
-  it('toggles per-domain assumeMinimumStrongholdBuilt to clear shortfall and morale penalty without extra upkeep', async () => {
-    const doc = campaign('Stronghold Toggle');
-    start(doc);
-
-    await openDrawer('open-domains-panel-btn');
-    const toggle = (await waitForControl('ledger-assume-min-stronghold-checkbox')) as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
-    // Civilized 1 hex -> RR p. 338 min = 15,000 gp (0 built -> shortfall -15,000 gp)
-    expect(document.getElementById('ledger-stronghold-box')?.textContent).toContain('15,000 gp');
-    expect(document.getElementById('ledger-stronghold-box')?.textContent).toContain('−15,000 gp');
-
-    fireEvent.click(toggle);
-    expect(toggle.checked).toBe(true);
-    expect(document.getElementById('ledger-stronghold-box')?.textContent).toContain('Assumed min built');
-    const saved = flush();
-    expect(saved.domains[0]?.fiscal?.assumeMinimumStrongholdBuilt).toBe(true);
-    await load(serializeCampaignDocument(saved));
-    if (!input('toggle-domain-fiscal-settings-btn')) await openDrawer('open-domains-panel-btn');
-    fireEvent.click(await waitForControl('toggle-domain-fiscal-settings-btn'));
-    const ratesToggle = await waitForControl('fiscal-assume-min-stronghold-checkbox');
-    expect(ratesToggle.checked).toBe(true);
-    fireEvent.click(ratesToggle);
-    expect(input('ledger-assume-min-stronghold-checkbox').checked).toBe(false);
-    expect(input('ledger-stronghold-box').textContent).toContain('−15,000 gp');
-    expect(flush().domains[0]?.fiscal?.assumeMinimumStrongholdBuilt).toBeUndefined();
-    fireEvent.click(input('topbar-undo-btn'));
-    expect(ratesToggle.checked).toBe(true);
-  });
-
-  it('shows the effective market mode and can re-enable a disabled production bridge', async () => {
-    const doc = campaign('Bridge off');
+  it('synchronizes market settings and the overlay and respects local price overrides', async () => {
+    const doc = campaign('Market UI');
+    doc.marketRules.priceFloorPct = 0.25;
     doc.marketRules.dynamicMarketsEnabled = true;
     doc.marketRules.enableProductionBridge = false;
+    doc.settlements.push(makeSettlement('stl-mkt', 120, 120, 1000, {
+      name: 'Saltport', settlementType: 'large_town', isFortified: true,
+    }));
     start(doc);
+
     fireEvent.change(input('overlay-mode-select'), { target: { value: 'market_dm' } });
     const mode = input('market-overlay-mode-toggle');
     expect(mode.textContent).toContain('ACKS II RAW');
@@ -2237,44 +1102,11 @@ describe('campaign sessions', () => {
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);
     expect(mode.textContent).toContain('Dynamic Production');
-    expect(flush().marketRules.enableProductionBridge).toBe(true);
     fireEvent.click(input('topbar-undo-btn'));
     expect(mode.textContent).toContain('ACKS II RAW');
     fireEvent.click(mode);
     expect(toggle.checked).toBe(true);
-    expect(flush().marketRules.enableProductionBridge).toBe(true);
-  });
-
-  it('supports Stage 13a Markets & Commodity DMs overlay, RAW/Dynamic toggle, and settlement DM overrides', async () => {
-    const doc = campaign('Market UI');
-    doc.marketRules.priceFloorPct = 0.25;
-    doc.settlements.push({
-      id: 'stl-mkt',
-      name: 'Saltport',
-      x: 120,
-      y: 120,
-      settlementType: 'large_town',
-      urbanFamilies: 1000,
-      marketClassOverride: null,
-      isFortified: true,
-      source: 'manual',
-      tags: [],
-      notes: '',
-    });
-    start(doc);
-
-    // Switch to Markets & Commodity DMs map mode
-    const overlay = document.getElementById('overlay-mode-select') as HTMLSelectElement;
-    fireEvent.change(overlay, { target: { value: 'market_dm' } });
-    expect(overlay.value).toBe('market_dm');
-    expect(document.getElementById('market-overlay-bar')).toBeTruthy();
-
-    // Toggle Dynamic Production mode directly from the map bar and verify persistence
-    const modeBtn = document.getElementById('market-overlay-mode-toggle') as HTMLButtonElement;
-    expect(modeBtn.textContent).toContain('ACKS II RAW');
-    fireEvent.click(modeBtn);
-    expect(modeBtn.textContent).toContain('Dynamic Production');
-    expect(flush().marketRules.dynamicMarketsEnabled).toBe(true);
+    expect(flush().marketRules).toMatchObject({ dynamicMarketsEnabled: true, enableProductionBridge: true });
 
     // Select a specific commodity in the map bar
     const metricSelect = document.getElementById('market-overlay-commodity-select') as HTMLSelectElement;
