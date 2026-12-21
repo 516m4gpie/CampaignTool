@@ -46,6 +46,8 @@ import {
   JJ_P202_ELF_DM,
   JJ_P202_ENVIRONMENTAL_DM,
   MARKET_CLASS_DETAILS,
+  getJjLandValuePickCounts,
+  type MarketStartingProfile,
   sanitizeMarketRules,
   usesDynamicProduction,
   type CommodityId,
@@ -357,28 +359,6 @@ export function rollRandomMerchandiseRR380(rng: () => number): CommodityId {
   return 'monster_parts';
 }
 
-/** JJ p. 201 Domain Land Revenue DM pick counts: { plusCount, minusCount }. */
-function getJjLandValuePickCounts(effectiveLv: number): { plusCount: number; minusCount: number } {
-  const lv = clamp(Math.round(effectiveLv), 3, 9);
-  switch (lv) {
-    case 3:
-      return { plusCount: 6, minusCount: 1 };
-    case 4:
-      return { plusCount: 4, minusCount: 1 };
-    case 5:
-      return { plusCount: 2, minusCount: 1 };
-    case 6:
-      return { plusCount: 1, minusCount: 1 };
-    case 7:
-      return { plusCount: 1, minusCount: 2 };
-    case 8:
-      return { plusCount: 1, minusCount: 4 };
-    case 9:
-    default:
-      return { plusCount: 1, minusCount: 6 };
-  }
-}
-
 export interface RawCommodityDmBreakdown {
   baseRoll: number;
   envRawSum: number;
@@ -389,6 +369,7 @@ export interface RawCommodityDmBreakdown {
 }
 
 export interface RawSettlementDmResult {
+  startingProfile: MarketStartingProfile;
   ageBand: SettlementAgeBand;
   waterSource: JjWaterSource;
   biome: JjBiome;
@@ -399,10 +380,58 @@ export interface RawSettlementDmResult {
   byCommodity: Record<CommodityId, RawCommodityDmBreakdown>;
 }
 
-/**
- * Generates deterministic ACKS II RAW Demand Modifiers for a settlement (JJ pp. 201-202).
- * Base 1d3-1d3 + truncated Environmental matrix + Domain LV picks + Dwarf/Elf racial modifiers.
- */
+function rollBaseDms(rng: () => number) {
+  const baseRolls = {} as Record<CommodityId, number>;
+  for (const id of COMMODITY_IDS) {
+    const d1 = 1 + Math.floor(rng() * 3);
+    const d2 = 1 + Math.floor(rng() * 3);
+    baseRolls[id] = d1 - d2;
+  }
+  return baseRolls;
+}
+
+/** Use the same seeded sequence as existing saves, including the Step 7A rolls. */
+export function rollMarketLandPicks(seed: string, landRevenue: number) {
+  const rng = createSeededRng(seed);
+  rollBaseDms(rng);
+  const { plusCount, minusCount } = getJjLandValuePickCounts(landRevenue);
+  return {
+    positivePicks: Array.from({ length: plusCount }, () => rollRandomMerchandiseRR380(rng)),
+    negativePicks: Array.from({ length: minusCount }, () => rollRandomMerchandiseRR380(rng)),
+  };
+}
+
+export function computeStartingMarketDms(profile: MarketStartingProfile, legacyEnvironmentalRounding = false): RawSettlementDmResult {
+  const { ageBand, elevation, landRevenue, racialProfile, seed, waterSources, biomes } = profile;
+  const baseRolls = rollBaseDms(createSeededRng(seed));
+  const lvMods = Object.fromEntries(COMMODITY_IDS.map(id => [id, 0])) as Record<CommodityId, number>;
+  for (const id of profile.positivePicks) lvMods[id] += 1;
+  for (const id of profile.negativePicks) lvMods[id] -= 1;
+
+  const byCommodity = {} as Record<CommodityId, RawCommodityDmBreakdown>;
+  for (const id of COMMODITY_IDS) {
+    const row = JJ_P202_ENVIRONMENTAL_DM[id];
+    const envRawSum = row[ageBand] + row[elevation]
+      + waterSources.reduce((sum, water) => sum + row[water], 0)
+      + biomes.reduce((sum, biome) => sum + row[biome], 0);
+    // JJ Step 7B applies all environmental modifiers to the rolled DM,
+    // then drops the remaining fraction. Retain the prior rounding convention
+    // for uninitialized campaigns until the GM commits a starting profile.
+    const envMod = (legacyEnvironmentalRounding
+      ? Math.trunc(envRawSum)
+      : Math.trunc(baseRolls[id] + envRawSum) - baseRolls[id]) || 0;
+    const racialMod = racialProfile === 'dwarf' ? (JJ_P202_DWARF_DM[id] ?? 0)
+      : racialProfile === 'elf' ? (JJ_P202_ELF_DM[id] ?? 0) : 0;
+    byCommodity[id] = {
+      baseRoll: baseRolls[id], envRawSum, envMod, lvMod: lvMods[id], racialMod,
+      total: baseRolls[id] + envMod + lvMods[id] + racialMod,
+    };
+  }
+  return { startingProfile: profile, ageBand, waterSource: waterSources[0] ?? 'none',
+    biome: biomes[0]!, elevation, effectiveLv: landRevenue, racialProfile, seedUsed: seed, byCommodity };
+}
+
+/** JJ pp. 201–202. Legacy markets retain their seeded, map-derived suggestions. */
 export function generateRawSettlementDms(params: {
   settlement: SettlementRecord;
   hostHex?: HexRecord;
@@ -411,85 +440,22 @@ export function generateRawSettlementDms(params: {
 }): RawSettlementDmResult {
   const { settlement, hostHex } = params;
   const mData = settlement.market;
-  const ageBand: SettlementAgeBand = mData?.ageBand ?? 'age_101_1000';
-  const waterSource: JjWaterSource = mData?.envWaterOverride ?? inferJjWaterSourceFromHex(hostHex);
-  const biome: JjBiome =
-    mData?.envBiomeOverride ?? inferJjBiomeFromTerrain(hostHex?.terrain ?? undefined);
-  const elevation: JjElevation =
-    mData?.envElevationOverride ?? inferJjElevationFromTerrain(hostHex?.terrain ?? undefined);
-  const effectiveLv =
-    typeof params.effectiveLv === 'number' && Number.isFinite(params.effectiveLv) && params.effectiveLv > 0
-      ? clamp(Math.round(params.effectiveLv), 3, 9)
-      : 6;
-
-  const seedUsed = mData?.customSeed?.trim() || `${params.campaignSeed}:${settlement.id}`;
-  const rng = createSeededRng(seedUsed);
-
-  // Step 1: 1d3 - 1d3 base roll per commodity (JJ p. 201)
-  const baseRolls = {} as Record<CommodityId, number>;
-  for (const id of COMMODITY_IDS) {
-    const d1 = 1 + Math.floor(rng() * 3);
-    const d2 = 1 + Math.floor(rng() * 3);
-    baseRolls[id] = d1 - d2;
-  }
-
-  // Step 3: Domain Land Revenue picks (JJ p. 201) rolled on RR p. 380 table
-  const lvMods = {} as Record<CommodityId, number>;
-  for (const id of COMMODITY_IDS) lvMods[id] = 0;
-  const { plusCount, minusCount } = getJjLandValuePickCounts(effectiveLv);
-  for (let i = 0; i < plusCount; i++) {
-    const picked = rollRandomMerchandiseRR380(rng);
-    lvMods[picked] += 1;
-  }
-  for (let i = 0; i < minusCount; i++) {
-    const picked = rollRandomMerchandiseRR380(rng);
-    lvMods[picked] -= 1;
-  }
-
-  // Step 4: Racial DM profile (JJ p. 202)
-  const dwarvesPct = settlement.raceComposition?.dwarves ?? 0;
-  const elvesPct = settlement.raceComposition?.elves ?? 0;
-  const racialProfile: 'human_default' | 'dwarf' | 'elf' =
-    dwarvesPct >= 50 ? 'dwarf' : elvesPct >= 50 ? 'elf' : 'human_default';
-
-  const byCommodity = {} as Record<CommodityId, RawCommodityDmBreakdown>;
-  for (const id of COMMODITY_IDS) {
-    const row = JJ_P202_ENVIRONMENTAL_DM[id];
-    const envRawSum =
-      row[ageBand] +
-      (waterSource !== 'none' ? row[waterSource] : 0) +
-      row[biome] +
-      row[elevation];
-    // JJ p. 201: "drop fractions" toward zero
-    const envModRaw = Math.trunc(envRawSum);
-    const envMod = envModRaw === 0 ? 0 : envModRaw;
-    const racialMod =
-      racialProfile === 'dwarf'
-        ? (JJ_P202_DWARF_DM[id] ?? 0)
-        : racialProfile === 'elf'
-          ? (JJ_P202_ELF_DM[id] ?? 0)
-          : 0;
-    const total = baseRolls[id] + envMod + lvMods[id] + racialMod;
-    byCommodity[id] = {
-      baseRoll: baseRolls[id],
-      envRawSum,
-      envMod,
-      lvMod: lvMods[id],
-      racialMod,
-      total,
-    };
-  }
-
-  return {
-    ageBand,
-    waterSource,
-    biome,
-    elevation,
-    effectiveLv,
-    racialProfile,
-    seedUsed,
-    byCommodity,
-  };
+  if (mData?.startingProfile) return computeStartingMarketDms(mData.startingProfile);
+  const water = mData?.envWaterOverride ?? inferJjWaterSourceFromHex(hostHex);
+  const landRevenue = typeof params.effectiveLv === 'number' && Number.isFinite(params.effectiveLv) && params.effectiveLv > 0
+    ? clamp(Math.round(params.effectiveLv), 3, 9) : 6;
+  const seed = mData?.customSeed?.trim() || `${params.campaignSeed}:${settlement.id}`;
+  return computeStartingMarketDms({
+    seed,
+    ageBand: mData?.ageBand ?? 'age_101_1000',
+    waterSources: water === 'none' ? [] : [water],
+    biomes: [mData?.envBiomeOverride ?? inferJjBiomeFromTerrain(hostHex?.terrain ?? undefined)],
+    elevation: mData?.envElevationOverride ?? inferJjElevationFromTerrain(hostHex?.terrain ?? undefined),
+    landRevenue,
+    racialProfile: (settlement.raceComposition?.dwarves ?? 0) >= 50 ? 'dwarf'
+      : (settlement.raceComposition?.elves ?? 0) >= 50 ? 'elf' : 'human_default',
+    ...rollMarketLandPicks(seed, landRevenue),
+  }, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -1261,6 +1227,7 @@ export interface SettlementMarketEvaluation {
   activeMode: 'raw' | 'dynamic_production';
   connectedRouteIds: string[];
   rawEnv: {
+    startingProfile: MarketStartingProfile;
     ageBand: SettlementAgeBand;
     waterSource: JjWaterSource;
     biome: JjBiome;
@@ -1835,6 +1802,7 @@ export function evaluateCampaignMarkets(params: {
       activeMode: mode,
       connectedRouteIds: connectedRoutesBySettlementId.get(settlement.id) ?? [],
       rawEnv: {
+        startingProfile: rawResult.startingProfile,
         ageBand: rawResult.ageBand,
         waterSource: rawResult.waterSource,
         biome: rawResult.biome,

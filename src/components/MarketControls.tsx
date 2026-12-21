@@ -19,6 +19,7 @@ import {
   type JjElevation,
   type JjWaterSource,
   type MarketRulesConfig,
+  type MarketStartingProfile,
   type SettlementAgeBand,
   type SettlementMarketData,
   type TransportCostPreset,
@@ -27,8 +28,10 @@ import {
   getDmOverlayColor,
   getMarketClassOverlayColor,
   type SettlementMarketEvaluation,
+  type CampaignMarketsEvaluation,
 } from '../simulation/markets';
 import { DraftNumberInput } from './DraftNumberInput';
+import { MarketInitializationWizard } from './MarketInitializationWizard';
 
 function formatDm(dm: number): string {
   return dm > 0 ? `+${dm}` : `${dm}`;
@@ -486,14 +489,28 @@ export function SettlementMarketSection({
             )}
           </div>
 
+          {mData?.startingProfile && (
+            <div className="demo-subbox">
+              <strong>JJ Step 7 starting profile committed</strong>
+              <p className="field-hint">
+                {SETTLEMENT_AGE_BANDS.find(a => a.id === mData.startingProfile?.ageBand)?.label}
+                {' · '}{mData.startingProfile.waterSources.join(', ').replaceAll('_', ' ') || 'Inland'}
+                {' · '}{mData.startingProfile.biomes.join(', ')} · {mData.startingProfile.elevation}
+                {' · '}{mData.startingProfile.landRevenue} gp land revenue
+              </p>
+              <p className="field-hint">Edit via Markets → Initialize markets. Returning to automatic inputs keeps final GM overrides.</p>
+              <button type="button" className="btn btn-xs" onClick={() => updateMarketData({ startingProfile: undefined })}>Return to automatic inputs</button>
+            </div>
+          )}
           {/* Per-Settlement Environment & Craft Specialization Controls */}
           <div className="two-col-inputs">
             <div className="field-block">
               <label htmlFor={`stl-mkt-age-${settlement.id}`}>Settlement Age (JJ p. 202)</label>
               <select
                 id={`stl-mkt-age-${settlement.id}`}
+                disabled={Boolean(mData?.startingProfile)}
                 className="select-input"
-                value={mData?.ageBand ?? 'age_101_1000'}
+                value={mData?.startingProfile?.ageBand ?? mData?.ageBand ?? 'age_101_1000'}
                 onChange={(e) =>
                   updateMarketData({
                     ageBand:
@@ -540,8 +557,9 @@ export function SettlementMarketSection({
               <label htmlFor={`stl-mkt-water-${settlement.id}`}>Water (JJ)</label>
               <select
                 id={`stl-mkt-water-${settlement.id}`}
+                disabled={Boolean(mData?.startingProfile)}
                 className="select-input"
-                value={mData?.envWaterOverride ?? ''}
+                value={mData?.startingProfile ? evaluation.rawEnv.waterSource : mData?.envWaterOverride ?? ''}
                 onChange={(e) =>
                   updateMarketData({
                     envWaterOverride: e.target.value ? (e.target.value as JjWaterSource) : null,
@@ -561,8 +579,9 @@ export function SettlementMarketSection({
               <label htmlFor={`stl-mkt-biome-${settlement.id}`}>Biome (JJ)</label>
               <select
                 id={`stl-mkt-biome-${settlement.id}`}
+                disabled={Boolean(mData?.startingProfile)}
                 className="select-input"
-                value={mData?.envBiomeOverride ?? ''}
+                value={mData?.startingProfile ? evaluation.rawEnv.biome : mData?.envBiomeOverride ?? ''}
                 onChange={(e) =>
                   updateMarketData({
                     envBiomeOverride: e.target.value ? (e.target.value as JjBiome) : null,
@@ -582,8 +601,9 @@ export function SettlementMarketSection({
               <label htmlFor={`stl-mkt-elev-${settlement.id}`}>Elevation (JJ)</label>
               <select
                 id={`stl-mkt-elev-${settlement.id}`}
+                disabled={Boolean(mData?.startingProfile)}
                 className="select-input"
-                value={mData?.envElevationOverride ?? ''}
+                value={mData?.startingProfile ? evaluation.rawEnv.elevation : mData?.envElevationOverride ?? ''}
                 onChange={(e) =>
                   updateMarketData({
                     envElevationOverride: e.target.value ? (e.target.value as JjElevation) : null,
@@ -725,6 +745,9 @@ interface MarketOverlayBarProps {
   onChangeMetric: (next: MarketOverlayMetric) => void;
   dynamicMarketsEnabled: boolean;
   onToggleDynamicMarkets: (enabled: boolean) => void;
+  evaluation: CampaignMarketsEvaluation;
+  settlements: readonly SettlementRecord[];
+  onInitializeMarkets: (profiles: ReadonlyMap<string, MarketStartingProfile>) => void;
 }
 
 export const MarketOverlayBar = memo(function MarketOverlayBar({
@@ -732,9 +755,21 @@ export const MarketOverlayBar = memo(function MarketOverlayBar({
   onChangeMetric,
   dynamicMarketsEnabled,
   onToggleDynamicMarkets,
+  evaluation,
+  settlements,
+  onInitializeMarkets,
 }: MarketOverlayBarProps) {
+  const [setupOpen, setSetupOpen] = useState(false);
+  const canInitialize = Array.from(evaluation.bySettlementId.values()).some(m => m.hasActiveMarket);
   return (
     <div id="market-overlay-bar" className="territory-class-bar">
+      {setupOpen && (
+        <MarketInitializationWizard evaluation={evaluation} settlements={settlements}
+          onCancel={() => setSetupOpen(false)} onApply={profiles => {
+            onInitializeMarkets(profiles);
+            setSetupOpen(false);
+          }} />
+      )}
       <div id="demographic-overlay-legend" className="overlay-legend-pill territory-class-pill">
         <strong>Markets:</strong>
         <select
@@ -769,6 +804,11 @@ export const MarketOverlayBar = memo(function MarketOverlayBar({
           onClick={() => onToggleDynamicMarkets(!dynamicMarketsEnabled)}
         >
           {dynamicMarketsEnabled ? 'Mode: Dynamic Production' : 'Mode: ACKS II RAW'}
+        </button>
+
+        <button id="market-init-open-btn" type="button" className="btn btn-xs" disabled={!canInitialize}
+          aria-expanded={setupOpen} onClick={() => setSetupOpen(prev => !prev)}>
+          {setupOpen ? 'Close setup' : 'Initialize markets…'}
         </button>
 
         {metric === 'market_class' ? (

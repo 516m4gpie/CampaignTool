@@ -24,7 +24,7 @@ Stages follow `PROJECT.md` Section 16. Only explicitly authorized stages are imp
 
 Rule details live in `RULES.md` §3–4.
 
-- **Guided ACKS II `JJ` Step 7 Starting Demand Modifier Procedure (Planned — added 2026-12-21):** Interactive largest-market-first campaign setup procedure/wizard walking the GM through generating, reviewing, customizing, and committing default Demand Modifiers for every settlement per `JJ` pp. 201–203 (Steps 7A–7D per-settlement rolls, `29 × 20` Environmental matrix review, rolled vs. GM-chosen cultural/historical Step 7C Land Revenue picks, and ordered largest-market-first Step 7E Trade Route Equalization cascade, with ties broken by closest distance).
+- **Guided ACKS II `JJ` Step 7 Starting Demand Modifier Procedure (Completed 2026-12-21):** Review active markets largest-first, with seeded rolls, the full environmental matrix, choice of land-revenue merchandise and racial profile. Preview ordered Step 7E equalization across mapped and automatic links. Commit Step 7A–D profiles atomically with Undo; Step 7E remains live.
 - **Stage 13c — Monthly Market Rolls, Seasonal Shocks & Trade Calculator (Planned):** Seeded monthly `4d4 − 10` market price rolls & vagaries (`RR` pp. 375–376), `RR` p. 375–379 merchant cargo/trade profit calculator, and optional Sub-Module D harvest/siege carryover shocks integrated with the Stage 12 Campaign Clock.
 
 - **Modifiable terrain features + random generation** — **Completed (2026-12-09, backwards-compatible `schemaVersion: 11`):**

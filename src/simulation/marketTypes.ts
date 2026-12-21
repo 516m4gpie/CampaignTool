@@ -997,11 +997,51 @@ export function isJjElevation(value: unknown): value is JjElevation {
   return typeof value === 'string' && JJ_ELEVATIONS.some((item) => item.id === value);
 }
 
+export type JjRacialProfile = 'human_default' | 'dwarf' | 'elf';
+
+/** JJ Step 7A–D inputs reviewed and committed by the GM. Trade equalization stays derived. */
+export interface MarketStartingProfile {
+  seed: string;
+  ageBand: SettlementAgeBand;
+  waterSources: Exclude<JjWaterSource, 'none'>[];
+  biomes: JjBiome[];
+  elevation: JjElevation;
+  landRevenue: number;
+  racialProfile: JjRacialProfile;
+  positivePicks: CommodityId[];
+  negativePicks: CommodityId[];
+}
+
+export function getJjLandValuePickCounts(landRevenue: number) {
+  const lv = Math.max(3, Math.min(9, Math.round(landRevenue)));
+  return { plusCount: Math.max(1, 2 * (6 - lv)), minusCount: Math.max(1, 2 * (lv - 6)) };
+}
+
+function sanitizeStartingProfile(raw: unknown): MarketStartingProfile | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const p = raw as Record<string, unknown>;
+  if (typeof p.seed !== 'string' || !p.seed.trim() ||
+      !isSettlementAgeBand(p.ageBand) || !isJjElevation(p.elevation) ||
+      !Array.isArray(p.waterSources) || !Array.isArray(p.biomes) ||
+      typeof p.landRevenue !== 'number' || !Number.isInteger(p.landRevenue) ||
+      p.landRevenue < 3 || p.landRevenue > 9 ||
+      (p.racialProfile !== 'human_default' && p.racialProfile !== 'dwarf' && p.racialProfile !== 'elf')) return undefined;
+  const waterSources = [...new Set(p.waterSources.filter((v): v is Exclude<JjWaterSource, 'none'> => isJjWaterSource(v) && v !== 'none'))];
+  const biomes = [...new Set(p.biomes.filter(isJjBiome))];
+  if (!biomes.length) return undefined;
+  const { plusCount, minusCount } = getJjLandValuePickCounts(p.landRevenue);
+  if (!Array.isArray(p.positivePicks) || p.positivePicks.length !== plusCount || !p.positivePicks.every(isCommodityId) ||
+      !Array.isArray(p.negativePicks) || p.negativePicks.length !== minusCount || !p.negativePicks.every(isCommodityId)) return undefined;
+  return { seed: p.seed, ageBand: p.ageBand, waterSources, biomes, elevation: p.elevation, landRevenue: p.landRevenue,
+    racialProfile: p.racialProfile, positivePicks: p.positivePicks, negativePicks: p.negativePicks };
+}
+
 /**
  * Optional per-settlement market metadata & GM overrides (Stage 13a).
  * Omitted when empty for 100% schemaVersion 11 backwards compatibility.
  */
 export interface SettlementMarketData {
+  startingProfile?: MarketStartingProfile;
   /** Settlement age band for JJ p. 202 Environmental DM table (default 'age_101_1000'). */
   ageBand?: SettlementAgeBand;
   /** Optional GM override for JJ p. 202 Water Source (null/undefined = auto from hex flags). */
@@ -1022,6 +1062,7 @@ export interface SettlementMarketData {
 
 export function isSettlementMarketDataEmpty(data: SettlementMarketData | null | undefined): boolean {
   if (!data) return true;
+  if (data.startingProfile) return false;
   if (data.ageBand && data.ageBand !== 'age_101_1000') return false;
   if (data.envWaterOverride) return false;
   if (data.envBiomeOverride) return false;
@@ -1037,6 +1078,8 @@ export function sanitizeSettlementMarketData(raw: unknown): SettlementMarketData
   if (typeof raw !== 'object' || raw === null) return undefined;
   const obj = raw as Record<string, unknown>;
   const out: SettlementMarketData = {};
+  const startingProfile = sanitizeStartingProfile(obj.startingProfile);
+  if (startingProfile) out.startingProfile = startingProfile;
 
   if (isSettlementAgeBand(obj.ageBand) && obj.ageBand !== 'age_101_1000') {
     out.ageBand = obj.ageBand;

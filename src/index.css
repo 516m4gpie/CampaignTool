@@ -3498,3 +3498,106 @@ body,
   color: var(--text-primary);
 }
 
+
+.market-init-popover {
+  width: min(940px, calc(100vw - 32px));
+  max-height: min(78vh, 780px);
+  overscroll-behavior: contain;
+}
+
+.market-init-navigation,
+.market-init-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.market-init-navigation select {
+  flex: 1;
+  min-width: 180px;
+}
+
+.market-init-local {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 8px;
+}
+
+.market-init-local > section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.market-init-local .action-row {
+  flex-wrap: wrap;
+}
+
+.market-init-local #market-init-seed {
+  width: 100%;
+  flex: 1;
+  min-width: 90px;
+}
+
+.market-init-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 5px;
+  margin: 0;
+}
+
+.market-init-checks label,
+.market-init-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.market-init-picks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.market-init-picks strong {
+  grid-column: 1 / -1;
+}
+
+.market-init-table {
+  min-height: 120px;
+  max-height: 320px;
+  flex: 1 0 auto;
+  overflow: auto;
+}
+
+.market-init-route-table {
+  min-height: 60px;
+  max-height: 180px;
+  flex: 0 0 auto;
+}
+
+.market-init-table th,
+.market-init-table td {
+  white-space: nowrap;
+}
+
+.market-init-table .market-init-applied {
+  background-color: rgba(201, 166, 107, 0.12);
+}
+
+.market-init-table th.market-init-applied {
+  background-color: #3a342a;
+}
+
+.market-init-footer {
+  justify-content: flex-end;
+  position: sticky;
+  bottom: -10px;
+  background: #14171c;
+  padding: 6px 0;
+}

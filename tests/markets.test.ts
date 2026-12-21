@@ -22,6 +22,10 @@ import { arratGrid, geometry, makeHex, makeSettlement } from './fixtures';
 import {
   COMMODITY_BY_ID,
   COMMODITY_CATALOG,
+  getJjLandValuePickCounts,
+  JJ_P202_ENVIRONMENTAL_DM,
+  sanitizeSettlementMarketData,
+  type MarketStartingProfile,
   createDefaultMarketRules,
   createDefaultTradeRouteRecord,
   type CommodityId,
@@ -30,6 +34,9 @@ import {
   computeCommodityPrice,
   computeDynamicSettlementProduction,
   computeMarketImpact,
+  computeStartingMarketDms,
+  rollMarketLandPicks,
+  generateRawSettlementDms,
   evaluateCampaignMarkets,
   roundHalfEven,
 } from '../src/simulation/markets';
@@ -42,6 +49,7 @@ import {
   getFreightRateGpPerStMi,
   type TradeRouteEndpointInfo,
 } from '../src/simulation/tradeRoutes';
+import { previewMarketInitialization, startingMarketOrder } from '../src/simulation/marketInitialization';
 import { createDefaultMineRecord } from '../src/simulation/mining';
 
 describe('Market impact and prices', () => {
@@ -353,6 +361,80 @@ describe('Campaign market accounting', () => {
       expect(saved.settlements[0]?.market).toEqual(doc.settlements[0]!.market);
       expect(rolls(saved), marketSeed).toEqual(before);
     }
+  });
+});
+
+describe('Guided JJ Step 7 initialization', () => {
+  it('reviews all environmental columns, exact land picks and racial adjustments, retaining legacy rolls', () => {
+    expect([3, 4, 5, 6, 7, 8, 9].map(v => {
+      const { plusCount, minusCount } = getJjLandValuePickCounts(v);
+      return [plusCount, minusCount];
+    })).toEqual([[6, 1], [4, 1], [2, 1], [1, 1], [1, 2], [1, 4], [1, 6]]);
+    const settlement = makeSettlement('Saltport', 0, 0, 500);
+    const legacy = generateRawSettlementDms({ settlement, campaignSeed: 'step7' });
+    const roll = rollMarketLandPicks(legacy.seedUsed, 6);
+    expect(roll).toEqual({ positivePicks: legacy.startingProfile.positivePicks, negativePicks: legacy.startingProfile.negativePicks });
+    const profile: MarketStartingProfile = {
+      ...legacy.startingProfile, ageBand: 'age_0_20', waterSources: ['sea_coast', 'river_bank'],
+      biomes: ['forest', 'grasslands'], elevation: 'hills', racialProfile: 'dwarf',
+      landRevenue: 8, positivePicks: ['grain_vegetables'],
+      negativePicks: ['salt', 'salt', 'common_metal', 'gems'],
+    };
+    const generated = computeStartingMarketDms(profile);
+    for (const meta of COMMODITY_CATALOG) {
+      const row = JJ_P202_ENVIRONMENTAL_DM[meta.id];
+      const b = generated.byCommodity[meta.id];
+      expect(b.envRawSum).toBe(row.age_0_20 + row.sea_coast + row.river_bank + row.forest + row.grasslands + row.hills);
+      expect(b.baseRoll).toBe(legacy.byCommodity[meta.id].baseRoll);
+      expect(b.baseRoll + b.envMod).toBe(Math.trunc(b.baseRoll + b.envRawSum) || 0);
+      expect(b.total).toBe(b.baseRoll + b.envMod + b.lvMod + b.racialMod);
+    }
+    expect(generated.byCommodity.salt.lvMod).toBe(-2);
+    expect(generated.byCommodity.grain_vegetables).toMatchObject({ lvMod: 1, racialMod: 2 });
+    expect(generated.byCommodity.common_metal.racialMod).toBe(-2);
+    // Opposite signs on a fractional environmental sum need truncation after adding 7A.
+    expect(Object.values(generated.byCommodity).some(b => b.envMod !== Math.trunc(b.envRawSum))).toBe(true);
+    expect(sanitizeSettlementMarketData({ startingProfile: { ...profile, negativePicks: [] } })).toBeUndefined();
+    expect(sanitizeSettlementMarketData({ startingProfile: { ...profile, waterSources: ['river_bank', 'river_bank'] } })?.startingProfile?.waterSources).toEqual(['river_bank']);
+  });
+
+  it('previews the complete trade cascade, persists the inputs and re-equalizes from the same baseline on closure', () => {
+    const settlements = [ ['C', 4, 250], ['B', 2, 250], ['A', 0, 1000], ['Hamlet', 1, 10] ].map(([id, q, fam]) => {
+      const pt = hexToImagePoint({ q: Number(q), r: 0 }, ...arratGrid);
+      return makeSettlement(String(id), pt.x, pt.y, Number(fam), { marketClassOverride: id === 'A' ? 'IV' : 'VI' });
+    });
+    settlements[0]!.market = { dmOverrides: { salt: -8 }, marketNotes: 'Keep me' };
+    const road: HexRoadRecord = { id: 'main-road', mode: 'trail', isActive: true, resolution: 6,
+      hexes: traceHexRoad([{ q: 0, r: 0 }, { q: 4, r: 0 }]) };
+    const base = { ...geometry, hexLayers: createEmptyMultiscaleLayers(), features: [], mines: [], hexRoads: [road] };
+    const current = evaluateCampaignMarkets({ ...base, settlements });
+    const ordered = startingMarketOrder(current);
+    expect(ordered.map(m => m.settlementId)).toEqual(['A', 'B', 'C']);
+    const profiles = new Map(ordered.map(m => [m.settlementId, { ...m.rawEnv.startingProfile, seed: m.settlementId + '-guided' }]));
+    profiles.set('A', { ...profiles.get('A')!, landRevenue: 3, positivePicks: Array(6).fill('salt'), negativePicks: ['gems'] });
+    const preview = previewMarketInitialization(current, profiles);
+    expect(Array.from(preview.appliedByRouteId.keys()).map(id => {
+      const route = current.tradeRoutesById.get(id)!.route;
+      return [route.fromSettlementId, route.toSettlementId];
+    })).toEqual([['A', 'B'], ['A', 'C'], ['B', 'C']]);
+
+    const committed = settlements.map(s => profiles.has(s.id) ? { ...s, market: { ...s.market, startingProfile: profiles.get(s.id) } } : s);
+    const doc = parseAndMigrateCampaignDocument(serializeCampaignDocument(createInitialCampaignDocument({ settlements: committed, hexRoads: [road] })));
+    expect(doc.schemaVersion).toBe(11);
+    expect(doc.settlements.find(s => s.id === 'C')!.market).toMatchObject({ startingProfile: profiles.get('C'), marketNotes: 'Keep me', dmOverrides: { salt: -8 } });
+    expect(doc.settlements.find(s => s.id === 'Hamlet')!.market).toBeUndefined();
+    const evaluated = evaluateCampaignMarkets({ ...base, settlements: doc.settlements });
+    const closed = evaluateCampaignMarkets({ ...base, settlements: doc.settlements, hexRoads: [{ ...road, isActive: false }],
+      marketRules: { ...createDefaultMarketRules(), marketSeed: 'different campaign seed' } });
+    for (const id of profiles.keys()) {
+      for (const c of COMMODITY_CATALOG) {
+        expect(evaluated.bySettlementId.get(id)!.commodities[c.id].rawDm)
+          .toBe(preview.postTradeRawDmBySettlement.get(id)![c.id]);
+        expect(closed.bySettlementId.get(id)!.commodities[c.id].rawDm)
+          .toBe(preview.preTradeRawDms.get(id)![c.id]);
+      }
+    }
+    expect(evaluated.bySettlementId.get('C')!.commodities.salt.effectiveDm).toBe(-8);
   });
 });
 

@@ -1132,6 +1132,56 @@ describe('campaign sessions', () => {
     expect(flush().settlements.find((s) => s.id === 'stl-mkt')?.market).toBeUndefined();
   });
 
+  it('guides market initialization in size order, previews drafts, then commits all markets in one undoable change', () => {
+    const doc = campaign('Step 7');
+    const a = hexToImagePoint({ q: 0, r: 0 }, doc.grid, doc.calibration);
+    const b = hexToImagePoint({ q: 2, r: 0 }, doc.grid, doc.calibration);
+    doc.settlements = [makeSettlement('B', b.x, b.y, 100), makeSettlement('A', a.x, a.y, 1000,
+      { marketClassOverride: 'IV', market: { dmOverrides: { salt: -8 }, marketNotes: 'Guild' } })];
+    doc.hexRoads = [{ id: 'road', mode: 'road', isActive: true, resolution: 6, hexes: [{ q: 0, r: 0 }, { q: 1, r: 0 }, { q: 2, r: 0 }] }];
+    const session = start(doc);
+    fireEvent.change(input('overlay-mode-select'), { target: { value: 'market_dm' } });
+    fireEvent.click(input('market-init-open-btn'));
+    expect(input('market-init-settlement').value).toBe('A');
+    fireEvent.change(input('market-init-seed'), { target: { value: 'new-seed' } });
+    fireEvent.click(screen.getByText('Cancel setup'));
+    expect(flush().settlements.find(s => s.id === 'A')!.market?.startingProfile).toBeUndefined();
+
+    fireEvent.click(input('market-init-open-btn'));
+    expect(input('market-init-seed').value).not.toBe('new-seed');
+    fireEvent.change(input('market-init-seed'), { target: { value: 'chosen-seed' } });
+    fireEvent.click(screen.getByLabelText('Sea Coast'));
+    fireEvent.click(screen.getByLabelText('River Bank'));
+    fireEvent.change(input('market-init-lv'), { target: { value: '8' } });
+    fireEvent.change(screen.getByLabelText('Step 7C negative pick 4'), { target: { value: 'salt' } });
+    fireEvent.click(screen.getByLabelText('Show full environmental matrix'));
+    expect(screen.getByText('After 7B')).toBeTruthy();
+    fireEvent.click(screen.getByText('Accept & next'));
+    expect(input('market-init-settlement').value).toBe('B');
+    fireEvent.click(screen.getByText('Use all drafts & review trade'));
+    expect(screen.getByRole('region', { name: 'Guided market initialization' }).textContent).toContain('A → B');
+    expect(flush().settlements.every(s => !s.market?.startingProfile)).toBe(true);
+    fireEvent.click(screen.getByText('Commit starting DMs'));
+    const saved = flush();
+    expect(saved.settlements.every(s => Boolean(s.market?.startingProfile))).toBe(true);
+    expect(saved.settlements.find(s => s.id === 'A')?.market).toMatchObject({
+      dmOverrides: { salt: -8 }, marketNotes: 'Guild', startingProfile: {
+        seed: 'chosen-seed', landRevenue: 8, waterSources: ['sea_coast', 'river_bank'],
+      },
+    });
+    expect(saved.settlements.find(s => s.id === 'A')?.market?.startingProfile?.negativePicks[3]).toBe('salt');
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush().settlements.every(s => !s.market?.startingProfile)).toBe(true);
+    fireEvent.click(input('topbar-redo-btn'));
+    expect(flush().settlements.every(s => Boolean(s.market?.startingProfile))).toBe(true);
+    session.unmount();
+    render(<App />);
+    fireEvent.change(input('overlay-mode-select'), { target: { value: 'market_dm' } });
+    fireEvent.click(input('market-init-open-btn'));
+    expect(input('market-init-seed').value).toBe('chosen-seed');
+    expect(input('market-init-lv').value).toBe('8');
+  });
+
   it('draws a bent trail between empty hexes and reuses it on reload and scale changes', () => {
     const doc = campaign('Hex trail');
     doc.domains[0] = { ...doc.domains[0]!, classification: 'outlands', currentMoraleScore: 1 };

@@ -918,7 +918,7 @@ export interface CampaignWorldState {
 }
 
 export function createStableId(
-  prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr' | 'evt' | 'snp' | 'trt' | 'road',
+  prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr' | 'evt' | 'snp' | 'trt' | 'road' | 'mkt',
 ): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return `${prefix}-${globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;

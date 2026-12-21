@@ -159,6 +159,15 @@ The advancement check follows the shortest open path from a Small Town or larger
 
 In a domain’s ledger or **Rates & Tribute**, **Assume minimum stronghold built** clears the shortfall and morale penalty. The ledger still charges 0.5% monthly on the recorded stronghold value only.
 
+### Initialize starting market demand
+
+Select **Markets & Commodity DMs → Initialize markets…** to run the ACKS II JJ Step 7 procedure. The wizard starts with the largest active market (including fortified strongholds) and suggests inputs from the existing campaign.
+
+- Review seeded base rolls, choose the age, water sources, climates and elevation, then roll or choose merchandise for the land-revenue adjustments. Review the racial profile and the full environmental table if needed.
+- **Accept & next** reviews markets individually. **Use all drafts & review trade** keeps the proposed inputs for the remaining markets and previews the ordered Step 7E trade cascade. Use the market selector to inspect all 29 final RAW DMs for each market.
+- **Commit starting DMs** saves the local Step 7A–D inputs together as one undoable change. The road network continues to determine Step 7E. Existing GM overrides and dynamic production settings are preserved. Cancel discards every draft.
+- Reopen the wizard to revise the committed inputs. In a settlement’s Market inspector, **Return to automatic inputs** removes its committed profile and restores the original map-derived defaults.
+
 ### Vassal tribute
 
 **Settings → Default New Vassal Tribute** applies when a vassal is created or changes liege. Existing agreements keep their terms. A newly created landless vassal has an estimate of 0 gp. If the default is **Lock at current RR estimate**, that amount stays fixed after land transfers. Use **Match RR** to update it or **Use Formula** to follow population changes. Switching back to a negotiated amount restores the last fixed amount for that liege, including 0 gp.

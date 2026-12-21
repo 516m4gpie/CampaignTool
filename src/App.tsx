@@ -149,6 +149,7 @@ import {
   setDynamicProduction,
   TRADE_ROUTE_MODE_BY_ID,
   type MarketRulesConfig,
+  type MarketStartingProfile,
   type TradeRouteMode,
   type TradeRouteRecord,
   type TradeRouteWaypoint,
@@ -2131,6 +2132,22 @@ export function App() {
         marketRules: { ...nextRules },
       }),
     );
+  }, []);
+
+  const handleInitializeMarkets = useCallback((profiles: ReadonlyMap<string, MarketStartingProfile>) => {
+    if (!profiles.size) return;
+    setWorldHistory(prev => pushHistoryState(prev, {
+      ...prev.present,
+      settlements: prev.present.settlements.map(s => {
+        const startingProfile = profiles.get(s.id);
+        return startingProfile ? { ...s, market: { ...s.market, startingProfile } } : s;
+      }),
+      campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+        category: 'settlement',
+        title: 'Initialized starting market DMs',
+        details: `Reviewed JJ Step 7 inputs for ${profiles.size} markets`,
+      }),
+    }));
   }, []);
 
   const handleCreateTradeRoute = useCallback(
@@ -4393,9 +4410,12 @@ export function App() {
           />
         )}
 
-        {overlayMode === 'market_dm' && (
+        {overlayMode === 'market_dm' && campaignMarkets && (
           <MarketOverlayBar
             metric={marketOverlayMetric}
+            evaluation={campaignMarkets}
+            settlements={settlements}
+            onInitializeMarkets={handleInitializeMarkets}
             onChangeMetric={setMarketOverlayMetric}
             dynamicMarketsEnabled={campaignMarkets?.mode === 'dynamic_production'}
             onToggleDynamicMarkets={(enabled) =>
