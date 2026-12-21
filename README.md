@@ -168,6 +168,12 @@ Select **Markets & Commodity DMs → Initialize markets…** to run the ACKS II 
 - **Commit starting DMs** saves the local Step 7A–D inputs together as one undoable change. The road network continues to determine Step 7E. Existing GM overrides and dynamic production settings are preserved. Cancel discards every draft.
 - Reopen the wizard to revise the committed inputs. In a settlement’s Market inspector, **Return to automatic inputs** removes its committed profile and restores the original map-derived defaults.
 
+### Monthly market rolls, seasonal shocks and trade calculator
+
+- In any settlement’s Market inspector, switch between **Prices: Expected** (`4d4 − 10 = 0`) and **Prices: Monthly 4d4−10** to inspect seeded ACKS II `RR` pp. 375–376 monthly prices, Spring/Autumn Grain steps, and active war vagaries. Open **Shocks & War Vagaries → Edit…** to manage sieges/blockades, smuggling levels, `Commerce Disrupted / Improved`, or `War Profiteers`.
+- Select **Markets & Commodity DMs → Trade Calculator…** to evaluate `RR` pp. 372–382 merchant cargo trips between any two settlements (auto-filling active trade routes, Market Impact, tolls, tariffs, carriage vs. owned vehicles including the `7,000 st` Large River Barge, Venturer Steady Trade Routes, Ruler’s Privilege, Monopoly Charters, Consigned Cargo, and top arbitrage opportunities).
+- Enable **Settings → Markets & Trade Rules → Enable Sub-Module D Seasonal Shocks & Siege Carryover** to run seeded annual `2d6` harvest carryover rolls and tick active blockades/war vagaries inside the Campaign Mode **Monthly Turn** drawer.
+
 ### Vassal tribute
 
 **Settings → Default New Vassal Tribute** applies when a vassal is created or changes liege. Existing agreements keep their terms. A newly created landless vassal has an estimate of 0 gp. If the default is **Lock at current RR estimate**, that amount stays fixed after land transfers. Use **Match RR** to update it or **Use Formula** to follow population changes. Switching back to a negotiated amount restores the last fixed amount for that liege, including 0 gp.

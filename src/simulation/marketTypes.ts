@@ -1037,7 +1037,91 @@ function sanitizeStartingProfile(raw: unknown): MarketStartingProfile | undefine
 }
 
 /**
- * Optional per-settlement market metadata & GM overrides (Stage 13a).
+ * Optional per-settlement Stage 13c seasonal shock, siege/blockade, and war vagary state
+ * (RR pp. 365-366, 375-376, 458-459; JJ pp. 111-115; docs/MARKETS_AND_DYNAMIC_TRADE.md §4.5).
+ * Omitted when empty/inactive for 100% schemaVersion 11 backwards compatibility.
+ */
+export interface SettlementMarketShockState {
+  /** Active siege or maritime/land blockade (zeroes inflows when Sub-Module D is active). */
+  isBlockaded?: boolean;
+  /** Elapsed months under continuous blockade (0..24; drives carryover drawdown). */
+  blockadeMonths?: number;
+  /** Optional smuggler hero/boss level (0..14; 3,000 gp/level relief per RR pp. 365-366). */
+  smugglingHeroLevel?: number;
+  /** Optional settlement-specific grain carryover stock in months (0..12; undefined = inherit campaign). */
+  grainCarryoverMonths?: number;
+  /** JJ pp. 111-115 War Vagary: Commerce Disrupted (-1 Market Class while > 0). */
+  commerceDisruptedMonths?: number;
+  /** JJ pp. 111-115 War Vagary: Commerce Improves (+1 Market Class while > 0). */
+  commerceImprovedMonths?: number;
+  /** JJ pp. 111-115 War Vagary: War Profiteers (+1 price step per stack, 0..6). */
+  warProfiteersSteps?: number;
+  /** GM situational monthly price-step vagary (-6..+6). */
+  customVagarySteps?: number;
+}
+
+export function isSettlementMarketShockStateEmpty(
+  shock: SettlementMarketShockState | null | undefined,
+): boolean {
+  if (!shock) return true;
+  if (shock.isBlockaded) return false;
+  if (shock.blockadeMonths && shock.blockadeMonths > 0) return false;
+  if (shock.smugglingHeroLevel && shock.smugglingHeroLevel > 0) return false;
+  if (typeof shock.grainCarryoverMonths === 'number' && Number.isFinite(shock.grainCarryoverMonths)) {
+    return false;
+  }
+  if (shock.commerceDisruptedMonths && shock.commerceDisruptedMonths > 0) return false;
+  if (shock.commerceImprovedMonths && shock.commerceImprovedMonths > 0) return false;
+  if (shock.warProfiteersSteps && shock.warProfiteersSteps > 0) return false;
+  if (shock.customVagarySteps && shock.customVagarySteps !== 0) return false;
+  return true;
+}
+
+export function sanitizeSettlementMarketShockState(
+  raw: unknown,
+): SettlementMarketShockState | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: SettlementMarketShockState = {};
+  if (obj.isBlockaded === true) out.isBlockaded = true;
+  if (typeof obj.blockadeMonths === 'number' && Number.isFinite(obj.blockadeMonths)) {
+    const v = Math.max(0, Math.min(24, Math.round(obj.blockadeMonths)));
+    if (v > 0) out.blockadeMonths = v;
+  }
+  if (typeof obj.smugglingHeroLevel === 'number' && Number.isFinite(obj.smugglingHeroLevel)) {
+    const v = Math.max(0, Math.min(14, Math.round(obj.smugglingHeroLevel)));
+    if (v > 0) out.smugglingHeroLevel = v;
+  }
+  if (typeof obj.grainCarryoverMonths === 'number' && Number.isFinite(obj.grainCarryoverMonths)) {
+    out.grainCarryoverMonths = Math.max(0, Math.min(12, Math.round(obj.grainCarryoverMonths * 10) / 10));
+  }
+  if (
+    typeof obj.commerceDisruptedMonths === 'number' &&
+    Number.isFinite(obj.commerceDisruptedMonths)
+  ) {
+    const v = Math.max(0, Math.min(24, Math.round(obj.commerceDisruptedMonths)));
+    if (v > 0) out.commerceDisruptedMonths = v;
+  }
+  if (
+    typeof obj.commerceImprovedMonths === 'number' &&
+    Number.isFinite(obj.commerceImprovedMonths)
+  ) {
+    const v = Math.max(0, Math.min(24, Math.round(obj.commerceImprovedMonths)));
+    if (v > 0) out.commerceImprovedMonths = v;
+  }
+  if (typeof obj.warProfiteersSteps === 'number' && Number.isFinite(obj.warProfiteersSteps)) {
+    const v = Math.max(0, Math.min(6, Math.round(obj.warProfiteersSteps)));
+    if (v > 0) out.warProfiteersSteps = v;
+  }
+  if (typeof obj.customVagarySteps === 'number' && Number.isFinite(obj.customVagarySteps)) {
+    const v = Math.max(-6, Math.min(6, Math.round(obj.customVagarySteps)));
+    if (v !== 0) out.customVagarySteps = v;
+  }
+  return isSettlementMarketShockStateEmpty(out) ? undefined : out;
+}
+
+/**
+ * Optional per-settlement market metadata & GM overrides (Stage 13a–13c).
  * Omitted when empty for 100% schemaVersion 11 backwards compatibility.
  */
 export interface SettlementMarketData {
@@ -1058,6 +1142,8 @@ export interface SettlementMarketData {
   dmOverrides?: Partial<Record<CommodityId, number>>;
   /** Optional GM market notes (guilds, fairs, charters, local quirks). */
   marketNotes?: string;
+  /** Optional Stage 13c seasonal shock, blockade & war vagary state. */
+  shockState?: SettlementMarketShockState;
 }
 
 export function isSettlementMarketDataEmpty(data: SettlementMarketData | null | undefined): boolean {
@@ -1071,6 +1157,7 @@ export function isSettlementMarketDataEmpty(data: SettlementMarketData | null | 
   if (data.customSeed && data.customSeed.trim().length > 0) return false;
   if (data.dmOverrides && Object.keys(data.dmOverrides).length > 0) return false;
   if (data.marketNotes && data.marketNotes.trim().length > 0) return false;
+  if (!isSettlementMarketShockStateEmpty(data.shockState)) return false;
   return true;
 }
 
@@ -1114,6 +1201,8 @@ export function sanitizeSettlementMarketData(raw: unknown): SettlementMarketData
   if (typeof obj.marketNotes === 'string' && obj.marketNotes.trim().length > 0) {
     out.marketNotes = obj.marketNotes.trim().slice(0, 600);
   }
+  const shockState = sanitizeSettlementMarketShockState(obj.shockState);
+  if (shockState) out.shockState = shockState;
 
   return isSettlementMarketDataEmpty(out) ? undefined : out;
 }
@@ -1535,3 +1624,145 @@ export function sanitizeTradeRoutes(
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// 7. Stage 13c: Campaign Monthly Market State & Annual Harvest Carryover
+//    (docs/MARKETS_AND_DYNAMIC_TRADE.md §4.5, §5.3; RR pp. 375-376)
+// ---------------------------------------------------------------------------
+
+/** Recorded annual 2d6 harvest roll and carryover balance (Sub-Module D). */
+export interface CampaignHarvestRecord {
+  year: number;
+  roll2d6: readonly [number, number];
+  total: number;
+  /** Annual harvest yield multiplier (0.50..1.30). */
+  multiplier: number;
+  label: string;
+  /** Carryover grain stock entering this harvest year (months). */
+  carryoverBeforeMonths: number;
+  /** Carryover grain stock exiting this harvest year (months, 0..12). */
+  carryoverAfterMonths: number;
+  /** Effective annual available supply ratio (12*H + C_prev) / (12 + C_default). */
+  availableRatio: number;
+  /** Resulting grain shock DM delta before clamping into settlement totals. */
+  grainShockDm: number;
+  isManualOverride?: boolean;
+}
+
+/**
+ * Campaign-level Stage 13c monthly market state.
+ * Omitted from serialized schema v11 JSON when empty/default for byte-identical legacy export parity.
+ */
+export interface CampaignMarketState {
+  activeHarvest: CampaignHarvestRecord | null;
+  /** Incremented when the GM rerolls monthly 4d4-10 market prices for the current month. */
+  monthlyPriceRollNonce: number;
+  /** Optional per-settlement reset counter for RR p. 375 optional Price Reset. */
+  priceResetNonceBySettlement: Record<string, number>;
+}
+
+export function createDefaultCampaignMarketState(): CampaignMarketState {
+  return {
+    activeHarvest: null,
+    monthlyPriceRollNonce: 0,
+    priceResetNonceBySettlement: {},
+  };
+}
+
+export function isDefaultCampaignMarketState(
+  state: CampaignMarketState | null | undefined,
+): boolean {
+  if (!state) return true;
+  if (state.activeHarvest !== null) return false;
+  if (state.monthlyPriceRollNonce !== 0) return false;
+  if (Object.keys(state.priceResetNonceBySettlement).length > 0) return false;
+  return true;
+}
+
+function sanitizeCampaignHarvestRecord(raw: unknown): CampaignHarvestRecord | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.year !== 'number' ||
+    !Number.isInteger(obj.year) ||
+    typeof obj.multiplier !== 'number' ||
+    !Number.isFinite(obj.multiplier) ||
+    obj.multiplier <= 0
+  ) {
+    return null;
+  }
+  const rawRoll = Array.isArray(obj.roll2d6) ? obj.roll2d6 : [3, 4];
+  const d1 =
+    typeof rawRoll[0] === 'number' && Number.isFinite(rawRoll[0])
+      ? Math.max(1, Math.min(6, Math.round(rawRoll[0])))
+      : 3;
+  const d2 =
+    typeof rawRoll[1] === 'number' && Number.isFinite(rawRoll[1])
+      ? Math.max(1, Math.min(6, Math.round(rawRoll[1])))
+      : 4;
+  const total =
+    typeof obj.total === 'number' && Number.isFinite(obj.total)
+      ? Math.max(2, Math.min(12, Math.round(obj.total)))
+      : d1 + d2;
+  const carryoverBeforeMonths =
+    typeof obj.carryoverBeforeMonths === 'number' && Number.isFinite(obj.carryoverBeforeMonths)
+      ? Math.max(0, Math.min(12, Math.round(obj.carryoverBeforeMonths * 100) / 100))
+      : 5;
+  const carryoverAfterMonths =
+    typeof obj.carryoverAfterMonths === 'number' && Number.isFinite(obj.carryoverAfterMonths)
+      ? Math.max(0, Math.min(12, Math.round(obj.carryoverAfterMonths * 100) / 100))
+      : 5;
+  const availableRatio =
+    typeof obj.availableRatio === 'number' && Number.isFinite(obj.availableRatio) && obj.availableRatio > 0
+      ? Math.round(obj.availableRatio * 10000) / 10000
+      : 1;
+  const rawShock =
+    typeof obj.grainShockDm === 'number' && Number.isFinite(obj.grainShockDm)
+      ? Math.max(-8, Math.min(10, Math.round(obj.grainShockDm)))
+      : 0;
+  const grainShockDm = rawShock === 0 ? 0 : rawShock;
+  return {
+    year: Math.max(-9999, Math.min(99999, obj.year)),
+    roll2d6: [d1, d2],
+    total,
+    multiplier: Math.max(0.25, Math.min(2.0, Math.round(obj.multiplier * 1000) / 1000)),
+    label: typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 60) : 'Normal',
+    carryoverBeforeMonths,
+    carryoverAfterMonths,
+    availableRatio,
+    grainShockDm,
+    ...(obj.isManualOverride === true ? { isManualOverride: true } : {}),
+  };
+}
+
+export function sanitizeCampaignMarketState(
+  raw: unknown,
+  validSettlementIds?: ReadonlySet<string>,
+): CampaignMarketState {
+  const def = createDefaultCampaignMarketState();
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return def;
+  const obj = raw as Record<string, unknown>;
+  const activeHarvest = sanitizeCampaignHarvestRecord(obj.activeHarvest);
+  const monthlyPriceRollNonce =
+    typeof obj.monthlyPriceRollNonce === 'number' && Number.isFinite(obj.monthlyPriceRollNonce)
+      ? Math.max(0, Math.min(999999, Math.trunc(obj.monthlyPriceRollNonce)))
+      : 0;
+  const priceResetNonceBySettlement: Record<string, number> = {};
+  if (
+    typeof obj.priceResetNonceBySettlement === 'object' &&
+    obj.priceResetNonceBySettlement !== null &&
+    !Array.isArray(obj.priceResetNonceBySettlement)
+  ) {
+    for (const [k, v] of Object.entries(obj.priceResetNonceBySettlement as Record<string, unknown>)) {
+      if (validSettlementIds && !validSettlementIds.has(k)) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        const clean = Math.max(0, Math.min(999999, Math.trunc(v)));
+        if (clean > 0) priceResetNonceBySettlement[k] = clean;
+      }
+    }
+  }
+  return {
+    activeHarvest,
+    monthlyPriceRollNonce,
+    priceResetNonceBySettlement,
+  };
+}

@@ -1,14 +1,17 @@
 import { memo, useMemo, useState } from 'react';
+import { DEFAULT_CAMPAIGN_DATE, type CampaignDate } from '../campaign/campaignClock';
 import type { SettlementRecord } from '../campaign/worldEntities';
 import {
   COMMODITY_BY_ID,
   COMMODITY_CATALOG,
   CRAFT_SPECIALIZATION_CATALOG,
+  DEFAULT_MARKET_RULES,
   JJ_BIOMES,
   JJ_ELEVATIONS,
   JJ_WATER_SOURCES,
   SETTLEMENT_AGE_BANDS,
   isSettlementMarketDataEmpty,
+  isSettlementMarketShockStateEmpty,
   setDynamicProduction,
   usesDynamicProduction,
   type CatchmentMode,
@@ -22,6 +25,7 @@ import {
   type MarketStartingProfile,
   type SettlementAgeBand,
   type SettlementMarketData,
+  type SettlementMarketShockState,
   type TransportCostPreset,
 } from '../simulation/marketTypes';
 import {
@@ -32,6 +36,7 @@ import {
 } from '../simulation/markets';
 import { DraftNumberInput } from './DraftNumberInput';
 import { MarketInitializationWizard } from './MarketInitializationWizard';
+import { TradeCalculatorModal } from './TradeCalculatorModal';
 
 function formatDm(dm: number): string {
   return dm > 0 ? `+${dm}` : `${dm}`;
@@ -313,6 +318,103 @@ export function MarketRulesSection({
               }
             />
           </label>
+
+          <hr className="drawer-divider" />
+
+          <label className="toggle-row" htmlFor="market-seasonal-shocks-toggle">
+            <span>
+              <strong>Enable Sub-Module D Seasonal Shocks &amp; Siege Carryover</strong> (annual 2d6
+              harvest carryover, blockade stock drawdown &amp; morale disruption)
+            </span>
+            <input
+              id="market-seasonal-shocks-toggle"
+              type="checkbox"
+              checked={marketRules.enableSeasonalShocks}
+              onChange={(e) =>
+                onChangeMarketRules({
+                  ...marketRules,
+                  enableSeasonalShocks: e.target.checked,
+                })
+              }
+            />
+          </label>
+
+          <div className="two-col-inputs">
+            <div className="field-block">
+              <label htmlFor="market-grain-carryover-months">
+                Default Grain Carryover (months)
+              </label>
+              <DraftNumberInput
+                id="market-grain-carryover-months"
+                min={0}
+                max={12}
+                step={0.5}
+                className="num-input"
+                value={marketRules.grainCarryoverMonths}
+                onCommit={(val) =>
+                  onChangeMarketRules({
+                    ...marketRules,
+                    grainCarryoverMonths: Math.max(0, Math.min(12, val)),
+                  })
+                }
+              />
+            </div>
+
+            <div className="field-block">
+              <label htmlFor="market-dm-max-shock">Acute Shock DM Max</label>
+              <DraftNumberInput
+                id="market-dm-max-shock"
+                min={marketRules.dmMaxStructural}
+                max={10}
+                step={1}
+                integer
+                className="num-input"
+                value={marketRules.dmMaxShock}
+                onCommit={(val) =>
+                  onChangeMarketRules({
+                    ...marketRules,
+                    dmMaxShock: Math.max(marketRules.dmMaxStructural, Math.min(10, val)),
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <label className="toggle-row" htmlFor="market-exhaustion-arbitrage-toggle">
+            <span>
+              Enable Optional RR p. 375 <strong>Exhaustion of Arbitrage</strong> (20%/day
+              cumulative shift risk on multi-day trades)
+            </span>
+            <input
+              id="market-exhaustion-arbitrage-toggle"
+              type="checkbox"
+              checked={marketRules.enableExhaustionOfArbitrage}
+              onChange={(e) =>
+                onChangeMarketRules({
+                  ...marketRules,
+                  enableExhaustionOfArbitrage: e.target.checked,
+                })
+              }
+            />
+          </label>
+
+          <label className="toggle-row" htmlFor="market-price-reset-toggle">
+            <span>
+              Enable Optional RR p. 375 <strong>Price Reset</strong> (per-settlement 4d4−10 reroll
+              button in Market Inspector)
+            </span>
+            <input
+              id="market-price-reset-toggle"
+              type="checkbox"
+              checked={marketRules.enablePriceReset}
+              onChange={(e) =>
+                onChangeMarketRules({
+                  ...marketRules,
+                  enablePriceReset: e.target.checked,
+                })
+              }
+            />
+          </label>
         </div>
       )}
     </section>
@@ -324,20 +426,27 @@ export function MarketRulesSection({
 // ---------------------------------------------------------------------------
 
 type CommodityFilterMode = 'notable' | 'all' | 'common' | 'precious';
+type CommodityPriceViewMode = 'expected' | 'monthly_roll';
 
 interface SettlementMarketSectionProps {
   settlement: SettlementRecord;
   evaluation: SettlementMarketEvaluation | null;
   onUpdate: (id: string, patch: Partial<SettlementRecord>) => void;
+  priceResetEnabled?: boolean;
+  onResetSettlementPrices?: (settlementId: string) => void;
 }
 
 export function SettlementMarketSection({
   settlement,
   evaluation,
   onUpdate,
+  priceResetEnabled = false,
+  onResetSettlementPrices,
 }: SettlementMarketSectionProps) {
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<CommodityFilterMode>('notable');
+  const [priceView, setPriceView] = useState<CommodityPriceViewMode>('expected');
+  const [shocksOpen, setShocksOpen] = useState(false);
 
   const updateMarketData = (patch: Partial<SettlementMarketData>) => {
     const next: SettlementMarketData = {
@@ -346,6 +455,16 @@ export function SettlementMarketSection({
     };
     onUpdate(settlement.id, {
       market: isSettlementMarketDataEmpty(next) ? undefined : next,
+    });
+  };
+
+  const updateShockState = (patch: Partial<SettlementMarketShockState>) => {
+    const nextShock: SettlementMarketShockState = {
+      ...(settlement.market?.shockState ?? {}),
+      ...patch,
+    };
+    updateMarketData({
+      shockState: isSettlementMarketShockStateEmpty(nextShock) ? undefined : nextShock,
     });
   };
 
@@ -620,7 +739,174 @@ export function SettlementMarketSection({
             </div>
           </div>
 
-          {/* Filter Bar */}
+          {/* Stage 13c Shocks & War Vagaries (Siege/Blockade, JJ pp. 111-115 Vagaries) */}
+          <div className="demo-subbox" style={{ marginTop: 6 }}>
+            <div className="field-label-row">
+              <span className="field-label">
+                Shocks &amp; War Vagaries
+                {evaluation.isBlockaded ? ` · SIEGE Mo ${evaluation.blockadeMonths}` : ''}
+                {evaluation.effectiveMarketClass !== evaluation.baseMarketClass
+                  ? ` · Cl.${evaluation.baseMarketClass}→${evaluation.effectiveMarketClass}`
+                  : ''}
+                {evaluation.vagarySteps !== 0
+                  ? ` · ${formatDm(evaluation.vagarySteps)} step${Math.abs(evaluation.vagarySteps) === 1 ? '' : 's'}`
+                  : ''}
+              </span>
+              <button
+                id={`stl-mkt-shocks-toggle-${settlement.id}`}
+                type="button"
+                className={`btn btn-xs${shocksOpen ? ' btn-toggled' : ''}`}
+                aria-expanded={shocksOpen}
+                onClick={() => setShocksOpen((prev) => !prev)}
+              >
+                {shocksOpen ? 'Hide' : 'Edit…'}
+              </button>
+            </div>
+            {shocksOpen && (
+              <div style={{ marginTop: 6 }}>
+                <label className="toggle-row" htmlFor={`stl-mkt-blockade-${settlement.id}`}>
+                  <span>
+                    <strong>Active Blockade / Siege</strong> (cuts Sub-Module B inflows &amp; draws
+                    down carryover stock when Sub-Module D is on)
+                  </span>
+                  <input
+                    id={`stl-mkt-blockade-${settlement.id}`}
+                    type="checkbox"
+                    checked={Boolean(mData?.shockState?.isBlockaded)}
+                    onChange={(e) =>
+                      updateShockState({
+                        isBlockaded: e.target.checked ? true : undefined,
+                        blockadeMonths: e.target.checked
+                          ? Math.max(1, mData?.shockState?.blockadeMonths ?? 1)
+                          : undefined,
+                      })
+                    }
+                  />
+                </label>
+
+                <div className="three-col-inputs">
+                  <div className="field-block">
+                    <label htmlFor={`stl-mkt-blk-mo-${settlement.id}`}>Blockade Mo</label>
+                    <DraftNumberInput
+                      id={`stl-mkt-blk-mo-${settlement.id}`}
+                      min={0}
+                      max={24}
+                      step={1}
+                      integer
+                      disabled={!mData?.shockState?.isBlockaded}
+                      className="num-input"
+                      value={mData?.shockState?.blockadeMonths ?? 0}
+                      onCommit={(v) =>
+                        updateShockState({
+                          blockadeMonths: v > 0 ? Math.min(24, v) : undefined,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field-block">
+                    <label htmlFor={`stl-mkt-smuggle-${settlement.id}`}>Smuggler Lvl</label>
+                    <DraftNumberInput
+                      id={`stl-mkt-smuggle-${settlement.id}`}
+                      min={0}
+                      max={14}
+                      step={1}
+                      integer
+                      className="num-input"
+                      value={mData?.shockState?.smugglingHeroLevel ?? 0}
+                      onCommit={(v) =>
+                        updateShockState({
+                          smugglingHeroLevel: v > 0 ? Math.min(14, v) : undefined,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field-block">
+                    <label htmlFor={`stl-mkt-profiteer-${settlement.id}`}>War Profiteers</label>
+                    <DraftNumberInput
+                      id={`stl-mkt-profiteer-${settlement.id}`}
+                      min={0}
+                      max={6}
+                      step={1}
+                      integer
+                      className="num-input"
+                      value={mData?.shockState?.warProfiteersSteps ?? 0}
+                      onCommit={(v) =>
+                        updateShockState({
+                          warProfiteersSteps: v > 0 ? Math.min(6, v) : undefined,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="three-col-inputs">
+                  <div className="field-block">
+                    <label htmlFor={`stl-mkt-disrupt-${settlement.id}`}>Disrupted (mo)</label>
+                    <DraftNumberInput
+                      id={`stl-mkt-disrupt-${settlement.id}`}
+                      min={0}
+                      max={24}
+                      step={1}
+                      integer
+                      className="num-input"
+                      value={mData?.shockState?.commerceDisruptedMonths ?? 0}
+                      onCommit={(v) =>
+                        updateShockState({
+                          commerceDisruptedMonths: v > 0 ? Math.min(24, v) : undefined,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field-block">
+                    <label htmlFor={`stl-mkt-improve-${settlement.id}`}>Improved (mo)</label>
+                    <DraftNumberInput
+                      id={`stl-mkt-improve-${settlement.id}`}
+                      min={0}
+                      max={24}
+                      step={1}
+                      integer
+                      className="num-input"
+                      value={mData?.shockState?.commerceImprovedMonths ?? 0}
+                      onCommit={(v) =>
+                        updateShockState({
+                          commerceImprovedMonths: v > 0 ? Math.min(24, v) : undefined,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field-block">
+                    <label htmlFor={`stl-mkt-vagary-${settlement.id}`}>Custom Steps</label>
+                    <DraftNumberInput
+                      id={`stl-mkt-vagary-${settlement.id}`}
+                      min={-6}
+                      max={6}
+                      step={1}
+                      integer
+                      className="num-input"
+                      value={mData?.shockState?.customVagarySteps ?? 0}
+                      onCommit={(v) =>
+                        updateShockState({
+                          customVagarySteps: v !== 0 ? Math.max(-6, Math.min(6, v)) : undefined,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+                {!isSettlementMarketShockStateEmpty(mData?.shockState) && (
+                  <button
+                    type="button"
+                    className="btn btn-xs"
+                    style={{ marginTop: 4 }}
+                    onClick={() => updateMarketData({ shockState: undefined })}
+                  >
+                    Clear Shocks &amp; Vagaries
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Filter & Price Basis Bar */}
           <div className="action-row market-filter-row">
             {(
               [
@@ -639,6 +925,31 @@ export function SettlementMarketSection({
                 {label}
               </button>
             ))}
+            <button
+              id={`stl-mkt-price-view-${settlement.id}`}
+              type="button"
+              className={`btn btn-xs${priceView === 'monthly_roll' ? ' btn-toggled' : ''}`}
+              title="Toggle between expected baseline price (4d4−10 = 0) and current month seeded 4d4−10 rolled price (RR pp. 375–376)"
+              onClick={() =>
+                setPriceView((prev) => (prev === 'expected' ? 'monthly_roll' : 'expected'))
+              }
+            >
+              {priceView === 'monthly_roll' ? 'Prices: Monthly 4d4−10' : 'Prices: Expected'}
+            </button>
+            {priceResetEnabled && onResetSettlementPrices && (
+              <button
+                id={`stl-mkt-price-reset-${settlement.id}`}
+                type="button"
+                className="btn btn-xs"
+                title="Reroll this settlement's monthly 4d4−10 market prices (RR p. 375 optional Price Reset)"
+                onClick={() => {
+                  setPriceView('monthly_roll');
+                  onResetSettlementPrices(settlement.id);
+                }}
+              >
+                Reset Prices
+              </button>
+            )}
             {evaluation.overrideCount > 0 && (
               <button
                 type="button"
@@ -656,7 +967,7 @@ export function SettlementMarketSection({
               <thead>
                 <tr>
                   <th>Commodity</th>
-                  <th>Price/st</th>
+                  <th>{priceView === 'monthly_roll' ? 'Month gp/st' : 'Price/st'}</th>
                   <th>Base/d</th>
                   {isDynamic && <th>S/D</th>}
                   <th>DM</th>
@@ -674,10 +985,13 @@ export function SettlementMarketSection({
                   filteredCommodities.map((meta) => {
                     const row = evaluation.commodities[meta.id];
                     const dmColor = getDmOverlayColor(row.effectiveDm);
+                    const shownPrice =
+                      priceView === 'monthly_roll' ? row.monthlyPrice.price : row.expectedPrice;
+                    const rollInfo = row.monthlyPrice.roll;
                     return (
                       <tr
                         key={meta.id}
-                        title={`${row.formulaSummary}\nPrice: ${row.expectedPrice.formulaSummary}\nContainer: ${meta.container}`}
+                        title={`${row.formulaSummary}\nExpected: ${row.expectedPrice.formulaSummary}\nMonthly Roll [4d4=${rollInfo.dice.join('+')}−10=${formatDm(rollInfo.roll4d4Minus10)}]: ${row.monthlyPrice.price.formulaSummary}\nContainer: ${meta.container}`}
                       >
                         <td>
                           <span className="market-good-name">{meta.shortName}</span>
@@ -686,11 +1000,19 @@ export function SettlementMarketSection({
                               *
                             </span>
                           )}
+                          {row.shockDmDelta !== 0 && (
+                            <span
+                              className="market-ovr-dot"
+                              title={`Sub-Module D shock ${formatDm(row.shockDmDelta)}`}
+                            >
+                              !
+                            </span>
+                          )}
                         </td>
                         <td className="num-cell">
-                          {formatPriceGp(row.expectedPrice.finalPriceGp)}
-                          {row.expectedPrice.clampedByFloor ? '↓' : ''}
-                          {row.expectedPrice.clampedByCeiling ? '↑' : ''}
+                          {formatPriceGp(shownPrice.finalPriceGp)}
+                          {shownPrice.clampedByFloor ? '↓' : ''}
+                          {shownPrice.clampedByCeiling ? '↑' : ''}
                         </td>
                         <td className="num-cell">
                           {row.gemsDmGatedUnavailable ? '—' : row.dailyBaseSt}
@@ -748,6 +1070,8 @@ interface MarketOverlayBarProps {
   evaluation: CampaignMarketsEvaluation;
   settlements: readonly SettlementRecord[];
   onInitializeMarkets: (profiles: ReadonlyMap<string, MarketStartingProfile>) => void;
+  marketRules?: MarketRulesConfig;
+  campaignDate?: CampaignDate;
 }
 
 export const MarketOverlayBar = memo(function MarketOverlayBar({
@@ -758,17 +1082,37 @@ export const MarketOverlayBar = memo(function MarketOverlayBar({
   evaluation,
   settlements,
   onInitializeMarkets,
+  marketRules = DEFAULT_MARKET_RULES,
+  campaignDate = DEFAULT_CAMPAIGN_DATE,
 }: MarketOverlayBarProps) {
   const [setupOpen, setSetupOpen] = useState(false);
-  const canInitialize = Array.from(evaluation.bySettlementId.values()).some(m => m.hasActiveMarket);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const canInitialize = Array.from(evaluation.bySettlementId.values()).some(
+    (m) => m.hasActiveMarket,
+  );
+  const canCalculate = settlements.length >= 2;
+
   return (
     <div id="market-overlay-bar" className="territory-class-bar">
       {setupOpen && (
-        <MarketInitializationWizard evaluation={evaluation} settlements={settlements}
-          onCancel={() => setSetupOpen(false)} onApply={profiles => {
+        <MarketInitializationWizard
+          evaluation={evaluation}
+          settlements={settlements}
+          onCancel={() => setSetupOpen(false)}
+          onApply={(profiles) => {
             onInitializeMarkets(profiles);
             setSetupOpen(false);
-          }} />
+          }}
+        />
+      )}
+      {calcOpen && (
+        <TradeCalculatorModal
+          evaluation={evaluation}
+          settlements={settlements}
+          marketRules={marketRules}
+          campaignDate={campaignDate}
+          onClose={() => setCalcOpen(false)}
+        />
       )}
       <div id="demographic-overlay-legend" className="overlay-legend-pill territory-class-pill">
         <strong>Markets:</strong>
@@ -806,10 +1150,44 @@ export const MarketOverlayBar = memo(function MarketOverlayBar({
           {dynamicMarketsEnabled ? 'Mode: Dynamic Production' : 'Mode: ACKS II RAW'}
         </button>
 
-        <button id="market-init-open-btn" type="button" className="btn btn-xs" disabled={!canInitialize}
-          aria-expanded={setupOpen} onClick={() => setSetupOpen(prev => !prev)}>
+        <button
+          id="market-init-open-btn"
+          type="button"
+          className={`btn btn-xs${setupOpen ? ' btn-toggled' : ''}`}
+          disabled={!canInitialize}
+          aria-expanded={setupOpen}
+          onClick={() => {
+            setCalcOpen(false);
+            setSetupOpen((prev) => !prev);
+          }}
+        >
           {setupOpen ? 'Close setup' : 'Initialize markets…'}
         </button>
+
+        <button
+          id="market-trade-calc-open-btn"
+          type="button"
+          className={`btn btn-xs${calcOpen ? ' btn-toggled' : ''}`}
+          disabled={!canCalculate}
+          aria-expanded={calcOpen}
+          title="Open ACKS II Merchant Cargo & Trade Profit Calculator (RR pp. 375–380)"
+          onClick={() => {
+            setSetupOpen(false);
+            setCalcOpen((prev) => !prev);
+          }}
+        >
+          {calcOpen ? 'Close calculator' : 'Trade Calculator…'}
+        </button>
+
+        {evaluation.activeHarvest && (
+          <span
+            className="market-warn-pill"
+            title={`Active Harvest (${evaluation.activeHarvest.year}): ${evaluation.activeHarvest.label} (${evaluation.activeHarvest.multiplier}×), carryover ${evaluation.activeHarvest.carryoverAfterMonths} mo, Grain DM ${formatDm(evaluation.activeHarvest.grainShockDm)}`}
+          >
+            Harvest {evaluation.activeHarvest.year}: {evaluation.activeHarvest.label} (
+            {formatDm(evaluation.activeHarvest.grainShockDm)} Grain)
+          </span>
+        )}
 
         {metric === 'market_class' ? (
           <>

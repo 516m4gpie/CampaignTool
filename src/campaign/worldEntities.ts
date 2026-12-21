@@ -26,6 +26,7 @@ import {
 } from '../simulation/demographicTypes';
 import type { MineRecord, MiningRulesConfig } from '../simulation/miningTypes';
 import type {
+  CampaignMarketState,
   MarketRulesConfig,
   SettlementMarketData,
   TradeRouteRecord,
@@ -912,6 +913,7 @@ export interface CampaignWorldState {
   mines: MineRecord[];
   miningRules: MiningRulesConfig;
   marketRules: MarketRulesConfig;
+  marketState?: CampaignMarketState;
   tradeRoutes: TradeRouteRecord[];
   hexRoads: HexRoadRecord[];
   campaignClock: CampaignClockState;

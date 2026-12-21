@@ -1350,4 +1350,94 @@ describe('campaign sessions', () => {
     fireEvent.change(overlay, { target: { value: 'terrain' } });
     expect(document.getElementById('trade-routes-bar')).toBeNull();
   });
+
+  it('runs the Stage 13c Trade Calculator, settlement shocks, and Monthly Turn harvest/blockade progression with Undo', async () => {
+    const doc = campaign('Stage 13c Markets');
+    doc.campaignClock.workspaceMode = 'campaign';
+    doc.campaignClock.currentDate = { day: 1, month: 10, year: 1028 }; // Autumn
+    doc.marketRules.enableSeasonalShocks = true;
+    doc.marketRules.enablePriceReset = true;
+    doc.settlements.push(
+      {
+        id: 'stl-port',
+        name: 'Port Arrat',
+        x: 120,
+        y: 120,
+        settlementType: 'city',
+        urbanFamilies: 3000,
+        marketClassOverride: null,
+        isFortified: true,
+        source: 'manual',
+        tags: [],
+        notes: '',
+        market: {
+          dmOverrides: { common_metal: -3, grain_vegetables: 0 },
+        },
+      },
+      {
+        id: 'stl-citadel',
+        name: 'High Citadel',
+        x: 220,
+        y: 120,
+        settlementType: 'large_town',
+        urbanFamilies: 1000,
+        marketClassOverride: null,
+        isFortified: true,
+        source: 'manual',
+        tags: [],
+        notes: '',
+        market: {
+          dmOverrides: { common_metal: 3, grain_vegetables: 1 },
+          shockState: {
+            isBlockaded: true,
+            blockadeMonths: 1,
+            commerceDisruptedMonths: 2,
+            warProfiteersSteps: 1,
+          },
+        },
+      },
+    );
+    start(doc);
+
+    // Open Markets overlay and launch Trade Calculator
+    const overlay = document.getElementById('overlay-mode-select') as HTMLSelectElement;
+    fireEvent.change(overlay, { target: { value: 'market_dm' } });
+    fireEvent.click(input('market-trade-calc-open-btn'));
+    expect(document.getElementById('trade-calculator-popover')).toBeTruthy();
+
+    // Switch commodity to common_metal & expected price basis -> profitable trade
+    fireEvent.change(input('trade-calc-commodity'), { target: { value: 'common_metal' } });
+    fireEvent.change(input('trade-calc-price-basis'), { target: { value: 'expected' } });
+    expect(document.getElementById('trade-calc-summary')?.textContent).toContain('gp');
+    fireEvent.click(input('trade-calc-close-btn'));
+    expect(document.getElementById('trade-calculator-popover')).toBeNull();
+
+    // Open Monthly Turn panel in Autumn -> harvest roll auto-selected & blockade tick shown
+    await openDrawer('topbar-monthly-turn-btn');
+
+    const harvestToggle = document.getElementById('turn-harvest-roll-toggle') as HTMLInputElement;
+    expect(harvestToggle).toBeTruthy();
+    expect(harvestToggle.checked).toBe(true);
+    // Override harvest to 2 (Catastrophic Famine 0.50x) and apply Monthly Turn
+    fireEvent.change(input('turn-harvest-override-select'), { target: { value: '2' } });
+    fireEvent.click(input('apply-monthly-turn-btn'));
+
+    const afterTurn = flush();
+    expect(afterTurn.campaignClock.currentDate).toEqual({ day: 1, month: 11, year: 1028 });
+    expect(afterTurn.marketState?.activeHarvest?.multiplier).toBe(0.5);
+    expect(afterTurn.marketState?.activeHarvest?.grainShockDm).toBe(6);
+    const postCitadel = afterTurn.settlements.find((s) => s.id === 'stl-citadel');
+    expect(postCitadel?.market?.shockState?.blockadeMonths).toBe(2);
+    expect(postCitadel?.market?.shockState?.commerceDisruptedMonths).toBe(1);
+
+    // Single Undo reverts harvest, blockade tick, and date cleanly
+    fireEvent.click(input('topbar-undo-btn'));
+    const afterUndo = flush();
+    expect(afterUndo.campaignClock.currentDate).toEqual({ day: 1, month: 10, year: 1028 });
+    expect(afterUndo.marketState?.activeHarvest).toBeNull();
+    expect(
+      afterUndo.settlements.find((s) => s.id === 'stl-citadel')?.market?.shockState?.blockadeMonths,
+    ).toBe(1);
+  });
 });
+

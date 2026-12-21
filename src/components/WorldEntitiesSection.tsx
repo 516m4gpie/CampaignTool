@@ -422,6 +422,8 @@ export interface SettlementCardProps {
   derivedDomainName?: string | null;
   demographicRules?: DemographicRulesConfig;
   marketEvaluation?: SettlementMarketEvaluation | null;
+  priceResetEnabled?: boolean;
+  onResetSettlementPrices?: (settlementId: string) => void;
   onUpdate: (id: string, patch: Partial<SettlementRecord>) => void;
   onRedistributeUrbanWithinDomain?: (request: SettlementUrbanRedistributionRequest) => void;
   onDelete: (id: string) => void;
@@ -440,6 +442,8 @@ export function SettlementEditorCard({
   derivedDomainName = null,
   demographicRules = DEFAULT_DEMOGRAPHIC_RULES,
   marketEvaluation = null,
+  priceResetEnabled = false,
+  onResetSettlementPrices,
   onUpdate,
   onRedistributeUrbanWithinDomain,
   onDelete,
@@ -752,11 +756,13 @@ export function SettlementEditorCard({
         onUpdate={onUpdate}
       />
 
-      {/* Stage 13a: ACKS II Market Class Reference, 29 Commodities & Optional Dynamic Production */}
+      {/* Stage 13a-13c: ACKS II Market Class Reference, 29 Commodities, Shocks & Monthly Rolls */}
       <SettlementMarketSection
         settlement={settlement}
         evaluation={marketEvaluation}
         onUpdate={onUpdate}
+        priceResetEnabled={priceResetEnabled}
+        onResetSettlementPrices={onResetSettlementPrices}
       />
 
       <div className="revenue-summary-box" aria-label="ACKS II urban revenue summary">

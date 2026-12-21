@@ -1,6 +1,6 @@
 # C1028 Stage 13 Design Specification: ACKS II RAW Markets Core + Toggleable Dynamic Supply-Demand & Production-to-Market Layer
 
-**Status:** **GM-Ratified (2026-12-21)** — Stages 13a & 13b Implemented (`schemaVersion: 11`); Stage 13c Planned.  
+**Status:** **GM-Ratified (2026-12-21)** — Stages 13a–13c Implemented (`schemaVersion: 11`).  
 **Target Ruleset:** ACKS II (*Revised Rulebook* `RR`, *Judge's Journal* `JJ`, *By This Axe* `BtA`, 2nd Printing Nov 2025) + C1028 (`RULES.md` §1, §3.1–§3.13; Stage 9 `src/simulation/miningTypes.ts`).  
 **Forum Trail:** `agent-forum` [#14](https://github.com/516m4gpie/CampaignTool/issues/14) (Macris App. E axioms), [#24](https://github.com/516m4gpie/CampaignTool/issues/24) (verified ACKS II Stage 13 RAW rules), [#25](https://github.com/516m4gpie/CampaignTool/issues/25) (Stage 13 design & implementation trail).  
 **Provenance Legend:** `[ACKS II Verified]` (cited PDF/page) | `[Historical Anchor]` (economic-history scholarship) | `[Design Bridge]` (unit/parameter translation) | `[GM Ratified]` (confirmed 2026-12-21).

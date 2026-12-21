@@ -1,4 +1,8 @@
 import {
+  DEFAULT_CAMPAIGN_DATE,
+  type CampaignDate,
+} from '../campaign/campaignClock';
+import {
   getOrDefaultHexRecord,
   hexKey,
   parseHexKey,
@@ -46,10 +50,13 @@ import {
   JJ_P202_ELF_DM,
   JJ_P202_ENVIRONMENTAL_DM,
   MARKET_CLASS_DETAILS,
+  createDefaultCampaignMarketState,
   getJjLandValuePickCounts,
-  type MarketStartingProfile,
+  sanitizeCampaignMarketState,
   sanitizeMarketRules,
   usesDynamicProduction,
+  type CampaignHarvestRecord,
+  type CampaignMarketState,
   type CommodityId,
   type CraftSpecializationTag,
   type JjBiome,
@@ -57,10 +64,22 @@ import {
   type JjWaterSource,
   type MarketClassCharacteristics,
   type MarketRulesConfig,
+  type MarketStartingProfile,
   type SettlementAgeBand,
   type TradeRouteRecord,
   type TradeRouteWaypoint,
 } from './marketTypes';
+import {
+  buildMonthlyPriceRollSeed,
+  computeBlockadeCommodityShock,
+  computeEffectiveMarketClassWithVagaries,
+  computeSettlementVagarySteps,
+  getCampaignSeasonInfo,
+  getMoraleSupplyMultiplier,
+  rollMonthly4d4Minus10,
+  type Monthly4d4Roll,
+  type SeasonInfo,
+} from './marketMonthly';
 import {
   applyRawTradeRouteEqualization,
   computeDynamicTradeFlows,
@@ -1180,6 +1199,13 @@ export function computeDynamicSettlementProduction(params: {
 // 4. Campaign-Wide Catchment Assignment & Unified Settlement Market Evaluation
 // ---------------------------------------------------------------------------
 
+export interface MonthlyCommodityPriceEvaluation {
+  roll: Monthly4d4Roll;
+  grainSeasonStep: -1 | 0 | 1;
+  vagarySteps: number;
+  price: CommodityPriceBreakdown;
+}
+
 export interface CommodityMarketEvaluation {
   commodityId: CommodityId;
   /** Pre-trade-route RAW DM (JJ pp. 201-202). */
@@ -1190,10 +1216,14 @@ export interface CommodityMarketEvaluation {
   rawDm: number;
   rawBreakdown: RawCommodityDmBreakdown;
   dynamicDm: number | null;
+  /** Active Sub-Module D harvest/blockade/morale shock DM delta (0 when enableSeasonalShocks is off). */
+  shockDmDelta: number;
   overrideDm: number | null;
   effectiveDm: number;
   source: 'override' | 'dynamic' | 'raw';
   expectedPrice: CommodityPriceBreakdown;
+  /** Seeded RR pp. 375-376 monthly market price (4d4 - 10 + season + vagaries). */
+  monthlyPrice: MonthlyCommodityPriceEvaluation;
   dailyBaseSt: number;
   gemsDmGatedUnavailable: boolean;
   monthlySupplySt: number | null;
@@ -1221,11 +1251,17 @@ export interface SettlementMarketEvaluation {
   settlementId: string;
   settlementName: string;
   urbanFamilies: number;
+  /** Base Market Class before JJ pp. 111-115 Commerce Disrupted / Improved war vagaries. */
+  baseMarketClass: MarketClass;
   effectiveMarketClass: MarketClass;
   hasActiveMarket: boolean;
   marketClassDetails: MarketClassCharacteristics;
   activeMode: 'raw' | 'dynamic_production';
   connectedRouteIds: string[];
+  isBlockaded: boolean;
+  blockadeMonths: number;
+  vagarySteps: number;
+  moraleSupplyMultiplier: number;
   rawEnv: {
     startingProfile: MarketStartingProfile;
     ageBand: SettlementAgeBand;
@@ -1263,16 +1299,32 @@ export interface HexCatchmentAssignment {
 
 export interface CampaignMarketsEvaluation {
   mode: 'raw' | 'dynamic_production';
+  season: SeasonInfo;
+  activeHarvest: CampaignHarvestRecord | null;
   bySettlementId: Map<string, SettlementMarketEvaluation>;
   catchmentByHex6MiKey: Map<string, HexCatchmentAssignment>;
   tradeRoutesById: Map<string, TradeRouteEvaluation>;
 }
 
+const UNREST_SHOCK_COMMODITIES = new Set<CommodityId>([
+  'grain_vegetables',
+  'salt',
+  'beer_ale',
+  'pottery',
+  'common_wood',
+  'wine_spirits',
+  'preserved_meat',
+  'clothing',
+  'tools',
+]);
+
 /**
  * Evaluates all settlement markets and trade routes across the campaign in one deterministic pass.
  * Pure ACKS II RAW mode (JJ pp. 201-203 incl. Trade Route Equalization) when `rules.dynamicMarketsEnabled`
- * is false (default); adds Sub-Module A hinterland/mining production bridge and optional Sub-Module B
- * transport-cost-bounded trade flows when enabled. Strictly read-only: never mutates Stage 10 ledgers.
+ * is false (default); adds Sub-Module A hinterland/mining production bridge, optional Sub-Module B
+ * transport-cost-bounded trade flows, and optional Sub-Module D seasonal/harvest/siege shocks when enabled.
+ * Always computes deterministic RR pp. 375-376 monthly 4d4-10 prices alongside expected prices.
+ * Strictly read-only: never mutates Stage 10 ledgers.
  */
 export function evaluateCampaignMarkets(params: {
   settlements: readonly SettlementRecord[];
@@ -1287,10 +1339,20 @@ export function evaluateCampaignMarkets(params: {
   tradeRoutes?: readonly TradeRouteRecord[];
   hexRoads?: readonly HexRoadRecord[];
   sovereignBySettlementId?: ReadonlyMap<string, string | null>;
+  campaignDate?: CampaignDate;
+  marketState?: CampaignMarketState;
+  moraleBySettlementId?: ReadonlyMap<string, number>;
 }): CampaignMarketsEvaluation {
   const rules = sanitizeMarketRules(params.marketRules);
   const miningRules = params.miningRules ?? DEFAULT_MINING_RULES;
   const tradeRoutes = [...(params.tradeRoutes ?? [])];
+  const campaignDate = params.campaignDate ?? DEFAULT_CAMPAIGN_DATE;
+  const season = getCampaignSeasonInfo(campaignDate.month);
+  const marketState = params.marketState
+    ? sanitizeCampaignMarketState(params.marketState)
+    : createDefaultCampaignMarketState();
+  const useSeasonalShocks = Boolean(rules.enableSeasonalShocks);
+  const activeHarvest = useSeasonalShocks ? marketState.activeHarvest : null;
   const useDynamic = usesDynamicProduction(rules);
   const useDynamicTradeFlows = Boolean(useDynamic && rules.enableDynamicTradeFlows);
   const grid = gridConfigForResolution(params.baseConfig, 6);
@@ -1304,6 +1366,7 @@ export function evaluateCampaignMarkets(params: {
     settlement: SettlementRecord;
     hostCoord: AxialCoord;
     hostHex?: HexRecord;
+    baseMarketClass: MarketClass;
     effectiveMarketClass: MarketClass;
     hasActiveMarket: boolean;
     hasCoast: boolean;
@@ -1311,6 +1374,10 @@ export function evaluateCampaignMarkets(params: {
     roadRangeMi: number;
     waterRangeMi: number;
     effectiveLv: number;
+    isBlockaded: boolean;
+    blockadeMonths: number;
+    vagarySteps: number;
+    moraleSupplyMultiplier: number;
   }
 
   const lvCache = new Map<string, number>();
@@ -1340,13 +1407,24 @@ export function evaluateCampaignMarkets(params: {
       params.calibration,
     );
     const hostHex = params.hexLayers.hexes6mi[hexKey(hostCoord)];
-    const effectiveMarketClass = getEffectiveMarketClass(settlement);
+    const shockState = settlement.market?.shockState;
+    const baseMarketClass = getEffectiveMarketClass(settlement);
+    const effectiveMarketClass = computeEffectiveMarketClassWithVagaries(
+      baseMarketClass,
+      shockState,
+    );
     const details = MARKET_CLASS_DETAILS[effectiveMarketClass];
     const hasActiveMarket = settlement.urbanFamilies >= 75 || settlement.isFortified;
+    const isBlockaded = Boolean(shockState?.isBlockaded);
+    const blockadeMonths = isBlockaded ? Math.max(1, Math.round(shockState?.blockadeMonths ?? 1)) : 0;
+    const vagarySteps = computeSettlementVagarySteps(shockState);
+    const moraleScore = params.moraleBySettlementId?.get(settlement.id);
+    const moraleSupplyMultiplier = useSeasonalShocks ? getMoraleSupplyMultiplier(moraleScore) : 1.0;
     return {
       settlement,
       hostCoord,
       hostHex,
+      baseMarketClass,
       effectiveMarketClass,
       hasActiveMarket,
       hasCoast: Boolean(hostHex?.hasMaritimeAccess),
@@ -1354,6 +1432,10 @@ export function evaluateCampaignMarkets(params: {
       roadRangeMi: details.roadRangeMiles,
       waterRangeMi: details.waterRangeMiles,
       effectiveLv: getHexLv(hostCoord),
+      isBlockaded,
+      blockadeMonths,
+      vagarySteps,
+      moraleSupplyMultiplier,
     };
   });
 
@@ -1574,6 +1656,26 @@ export function evaluateCampaignMarkets(params: {
         })
       : null;
 
+    if (dynamicResult && useSeasonalShocks && p.moraleSupplyMultiplier < 1) {
+      for (const id of COMMODITY_IDS) {
+        dynamicResult.supplySt[id] = Math.round(dynamicResult.supplySt[id] * p.moraleSupplyMultiplier * 10000) / 10000;
+        const eps =
+          id === 'grain_vegetables'
+            ? rules.grainElasticityNet
+            : COMMODITY_BY_ID[id].priceElasticity;
+        const res = supplyDemandToDm({
+          supplySt: dynamicResult.supplySt[id],
+          demandSt: dynamicResult.demandSt[id],
+          elasticity: eps,
+          beta: rules.structuralBeta,
+          dmMin: rules.dmMinStructural,
+          dmMax: rules.dmMaxShock,
+        });
+        dynamicResult.dm[id] = res.dm;
+        dynamicResult.ratio[id] = res.ratio;
+      }
+    }
+
     dynamicResultBySettlementId.set(settlement.id, dynamicResult);
     if (dynamicResult && settlement.urbanFamilies > 0) {
       dynamicFlowInputs.set(settlement.id, {
@@ -1595,10 +1697,22 @@ export function evaluateCampaignMarkets(params: {
   });
 
   // Pass 3: Optional Sub-Module B Transport-Cost-Bounded Dynamic Trade Flows
+  // Under Sub-Module D, active siege/blockade zeroes trade flows into/out of blockaded settlements.
+  const blockadedSettlementIds = useSeasonalShocks
+    ? new Set(prepared.filter((p) => p.isBlockaded).map((p) => p.settlement.id))
+    : new Set<string>();
+  const flowRoutes =
+    blockadedSettlementIds.size > 0
+      ? tradeRoutes.filter(
+          (r) =>
+            !blockadedSettlementIds.has(r.fromSettlementId) &&
+            !blockadedSettlementIds.has(r.toSettlementId),
+        )
+      : tradeRoutes;
   const dynamicTradeFlows = useDynamicTradeFlows
     ? computeDynamicTradeFlows({
         settlements: dynamicFlowInputs,
-        routes: tradeRoutes,
+        routes: flowRoutes,
         validationsByRouteId,
         rules,
       })
@@ -1628,7 +1742,16 @@ export function evaluateCampaignMarkets(params: {
   const bySettlementId = new Map<string, SettlementMarketEvaluation>();
 
   for (const p of prepared) {
-    const { settlement, effectiveMarketClass, hasActiveMarket } = p;
+    const {
+      settlement,
+      baseMarketClass,
+      effectiveMarketClass,
+      hasActiveMarket,
+      isBlockaded,
+      blockadeMonths,
+      vagarySteps,
+      moraleSupplyMultiplier,
+    } = p;
     const rawResult = rawResultBySettlementId.get(settlement.id)!;
     const postRawDms = rawEqualization.postTradeRawDmBySettlement.get(settlement.id)!;
     const eqDeltas = rawEqualization.equalizationDeltaBySettlement.get(settlement.id)!;
@@ -1680,6 +1803,23 @@ export function evaluateCampaignMarkets(params: {
     }
 
     const overrides = settlement.market?.dmOverrides ?? {};
+    const shockState = settlement.market?.shockState;
+    const settlementResetNonce = marketState.priceResetNonceBySettlement[settlement.id] ?? 0;
+    const settlementGrainCarryover =
+      shockState?.grainCarryoverMonths ??
+      activeHarvest?.carryoverAfterMonths ??
+      rules.grainCarryoverMonths;
+    const rawUnrestDelta =
+      useSeasonalShocks && !useDynamic
+        ? moraleSupplyMultiplier === 0
+          ? 4
+          : moraleSupplyMultiplier <= 0.5
+            ? 2
+            : moraleSupplyMultiplier < 1
+              ? 1
+              : 0
+        : 0;
+
     const commodities = {} as Record<CommodityId, CommodityMarketEvaluation>;
     let overrideCount = 0;
 
@@ -1697,8 +1837,47 @@ export function evaluateCampaignMarkets(params: {
 
       const source: 'override' | 'dynamic' | 'raw' =
         overrideDm !== null ? 'override' : dynamicDm !== null ? 'dynamic' : 'raw';
+      const baseDm = overrideDm !== null ? overrideDm : dynamicDm !== null ? dynamicDm : rawDm;
+
+      // Sub-Module D acute shocks (harvest carryover, blockade drawdown, RAW unrest)
+      let shockDmDelta = 0;
+      const shockParts: string[] = [];
+      if (useSeasonalShocks && source !== 'override') {
+        if (id === 'grain_vegetables' && activeHarvest && activeHarvest.grainShockDm !== 0) {
+          shockDmDelta += activeHarvest.grainShockDm;
+          shockParts.push(
+            `harvest ${activeHarvest.grainShockDm > 0 ? `+${activeHarvest.grainShockDm}` : activeHarvest.grainShockDm}`,
+          );
+        }
+        if (isBlockaded && blockadeMonths > 0) {
+          const blk = computeBlockadeCommodityShock({
+            commodityId: id,
+            blockadeMonths,
+            urbanFamilies: settlement.urbanFamilies,
+            smugglingHeroLevel: shockState?.smugglingHeroLevel,
+            grainCarryoverMonths: settlementGrainCarryover,
+            rules,
+          });
+          if (blk.shockDmDelta !== 0) {
+            shockDmDelta += blk.shockDmDelta;
+            shockParts.push(`siege Mo ${blockadeMonths} +${blk.shockDmDelta}`);
+          }
+        }
+        if (rawUnrestDelta > 0 && UNREST_SHOCK_COMMODITIES.has(id)) {
+          shockDmDelta += rawUnrestDelta;
+          shockParts.push(`unrest +${rawUnrestDelta}`);
+        }
+      }
+
       const effectiveDm =
-        overrideDm !== null ? overrideDm : dynamicDm !== null ? dynamicDm : rawDm;
+        shockDmDelta !== 0
+          ? clamp(
+              baseDm + shockDmDelta,
+              Math.min(baseDm, rules.dmMinStructural),
+              Math.max(baseDm, rules.dmMaxShock),
+            )
+          : baseDm;
+      const appliedShockDelta = effectiveDm - baseDm;
 
       const expectedPrice = computeCommodityPrice({
         commodityId: id,
@@ -1706,6 +1885,33 @@ export function evaluateCampaignMarkets(params: {
         marketClass: effectiveMarketClass,
         rules,
       });
+
+      const grainSeasonStep: -1 | 0 | 1 =
+        id === 'grain_vegetables' ? season.grainSeasonStep : 0;
+      const rollSeed = buildMonthlyPriceRollSeed({
+        campaignSeed: rules.marketSeed,
+        date: campaignDate,
+        settlementId: settlement.id,
+        commodityId: id,
+        monthlyRollNonce: marketState.monthlyPriceRollNonce,
+        settlementResetNonce,
+      });
+      const monthlyRoll = rollMonthly4d4Minus10(rollSeed);
+      const monthlyPriceBreakdown = computeCommodityPrice({
+        commodityId: id,
+        dm: effectiveDm,
+        marketClass: effectiveMarketClass,
+        rules,
+        roll4d4Minus10: monthlyRoll.roll4d4Minus10,
+        grainSeasonStep,
+        vagarySteps,
+      });
+      const monthlyPrice: MonthlyCommodityPriceEvaluation = {
+        roll: monthlyRoll,
+        grainSeasonStep,
+        vagarySteps,
+        price: monthlyPriceBreakdown,
+      };
 
       const gemsDmGatedUnavailable = Boolean(
         meta.gemsLowClassDmGated &&
@@ -1738,7 +1944,7 @@ export function evaluateCampaignMarkets(params: {
           const spill = postDynSpill[id] ?? 0;
           const spillText = spill !== 0 ? ` · spillover ${spill > 0 ? `+${spill}` : spill}` : '';
           const flowSign = netTradeFlowSt > 0 ? `+${netTradeFlowSt.toFixed(1)}` : netTradeFlowSt.toFixed(1);
-          formulaSummary = `S ${postDynSupply[id].toFixed(1)} (trade ${flowSign}) / D ${dynamicResult.demandSt[id].toFixed(1)} st/mo (r=${postDynRatios[id].toFixed(2)}, β=${rules.structuralBeta}, ε=${eps})${spillText} → DM ${effectiveDm >= 0 ? `+${effectiveDm}` : effectiveDm}`;
+          formulaSummary = `S ${postDynSupply[id].toFixed(1)} (trade ${flowSign}) / D ${dynamicResult.demandSt[id].toFixed(1)} st/mo (r=${postDynRatios[id].toFixed(2)}, β=${rules.structuralBeta}, ε=${eps})${spillText} → DM ${baseDm >= 0 ? `+${baseDm}` : baseDm}`;
         } else {
           formulaSummary = dynamicResult.formulaNotes[id];
         }
@@ -1756,6 +1962,9 @@ export function evaluateCampaignMarkets(params: {
           );
         formulaSummary = `ACKS II RAW (JJ pp. 201–203): ${parts.join(', ')} → DM ${rawDm >= 0 ? `+${rawDm}` : rawDm}`;
       }
+      if (shockParts.length > 0) {
+        formulaSummary += ` · Shocks (${shockParts.join(', ')}) → DM ${effectiveDm >= 0 ? `+${effectiveDm}` : effectiveDm}`;
+      }
 
       commodities[id] = {
         commodityId: id,
@@ -1764,10 +1973,12 @@ export function evaluateCampaignMarkets(params: {
         rawDm,
         rawBreakdown,
         dynamicDm,
+        shockDmDelta: appliedShockDelta === 0 ? 0 : appliedShockDelta,
         overrideDm,
         effectiveDm,
         source,
         expectedPrice,
+        monthlyPrice,
         dailyBaseSt: meta.baseStonesByClass[effectiveMarketClass],
         gemsDmGatedUnavailable,
         monthlySupplySt,
@@ -1796,11 +2007,16 @@ export function evaluateCampaignMarkets(params: {
       settlementId: settlement.id,
       settlementName: settlement.name,
       urbanFamilies: settlement.urbanFamilies,
+      baseMarketClass,
       effectiveMarketClass,
       hasActiveMarket,
       marketClassDetails: MARKET_CLASS_DETAILS[effectiveMarketClass],
       activeMode: mode,
       connectedRouteIds: connectedRoutesBySettlementId.get(settlement.id) ?? [],
+      isBlockaded,
+      blockadeMonths,
+      vagarySteps,
+      moraleSupplyMultiplier,
       rawEnv: {
         startingProfile: rawResult.startingProfile,
         ageBand: rawResult.ageBand,
@@ -1834,6 +2050,8 @@ export function evaluateCampaignMarkets(params: {
 
   return {
     mode,
+    season,
+    activeHarvest,
     bySettlementId,
     catchmentByHex6MiKey,
     tradeRoutesById,

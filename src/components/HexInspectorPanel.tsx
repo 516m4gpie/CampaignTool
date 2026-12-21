@@ -85,6 +85,8 @@ interface HexInspectorPanelProps {
   demographicRules: DemographicRulesConfig;
   miningRules?: MiningRulesConfig;
   marketEvaluations?: ReadonlyMap<string, import('../simulation/markets').SettlementMarketEvaluation>;
+  priceResetEnabled?: boolean;
+  onResetSettlementPrices?: (settlementId: string) => void;
   regionalDemographics: RegionalDemographicsSummary;
   activeDomainId: string | null;
   showSettlements: boolean;
@@ -210,6 +212,8 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
   demographicRules,
   miningRules = DEFAULT_MINING_RULES,
   marketEvaluations,
+  priceResetEnabled = false,
+  onResetSettlementPrices,
   regionalDemographics,
   activeDomainId,
   showSettlements,
@@ -1005,6 +1009,8 @@ export const HexInspectorPanel = memo(function HexInspectorPanel({
                 calibration={calibration}
                 demographicRules={demographicRules}
                 marketEvaluations={marketEvaluations}
+                priceResetEnabled={priceResetEnabled}
+                onResetSettlementPrices={onResetSettlementPrices}
                 onUpdate={onUpdateSettlement}
                 onRedistributeUrbanWithinDomain={onRedistributeSettlementUrbanWithinDomain}
                 onDelete={onDeleteSettlement}

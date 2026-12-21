@@ -142,8 +142,11 @@ import {
 } from './components/TradeRoutesControls';
 import { TerritoryClassificationOverlayBar } from './components/TerritoryClassificationControls';
 import {
+  createDefaultCampaignMarketState,
   createDefaultMarketRules,
   createDefaultTradeRouteRecord,
+  isSettlementMarketDataEmpty,
+  sanitizeCampaignMarketState,
   sanitizeMarketRules,
   sanitizeTradeRoutes,
   setDynamicProduction,
@@ -154,6 +157,7 @@ import {
   type TradeRouteRecord,
   type TradeRouteWaypoint,
 } from './simulation/marketTypes';
+import { advanceSettlementShockStateByOneMonth } from './simulation/marketMonthly';
 import {
   evaluateCampaignMarkets,
   getDmOverlayColor,
@@ -332,6 +336,10 @@ export function App() {
       mines: initialCampaign.mines,
       miningRules: initialCampaign.miningRules,
       marketRules: sanitizeMarketRules(initialCampaign.marketRules),
+      marketState: sanitizeCampaignMarketState(
+        initialCampaign.marketState,
+        new Set(initialCampaign.settlements.map((s) => s.id)),
+      ),
       tradeRoutes: sanitizeTradeRoutes(
         initialCampaign.tradeRoutes,
         new Set(initialCampaign.settlements.map((s) => s.id)),
@@ -434,6 +442,10 @@ export function App() {
   const mines = world.mines;
   const miningRules = world.miningRules;
   const marketRules = world.marketRules;
+  const marketState = useMemo(
+    () => world.marketState ?? createDefaultCampaignMarketState(),
+    [world.marketState],
+  );
   const tradeRoutes = world.tradeRoutes;
   const hexRoads = world.hexRoads;
   const campaignClock = world.campaignClock;
@@ -910,11 +922,26 @@ export function App() {
     return map;
   }, [settlementIndex, feudalRealmNetwork]);
 
+  const moraleBySettlementId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const [settlementId, info] of settlementIndex.entries()) {
+      const cityMorale = info.settlement.currentMoraleScore;
+      const domainMorale = info.owningDomain?.currentMoraleScore;
+      if (typeof cityMorale === 'number' && Number.isFinite(cityMorale)) {
+        map.set(settlementId, cityMorale);
+      } else if (typeof domainMorale === 'number' && Number.isFinite(domainMorale)) {
+        map.set(settlementId, domainMorale);
+      }
+    }
+    return map;
+  }, [settlementIndex]);
+
   const needsMarkets =
     overlayMode === 'market_dm' ||
     overlayMode === 'trade_routes' ||
     panel === 'settlements' ||
-    panel === 'inspector';
+    panel === 'inspector' ||
+    panel === 'monthly_turn';
   const campaignMarkets = useMemo(() => {
     if (!needsMarkets) return null;
     return evaluateCampaignMarkets({
@@ -930,6 +957,9 @@ export function App() {
       tradeRoutes,
       hexRoads,
       sovereignBySettlementId,
+      campaignDate: campaignClock.currentDate,
+      marketState,
+      moraleBySettlementId,
     });
   }, [
     needsMarkets,
@@ -945,6 +975,9 @@ export function App() {
     tradeRoutes,
     hexRoads,
     sovereignBySettlementId,
+    campaignClock.currentDate,
+    marketState,
+    moraleBySettlementId,
   ]);
 
   // Trade routes are rendered strictly in Trade Roads overlay mode (never in other modes).
@@ -1251,6 +1284,7 @@ export function App() {
       mines,
       miningRules,
       marketRules,
+      marketState,
       tradeRoutes,
       hexRoads,
       campaignClock,
@@ -1274,6 +1308,7 @@ export function App() {
     mines,
     miningRules,
     marketRules,
+    marketState,
     tradeRoutes,
     hexRoads,
     campaignClock,
@@ -1532,6 +1567,10 @@ export function App() {
             mines: loaded.mines,
             miningRules: loaded.miningRules,
             marketRules: sanitizeMarketRules(loaded.marketRules),
+            marketState: sanitizeCampaignMarketState(
+              loaded.marketState,
+              new Set(loaded.settlements.map((s) => s.id)),
+            ),
             tradeRoutes: sanitizeTradeRoutes(
               loaded.tradeRoutes,
               new Set(loaded.settlements.map((s) => s.id)),
@@ -1619,6 +1658,7 @@ export function App() {
         mines: [],
         miningRules: createDefaultMiningRules(),
         marketRules: createDefaultMarketRules(),
+        marketState: createDefaultCampaignMarketState(),
         tradeRoutes: [],
         hexRoads: [],
         campaignClock: createDefaultCampaignClockState(),
@@ -1950,11 +1990,30 @@ export function App() {
             ? { ...d, currentMoraleScore: domainMoraleById.get(d.id)! }
             : d,
         );
-        const nextSettlements = world.settlements.map((s) =>
-          cityMoraleById.has(s.id)
-            ? { ...s, currentMoraleScore: cityMoraleById.get(s.id)! }
-            : s,
-        );
+        const advanceShocks = Boolean(payload.marketTurnUpdate?.advanceSettlementShocks);
+        const nextSettlements = world.settlements.map((s) => {
+          let updated = s;
+          if (cityMoraleById.has(s.id)) {
+            updated = { ...updated, currentMoraleScore: cityMoraleById.get(s.id)! };
+          }
+          if (advanceShocks && updated.market?.shockState) {
+            const nextShock = advanceSettlementShockStateByOneMonth(updated.market.shockState);
+            const nextMarket = { ...updated.market, shockState: nextShock };
+            updated = {
+              ...updated,
+              market: isSettlementMarketDataEmpty(nextMarket) ? undefined : nextMarket,
+            };
+          }
+          return updated;
+        });
+
+        const prevMarketState = world.marketState ?? createDefaultCampaignMarketState();
+        const nextMarketState = payload.marketTurnUpdate?.harvestRoll
+          ? {
+              ...prevMarketState,
+              activeHarvest: payload.marketTurnUpdate.harvestRoll,
+            }
+          : prevMarketState;
 
         const summaryParts: string[] = payload.domainResults.slice(0, 6).map((dr) => {
           const meta = getMoraleLevelMeta(dr.finalMorale);
@@ -1969,6 +2028,9 @@ export function App() {
               return `City ${cr.settlementName}: ${cr.finalMorale >= 0 ? '+' : ''}${cr.finalMorale} ${meta.label}`;
             }),
           );
+        }
+        if (payload.marketTurnUpdate?.summaryNote) {
+          summaryParts.push(payload.marketTurnUpdate.summaryNote);
         }
 
         const nextDate = payload.advanceMonthOnApply
@@ -2062,6 +2124,7 @@ export function App() {
             hexLayers: nextLayers,
             domains: nextDomains,
             settlements: nextSettlements,
+            marketState: nextMarketState,
             campaignClock: nextClock,
           },
           totalAppliedRuralDelta,
@@ -2084,7 +2147,7 @@ export function App() {
           prepared.totalAppliedRuralDelta >= 0 ? '+' : ''
         }${prepared.totalAppliedRuralDelta.toLocaleString()} rural fam${
           prepared.totalUnallocated > 0 ? ` · ${prepared.totalUnallocated.toLocaleString()} absolute residual` : ''
-        }${!areCampaignDatesEqual(prepared.nextWorld.campaignClock.currentDate, curWorld.campaignClock.currentDate) ? '; advanced +1 month' : ''}).`,
+        }${payload.marketTurnUpdate?.summaryNote ? ` · ${payload.marketTurnUpdate.summaryNote}` : ''}${!areCampaignDatesEqual(prepared.nextWorld.campaignClock.currentDate, curWorld.campaignClock.currentDate) ? '; advanced +1 month' : ''}).`,
       );
     },
     [hexGridConfig, calibration],
@@ -2132,6 +2195,24 @@ export function App() {
         marketRules: { ...nextRules },
       }),
     );
+  }, []);
+
+  const handleResetSettlementPrices = useCallback((settlementId: string) => {
+    setWorldHistory((prev) => {
+      const curState = prev.present.marketState ?? createDefaultCampaignMarketState();
+      const nextNonce = (curState.priceResetNonceBySettlement[settlementId] ?? 0) + 1;
+      return pushHistoryState(prev, {
+        ...prev.present,
+        marketState: {
+          ...curState,
+          priceResetNonceBySettlement: {
+            ...curState.priceResetNonceBySettlement,
+            [settlementId]: nextNonce,
+          },
+        },
+      });
+    });
+    setStatusToast('Rerolled monthly 4d4 − 10 market prices for settlement.');
   }, []);
 
   const handleInitializeMarkets = useCallback((profiles: ReadonlyMap<string, MarketStartingProfile>) => {
@@ -4415,6 +4496,8 @@ export function App() {
             metric={marketOverlayMetric}
             evaluation={campaignMarkets}
             settlements={settlements}
+            marketRules={marketRules}
+            campaignDate={campaignClock.currentDate}
             onInitializeMarkets={handleInitializeMarkets}
             onChangeMetric={setMarketOverlayMetric}
             dynamicMarketsEnabled={campaignMarkets?.mode === 'dynamic_production'}
@@ -4885,6 +4968,8 @@ export function App() {
             domainEconomies={domainEconomies}
             demographicRules={demographicRules}
             marketEvaluations={campaignMarkets?.bySettlementId}
+            priceResetEnabled={marketRules.enablePriceReset}
+            onResetSettlementPrices={handleResetSettlementPrices}
             hexGridConfig={hexGridConfig}
             calibration={calibration}
             showSettlements={showSettlements}
@@ -4966,6 +5051,9 @@ export function App() {
             domainEconomies={domainEconomies}
             politicsRules={politicsRules}
             simulationRules={simulationRules}
+            marketRules={marketRules}
+            marketState={marketState}
+            campaignMarkets={campaignMarkets}
             hexGridConfig={hexGridConfig}
             calibration={calibration}
             onChangeSimulationRules={setSimulationRules}
@@ -5069,6 +5157,8 @@ export function App() {
             demographicRules={demographicRules}
             miningRules={miningRules}
             marketEvaluations={campaignMarkets?.bySettlementId}
+            priceResetEnabled={marketRules.enablePriceReset}
+            onResetSettlementPrices={handleResetSettlementPrices}
             regionalDemographics={regionalDemographics}
             activeDomainId={activeDomainId}
             showSettlements={showSettlements}

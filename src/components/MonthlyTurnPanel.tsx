@@ -36,6 +36,22 @@ import {
   type SimulationRulesConfig,
 } from '../simulation/moraleSimulation';
 
+import {
+  ANNUAL_HARVEST_TABLE,
+  getCampaignSeasonInfo,
+  rollAnnualHarvest,
+} from '../simulation/marketMonthly';
+import {
+  COMMODITY_BY_ID,
+  COMMODITY_IDS,
+  DEFAULT_MARKET_RULES,
+  createDefaultCampaignMarketState,
+  type CampaignHarvestRecord,
+  type CampaignMarketState,
+  type MarketRulesConfig,
+} from '../simulation/marketTypes';
+import type { CampaignMarketsEvaluation } from '../simulation/markets';
+
 export interface ApprovedMonthlyTurnPayload {
   seed: string;
   advanceMonthOnApply: boolean;
@@ -58,6 +74,11 @@ export interface ApprovedMonthlyTurnPayload {
     proposedMorale: number;
     moraleNote: string;
   }>;
+  marketTurnUpdate?: {
+    harvestRoll?: CampaignHarvestRecord | null;
+    advanceSettlementShocks: boolean;
+    summaryNote?: string;
+  };
 }
 
 interface MonthlyTurnPanelProps {
@@ -73,6 +94,9 @@ interface MonthlyTurnPanelProps {
   domainEconomies: ReadonlyMap<string, DomainFiscalLedger>;
   politicsRules: PoliticsRulesConfig;
   simulationRules: SimulationRulesConfig;
+  marketRules?: MarketRulesConfig;
+  marketState?: CampaignMarketState;
+  campaignMarkets?: CampaignMarketsEvaluation | null;
   hexGridConfig: HexGridConfig;
   calibration: ScaleCalibration;
   onChangeSimulationRules: (next: SimulationRulesConfig) => void;
@@ -95,6 +119,9 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
   domainEconomies,
   politicsRules,
   simulationRules,
+  marketRules = DEFAULT_MARKET_RULES,
+  marketState = createDefaultCampaignMarketState(),
+  campaignMarkets = null,
   hexGridConfig,
   calibration,
   onChangeSimulationRules,
@@ -105,6 +132,7 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
 }: MonthlyTurnPanelProps) {
   const isCampaignMode = clock.workspaceMode === 'campaign';
   const dateStr = formatCampaignDate(clock.currentDate);
+  const seasonInfo = getCampaignSeasonInfo(clock.currentDate.month);
   const [rollNonce, setRollNonce] = useState(1);
   const [customSeed, setCustomSeed] = useState('');
   const [rulesExpanded, setRulesExpanded] = useState(false);
@@ -118,6 +146,16 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
     () => new Set(),
   );
 
+  // Stage 13c optional annual harvest roll proposal
+  const harvestDueBySeason =
+    marketRules.enableSeasonalShocks &&
+    seasonInfo.isHarvestSeason &&
+    marketState.activeHarvest?.year !== clock.currentDate.year;
+  const [includeHarvestRoll, setIncludeHarvestRoll] = useState<boolean | null>(null);
+  const effectiveIncludeHarvest =
+    marketRules.enableSeasonalShocks && (includeHarvestRoll ?? harvestDueBySeason);
+  const [harvestTotalOverride, setHarvestTotalOverride] = useState<number | null>(null);
+
   // Per-domain monthly situational inputs & GM proposal overrides
   const [inputsByDomainId, setInputsByDomainId] = useState<
     Record<string, DomainMonthlyTurnInputs>
@@ -127,6 +165,73 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
   const [cityMoraleOverrides, setCityMoraleOverrides] = useState<Record<string, number>>({});
 
   const effectiveSeed = customSeed.trim() || `${campaignName}|${dateStr}|turn-${rollNonce}`;
+
+  const proposedHarvest = useMemo<CampaignHarvestRecord | null>(() => {
+    if (!marketRules.enableSeasonalShocks) return null;
+    const prevCarryover =
+      marketState.activeHarvest?.carryoverAfterMonths ?? marketRules.grainCarryoverMonths;
+    return rollAnnualHarvest({
+      seed: effectiveSeed,
+      year: clock.currentDate.year,
+      carryoverBeforeMonths: prevCarryover,
+      rules: marketRules,
+      overrideRollTotal: harvestTotalOverride,
+    });
+  }, [
+    marketRules,
+    marketState.activeHarvest,
+    effectiveSeed,
+    clock.currentDate.year,
+    harvestTotalOverride,
+  ]);
+
+  const activeMarketCount = useMemo(() => {
+    if (!campaignMarkets) return 0;
+    let count = 0;
+    for (const m of campaignMarkets.bySettlementId.values()) {
+      if (m.hasActiveMarket) count += 1;
+    }
+    return count;
+  }, [campaignMarkets]);
+
+  const notableMonthlyRolls = useMemo(() => {
+    if (!campaignMarkets) return [];
+    const items: Array<{
+      settlementName: string;
+      commodityName: string;
+      roll: number;
+      priceGp: number;
+    }> = [];
+    for (const m of campaignMarkets.bySettlementId.values()) {
+      if (!m.hasActiveMarket) continue;
+      for (const cId of COMMODITY_IDS) {
+        const c = m.commodities[cId];
+        if (Math.abs(c.monthlyPrice.roll.roll4d4Minus10) >= 3) {
+          items.push({
+            settlementName: m.settlementName,
+            commodityName: COMMODITY_BY_ID[cId].shortName,
+            roll: c.monthlyPrice.roll.roll4d4Minus10,
+            priceGp: c.monthlyPrice.price.finalPriceGp,
+          });
+        }
+      }
+    }
+    return items
+      .sort((a, b) => Math.abs(b.roll) - Math.abs(a.roll) || a.settlementName.localeCompare(b.settlementName))
+      .slice(0, 6);
+  }, [campaignMarkets]);
+
+  const activeShockedSettlements = useMemo(() => {
+    return settlements.filter((s) => {
+      const sh = s.market?.shockState;
+      return Boolean(
+        sh &&
+          (sh.isBlockaded ||
+            (sh.commerceDisruptedMonths ?? 0) > 0 ||
+            (sh.commerceImprovedMonths ?? 0) > 0),
+      );
+    });
+  }, [settlements]);
 
   const domainById = useMemo(() => new Map(domains.map((d) => [d.id, d])), [domains]);
   const rulerById = useMemo(() => new Map(rulers.map((r) => [r.id, r])), [rulers]);
@@ -256,9 +361,28 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
     setMoraleOverrides({});
     setRuralDeltaOverrides({});
     setCityMoraleOverrides({});
+    setHarvestTotalOverride(null);
   };
 
+  const hasMarketTurnAction = Boolean(
+    (effectiveIncludeHarvest && proposedHarvest) ||
+      (advanceMonthOnApply && activeShockedSettlements.length > 0),
+  );
+
   const handleApply = () => {
+    const marketSummaryParts: string[] = [];
+    const committedHarvest = effectiveIncludeHarvest && proposedHarvest ? proposedHarvest : null;
+    if (committedHarvest) {
+      marketSummaryParts.push(
+        `Harvest ${committedHarvest.year}: ${committedHarvest.label} (${committedHarvest.multiplier}×, carryover ${committedHarvest.carryoverAfterMonths} mo, Grain DM ${formatSigned(committedHarvest.grainShockDm)})`,
+      );
+    }
+    if (advanceMonthOnApply && activeShockedSettlements.length > 0) {
+      marketSummaryParts.push(
+        `${activeShockedSettlements.length} market shock${activeShockedSettlements.length === 1 ? '' : 's'} ticked`,
+      );
+    }
+
     const payload: ApprovedMonthlyTurnPayload = {
       seed: effectiveSeed,
       advanceMonthOnApply,
@@ -300,12 +424,21 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
           moraleNote: c.moraleRoll.outcomeNote,
         };
       }),
+      marketTurnUpdate: hasMarketTurnAction
+        ? {
+            harvestRoll: committedHarvest,
+            advanceSettlementShocks: advanceMonthOnApply && activeShockedSettlements.length > 0,
+            summaryNote: marketSummaryParts.join(' · '),
+          }
+        : undefined,
     };
     onApplyMonthlyTurn(payload);
     setRollNonce((n) => n + 1);
     setMoraleOverrides({});
     setRuralDeltaOverrides({});
     setCityMoraleOverrides({});
+    setIncludeHarvestRoll(null);
+    setHarvestTotalOverride(null);
     setInputsByDomainId((prev) => {
       const next: Record<string, DomainMonthlyTurnInputs> = {};
       const defaults = createDefaultDomainMonthlyTurnInputs(simulationRules);
@@ -352,7 +485,7 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
         <div>
           <h2 className="drawer-title">Monthly Morale &amp; Growth Turn</h2>
           <p className="drawer-subtitle">
-            ACKS II RR pp. 339–340, 348–353 · Date {dateStr} · GM-adjudicated
+            ACKS II RR pp. 339–340, 348–353, 375–376 · Date {dateStr} · GM-adjudicated
           </p>
         </div>
         <button
@@ -370,6 +503,7 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
         ['turn-rules-section', 'Rules'],
         ['turn-domains-section', 'Domains'],
         simulationRules.enableIndependentCityMorale && ['turn-cities-section', 'Cities'],
+        ['turn-markets-section', 'Markets'],
         ['turn-apply-section', 'Finish'],
       ]} />
       <div className="drawer-body">
@@ -901,7 +1035,144 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
           </section>
         )}
 
-        {/* 4. Apply Button */}
+        {/* 4. Stage 13c Monthly Markets & Seasonal Shocks */}
+        <section className="drawer-section" id="turn-markets-section">
+          <div className="field-label-row">
+            <h3 className="section-heading">
+              Markets &amp; Seasonal Shocks ({activeMarketCount})
+            </h3>
+            <span className="muted-inline">
+              {seasonInfo.label}
+              {seasonInfo.grainSeasonStep !== 0
+                ? ` (${formatSigned(seasonInfo.grainSeasonStep)} Grain)`
+                : ''}
+            </span>
+          </div>
+
+          {activeMarketCount === 0 ? (
+            <p className="field-hint">
+              No active markets (≥ 75 urban families or fortified strongholds) on the map yet.
+            </p>
+          ) : (
+            <>
+              {notableMonthlyRolls.length > 0 && (
+                <div className="demo-subbox" style={{ marginBottom: 8 }}>
+                  <div className="field-label">Notable 4d4 − 10 Price Swings This Month</div>
+                  <div className="market-summary-pills" style={{ marginTop: 4 }}>
+                    {notableMonthlyRolls.map((item, idx) => (
+                      <span
+                        key={`${item.settlementName}-${item.commodityName}-${idx}`}
+                        className={`market-dm-pill ${
+                          item.roll > 0 ? 'market-dm-pill--shortage' : 'market-dm-pill--export'
+                        }`}
+                      >
+                        {item.settlementName} {item.commodityName} {formatSigned(item.roll)} (
+                        {item.priceGp} gp)
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {!marketRules.enableSeasonalShocks ? (
+                <p className="field-hint">
+                  Monthly 4d4 − 10 price rolls and seasonal Grain adjustments (RR p. 375) are
+                  active in Settlement Market Inspectors &amp; the Trade Calculator. Enable{' '}
+                  <strong>Sub-Module D Seasonal Shocks</strong> in Settings → Markets &amp; Trade
+                  Rules to run annual 2d6 harvest carryover rolls and siege stock drawdowns.
+                </p>
+              ) : (
+                <div className="demo-subbox">
+                  <label className="toggle-row" htmlFor="turn-harvest-roll-toggle">
+                    <span>
+                      <strong>Record Annual Harvest Roll (2d6)</strong> for Year{' '}
+                      {clock.currentDate.year}
+                      {harvestDueBySeason ? ' (Autumn harvest due)' : ''}
+                    </span>
+                    <input
+                      id="turn-harvest-roll-toggle"
+                      type="checkbox"
+                      checked={effectiveIncludeHarvest}
+                      onChange={(e) => setIncludeHarvestRoll(e.target.checked)}
+                    />
+                  </label>
+
+                  {marketState.activeHarvest && (
+                    <p className="field-hint" style={{ marginTop: 4 }}>
+                      Current recorded harvest ({marketState.activeHarvest.year}):{' '}
+                      <strong>{marketState.activeHarvest.label}</strong> (
+                      {marketState.activeHarvest.multiplier}×, carryover{' '}
+                      {marketState.activeHarvest.carryoverAfterMonths} mo, Grain DM{' '}
+                      {formatSigned(marketState.activeHarvest.grainShockDm)}).
+                    </p>
+                  )}
+
+                  {effectiveIncludeHarvest && proposedHarvest && (
+                    <div style={{ marginTop: 6 }}>
+                      <div className="chronicle-item-meta">
+                        2d6 [{proposedHarvest.roll2d6[0]}+{proposedHarvest.roll2d6[1]}=
+                        {proposedHarvest.total}] → <strong>{proposedHarvest.label}</strong> (
+                        {proposedHarvest.multiplier}×) · Carryover{' '}
+                        {proposedHarvest.carryoverBeforeMonths} →{' '}
+                        <strong>{proposedHarvest.carryoverAfterMonths} mo</strong> · Grain DM{' '}
+                        <strong>{formatSigned(proposedHarvest.grainShockDm)}</strong>
+                      </div>
+                      <div className="field-block" style={{ marginTop: 4 }}>
+                        <label htmlFor="turn-harvest-override-select">
+                          GM Harvest Override (2d6)
+                        </label>
+                        <select
+                          id="turn-harvest-override-select"
+                          className="select-input"
+                          value={harvestTotalOverride !== null ? String(harvestTotalOverride) : 'auto'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setHarvestTotalOverride(val === 'auto' ? null : Number(val));
+                          }}
+                        >
+                          <option value="auto">
+                            Seeded Roll ({proposedHarvest.total} · {proposedHarvest.label})
+                          </option>
+                          {ANNUAL_HARVEST_TABLE.map((entry) => (
+                            <option key={entry.minRoll} value={String(entry.minRoll)}>
+                              {entry.minRoll === entry.maxRoll
+                                ? `${entry.minRoll}`
+                                : `${entry.minRoll}–${entry.maxRoll}`}{' '}
+                              · {entry.label} ({entry.multiplier}×)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeShockedSettlements.length > 0 && (
+                    <p className="field-hint" style={{ marginTop: 6 }}>
+                      Active market shocks ({activeShockedSettlements.length}):{' '}
+                      {activeShockedSettlements
+                        .map((s) => {
+                          const sh = s.market?.shockState;
+                          const tags: string[] = [];
+                          if (sh?.isBlockaded) tags.push(`Siege Mo ${sh.blockadeMonths ?? 1}`);
+                          if ((sh?.commerceDisruptedMonths ?? 0) > 0) {
+                            tags.push(`Disrupted ${sh?.commerceDisruptedMonths}m`);
+                          }
+                          if ((sh?.commerceImprovedMonths ?? 0) > 0) {
+                            tags.push(`Improved ${sh?.commerceImprovedMonths}m`);
+                          }
+                          return `${s.name} (${tags.join(', ')})`;
+                        })
+                        .join('; ')}
+                      {advanceMonthOnApply ? ' — counters will tick +1 month on Apply.' : ''}
+                    </p>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </section>
+
+        {/* 5. Apply Button */}
         <section className="drawer-section" id="turn-apply-section">
           {!isCampaignMode && (
             <div className="lv-summary-box" id="monthly-turn-generative-guard" style={{ marginBottom: 8 }}>
@@ -929,7 +1200,10 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
             id="apply-monthly-turn-btn"
             type="button"
             className="btn btn-sm btn-primary"
-            disabled={!isCampaignMode || (domainProposals.length === 0 && cityProposals.length === 0)}
+            disabled={
+              !isCampaignMode ||
+              (domainProposals.length === 0 && cityProposals.length === 0 && !hasMarketTurnAction)
+            }
             onClick={handleApply}
           >
             Apply Approved Monthly Turn
@@ -938,8 +1212,8 @@ export const MonthlyTurnPanel = memo(function MonthlyTurnPanel({
           <p className="field-hint">
             Applies approved morale scores to domains &amp; qualifying large cities, distributes
             approved rural family deltas proportionally across each domain’s owned hexes (preserving
-            serfdom &amp; church ratios across split and multiscale hexes), and records a dated
-            chronicle summary.
+            serfdom &amp; church ratios across split and multiscale hexes), commits any approved
+            seasonal harvest or blockade updates, and records a dated chronicle summary.
           </p>
         </section>
       </div>

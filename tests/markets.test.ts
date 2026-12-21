@@ -22,6 +22,7 @@ import { arratGrid, geometry, makeHex, makeSettlement } from './fixtures';
 import {
   COMMODITY_BY_ID,
   COMMODITY_CATALOG,
+  createDefaultCampaignMarketState,
   getJjLandValuePickCounts,
   JJ_P202_ENVIRONMENTAL_DM,
   sanitizeSettlementMarketData,
@@ -30,6 +31,19 @@ import {
   createDefaultTradeRouteRecord,
   type CommodityId,
 } from '../src/simulation/marketTypes';
+import {
+  advanceSettlementShockStateByOneMonth,
+  computeBlockadeCommodityShock,
+  evaluateAnnualHarvestCarryover,
+  getCampaignSeasonInfo,
+  getMoraleSupplyMultiplier,
+  rollAnnualHarvest,
+} from '../src/simulation/marketMonthly';
+import {
+  MERCHANT_TRANSPORT_BY_ID,
+  evaluateMerchantTradeTrip,
+  scanBestTradeOpportunities,
+} from '../src/simulation/tradeCalculator';
 import {
   computeCommodityPrice,
   computeDynamicSettlementProduction,
@@ -721,4 +735,409 @@ describe('Trade routes and Sub-Module B flows', () => {
     expect(() => parseAndMigrateCampaignDocument(JSON.stringify(parsed))).toThrow(/Disconnected path/);
   });
 });
+
+describe('Stage 13c monthly rolls, seasonal shocks and trade calculator', () => {
+  it('computes deterministic monthly 4d4-10 rolls, seasonal grain steps, war vagaries, and per-settlement price resets', () => {
+    const { baseConfig, calibration } = geometry;
+    const layers = createEmptyMultiscaleLayers();
+    const town = makeSettlement('Oakhaven', 120, 120, 1000, {
+      id: 'stl-oak',
+      settlementType: 'large_town',
+      market: {
+        dmOverrides: { grain_vegetables: 0, common_metal: 0 },
+        shockState: {
+          commerceDisruptedMonths: 2,
+          warProfiteersSteps: 1,
+        },
+      },
+    });
+    const rules = createDefaultMarketRules();
+
+    const springEval = evaluateCampaignMarkets({
+      settlements: [town],
+      hexLayers: layers,
+      features: [],
+      mines: [],
+      baseConfig,
+      calibration,
+      marketRules: rules,
+      campaignDate: { day: 1, month: 4, year: 1028 }, // Spring
+    });
+    const autumnEval = evaluateCampaignMarkets({
+      settlements: [town],
+      hexLayers: layers,
+      features: [],
+      mines: [],
+      baseConfig,
+      calibration,
+      marketRules: rules,
+      campaignDate: { day: 1, month: 10, year: 1028 }, // Autumn
+    });
+    const resetEval = evaluateCampaignMarkets({
+      settlements: [town],
+      hexLayers: layers,
+      features: [],
+      mines: [],
+      baseConfig,
+      calibration,
+      marketRules: rules,
+      campaignDate: { day: 1, month: 4, year: 1028 },
+      marketState: {
+        ...createDefaultCampaignMarketState(),
+        priceResetNonceBySettlement: { 'stl-oak': 1 },
+      },
+    });
+
+    expect(getCampaignSeasonInfo(4).grainSeasonStep).toBe(1);
+    expect(getCampaignSeasonInfo(10).grainSeasonStep).toBe(-1);
+    expect(springEval.season.id).toBe('spring');
+    expect(autumnEval.season.id).toBe('autumn');
+
+    const oakSpring = springEval.bySettlementId.get('stl-oak')!;
+    const oakAutumn = autumnEval.bySettlementId.get('stl-oak')!;
+    const oakReset = resetEval.bySettlementId.get('stl-oak')!;
+
+    // JJ pp. 111-115 Commerce Disrupted drops Class IV -> Class V; War Profiteers adds +1 step
+    expect(oakSpring.baseMarketClass).toBe('IV');
+    expect(oakSpring.effectiveMarketClass).toBe('V');
+    expect(oakSpring.vagarySteps).toBe(1);
+
+    const gSpring = oakSpring.commodities.grain_vegetables.monthlyPrice;
+    const gAutumn = oakAutumn.commodities.grain_vegetables.monthlyPrice;
+    expect(gSpring.grainSeasonStep).toBe(1);
+    expect(gAutumn.grainSeasonStep).toBe(-1);
+    expect(gSpring.vagarySteps).toBe(1);
+    expect(gSpring.roll.roll4d4Minus10).toBeGreaterThanOrEqual(-6);
+    expect(gSpring.roll.roll4d4Minus10).toBeLessThanOrEqual(6);
+    // Exact RR p. 375 formula parity: Base + (4d4-10 + DM + classStep(-1 Cl.V) + season + vagaries) * step
+    expect(gSpring.price.totalSteps).toBe(gSpring.roll.roll4d4Minus10 + 0 - 1 + 1 + 1);
+    expect(gAutumn.price.totalSteps).toBe(gAutumn.roll.roll4d4Minus10 + 0 - 1 - 1 + 1);
+    // Per-settlement Price Reset uses a distinct seed
+    expect(oakReset.commodities.grain_vegetables.monthlyPrice.roll.seedUsed).not.toBe(
+      gSpring.roll.seedUsed,
+    );
+  });
+
+  it('matches Sub-Module D harvest carryover, siege drawdown, morale disruption, blockade flow cutoff, and v11 persistence', () => {
+    const rules = {
+      ...createDefaultMarketRules(),
+      dynamicMarketsEnabled: true,
+      enableProductionBridge: true,
+      enableDynamicTradeFlows: true,
+      enableSeasonalShocks: true,
+    };
+
+    // docs/MARKETS_AND_DYNAMIC_TRADE.md §5.3 harvest carryover benchmarks (5.0 mo carryover, eps = -0.73)
+    const catastrophic = evaluateAnnualHarvestCarryover({
+      year: 1028,
+      roll2d6: [1, 1],
+      carryoverBeforeMonths: 5.0,
+      rules,
+    });
+    expect(catastrophic.availableRatio).toBeCloseTo(11 / 17, 3);
+    expect(catastrophic.grainShockDm).toBe(6);
+    expect(catastrophic.carryoverAfterMonths).toBe(0);
+
+    const severe = evaluateAnnualHarvestCarryover({
+      year: 1028,
+      roll2d6: [1, 2],
+      carryoverBeforeMonths: 5.0,
+      rules,
+    });
+    expect(severe.grainShockDm).toBe(5);
+    expect(severe.carryoverAfterMonths).toBeCloseTo(0.8, 1);
+
+    const poor = evaluateAnnualHarvestCarryover({
+      year: 1028,
+      roll2d6: [2, 2],
+      carryoverBeforeMonths: 5.0,
+      rules,
+    });
+    expect(poor.grainShockDm).toBe(2);
+    expect(poor.carryoverAfterMonths).toBeCloseTo(2.6, 1);
+
+    const bumper = evaluateAnnualHarvestCarryover({
+      year: 1028,
+      roll2d6: [6, 6],
+      carryoverBeforeMonths: 5.0,
+      rules,
+    });
+    expect(bumper.grainShockDm).toBe(-2);
+
+    // 2-year Great Famine (0.60x -> 0.55x)
+    const yr1 = evaluateAnnualHarvestCarryover({
+      year: 1028,
+      roll2d6: [1, 2],
+      multiplier: 0.6,
+      carryoverBeforeMonths: 5.0,
+      rules,
+    });
+    const yr2 = evaluateAnnualHarvestCarryover({
+      year: 1029,
+      roll2d6: [1, 2],
+      multiplier: 0.55,
+      carryoverBeforeMonths: yr1.carryoverAfterMonths,
+      rules,
+    });
+    expect(yr2.availableRatio).toBeCloseTo(0.4, 3);
+    expect(yr2.grainShockDm).toBe(6);
+
+    // Siege drawdown: Grain hits +3 at Mo 1 -> +6 by Mo 3; Salt hits +6 at Mo 1; smuggling eases drawdown
+    const grainMo1 = computeBlockadeCommodityShock({
+      commodityId: 'grain_vegetables',
+      blockadeMonths: 1,
+      urbanFamilies: 1000,
+      rules,
+    });
+    const grainMo3 = computeBlockadeCommodityShock({
+      commodityId: 'grain_vegetables',
+      blockadeMonths: 3,
+      urbanFamilies: 1000,
+      rules,
+    });
+    const saltMo1 = computeBlockadeCommodityShock({
+      commodityId: 'salt',
+      blockadeMonths: 1,
+      urbanFamilies: 1000,
+      rules,
+    });
+    const saltSmuggled = computeBlockadeCommodityShock({
+      commodityId: 'salt',
+      blockadeMonths: 1,
+      urbanFamilies: 500,
+      smugglingHeroLevel: 5,
+      rules,
+    });
+    expect(grainMo1.shockDmDelta).toBe(3);
+    expect(grainMo3.shockDmDelta).toBe(6);
+    expect(saltMo1.shockDmDelta).toBe(6);
+    expect(saltSmuggled.remainingStockMonths).toBeGreaterThan(saltMo1.remainingStockMonths);
+
+    // Morale supply multipliers (RR pp. 350-351) & shock ticking
+    expect(getMoraleSupplyMultiplier(-1)).toBe(1);
+    expect(getMoraleSupplyMultiplier(-2)).toBe(0.8);
+    expect(getMoraleSupplyMultiplier(-3)).toBe(0.5);
+    expect(getMoraleSupplyMultiplier(-4)).toBe(0);
+    const ticked = advanceSettlementShockStateByOneMonth({
+      isBlockaded: true,
+      blockadeMonths: 1,
+      commerceDisruptedMonths: 2,
+      commerceImprovedMonths: 1,
+    });
+    expect(ticked).toEqual({
+      isBlockaded: true,
+      blockadeMonths: 2,
+      commerceDisruptedMonths: 1,
+    });
+
+    // Blockaded settlement receives 0 Sub-Module B trade inflows and incurs siege DM shock
+    const { baseConfig, calibration } = geometry;
+    const layers = createEmptyMultiscaleLayers();
+    const sFarm = makeSettlement('Granary', 100, 100, 1000, { id: 'stl-farm' });
+    const sSiege = makeSettlement('Besieged', 200, 100, 1000, {
+      id: 'stl-siege',
+      market: { shockState: { isBlockaded: true, blockadeMonths: 3 } },
+    });
+    const route = createDefaultTradeRouteRecord({
+      id: 'trt-1',
+      fromSettlementId: 'stl-farm',
+      toSettlementId: 'stl-siege',
+      mode: 'river',
+    });
+    const ev = evaluateCampaignMarkets({
+      settlements: [sFarm, sSiege],
+      hexLayers: layers,
+      features: [],
+      mines: [],
+      baseConfig,
+      calibration,
+      marketRules: rules,
+      tradeRoutes: [route],
+      marketState: { ...createDefaultCampaignMarketState(), activeHarvest: catastrophic },
+      moraleBySettlementId: new Map([['stl-farm', -3]]),
+    });
+    expect(ev.tradeRoutesById.get('trt-1')?.totalVolumeStPerMonth).toBe(0);
+    expect(ev.bySettlementId.get('stl-siege')?.commodities.grain_vegetables.effectiveDm).toBe(6);
+    expect(ev.bySettlementId.get('stl-farm')?.moraleSupplyMultiplier).toBe(0.5);
+
+    // Schema v11 persistence: default marketState omitted; active harvest + shockState round-trip & prune orphans
+    const defaultJson = serializeCampaignDocument(
+      createInitialCampaignDocument({ settlements: [sFarm] }),
+    );
+    expect(JSON.parse(defaultJson)).not.toHaveProperty('marketState');
+
+    const rolled = rollAnnualHarvest({
+      seed: 'test-seed',
+      year: 1028,
+      carryoverBeforeMonths: 5,
+      rules,
+    });
+    const saved = serializeCampaignDocument(
+      createInitialCampaignDocument({
+        settlements: [sFarm, sSiege],
+        marketRules: rules,
+        marketState: {
+          activeHarvest: rolled,
+          monthlyPriceRollNonce: 2,
+          priceResetNonceBySettlement: { 'stl-farm': 3, 'stl-deleted': 9 },
+        },
+      }),
+    );
+    const reloaded = parseAndMigrateCampaignDocument(saved);
+    expect(reloaded.schemaVersion).toBe(11);
+    expect(reloaded.marketState?.activeHarvest).toEqual(rolled);
+    expect(reloaded.marketState?.monthlyPriceRollNonce).toBe(2);
+    expect(reloaded.marketState?.priceResetNonceBySettlement).toEqual({ 'stl-farm': 3 });
+    expect(reloaded.settlements.find((s) => s.id === 'stl-siege')?.market?.shockState).toEqual({
+      isBlockaded: true,
+      blockadeMonths: 3,
+    });
+  });
+
+  it('calculates RR pp. 372-382 merchant trade profits, corrected 7,000 st barge, steady routes, privileges, consigned cargo, and opportunities', () => {
+    expect(MERCHANT_TRANSPORT_BY_ID.river_barge_large.capacityStPerUnit).toBe(7000);
+
+    const { baseConfig, calibration } = geometry;
+    const layers = createEmptyMultiscaleLayers();
+    const originStl = makeSettlement('Ironforge', 100, 100, 1000, {
+      id: 'stl-orig',
+      settlementType: 'large_town',
+      market: {
+        dmOverrides: {
+          common_metal: -4,
+          grain_vegetables: -2,
+          gems: 0,
+        },
+      },
+    });
+    const destStl = makeSettlement('Goldport', 200, 100, 3000, {
+      id: 'stl-dest',
+      settlementType: 'city',
+      market: {
+        dmOverrides: {
+          common_metal: 3,
+          grain_vegetables: 2,
+          gems: 0,
+        },
+      },
+    });
+    const villageStl = makeSettlement('Hamlet', 250, 100, 150, {
+      id: 'stl-vil',
+      market: { dmOverrides: { gems: 0 } },
+    });
+    const rules = {
+      ...createDefaultMarketRules(),
+      enableExhaustionOfArbitrage: true,
+    };
+
+    const ev = evaluateCampaignMarkets({
+      settlements: [originStl, destStl, villageStl],
+      hexLayers: layers,
+      features: [],
+      mines: [],
+      baseConfig,
+      calibration,
+      marketRules: rules,
+    });
+    const orig = ev.bySettlementId.get('stl-orig')!;
+    const dest = ev.bySettlementId.get('stl-dest')!;
+    const vil = ev.bySettlementId.get('stl-vil')!;
+
+    // Standard hired carriage trip for Common metal (-4 -> +3)
+    const baseTrip = evaluateMerchantTradeTrip({
+      origin: orig,
+      destination: dest,
+      commodityId: 'common_metal',
+      routeMode: 'road',
+      distanceMiles: 48,
+      transportPresetId: 'hired_carriage',
+      cargoSt: 100,
+      priceBasis: 'expected',
+      rules,
+    });
+    // Origin Cl.IV (0 step) DM -4 => 2.0 + (-4)*0.2 = 1.2 gp/st; Dest Cl.III (0 step) DM +3 => 2.6 gp/st
+    expect(baseTrip.buyPriceGpPerSt).toBe(1.2);
+    expect(baseTrip.sellPriceGpPerSt).toBe(2.6);
+    expect(baseTrip.purchaseOutlayGp).toBe(120);
+    expect(baseTrip.grossSaleRevenueGp).toBe(260);
+    // Tariff 5% of 2.0 base = 0.1 gp/st * 100 = 10 gp; Freight 0.0125/24 * 48 * 100 = 2.5 gp
+    expect(baseTrip.destTariffGp).toBe(10);
+    expect(baseTrip.freightCostGp).toBe(2.5);
+    expect(baseTrip.netProfitGp).toBeGreaterThan(120);
+    expect(baseTrip.exhaustionBuyChancePct).toBeGreaterThan(0);
+
+    // Ruler's Privilege + Venturer Steady Route + Monopoly Charter increases net profit & waives fees
+    const privilegedTrip = evaluateMerchantTradeTrip({
+      origin: orig,
+      destination: dest,
+      commodityId: 'common_metal',
+      routeMode: 'river',
+      distanceMiles: 96,
+      transportPresetId: 'river_barge_large',
+      cargoSt: 100,
+      priceBasis: 'expected',
+      steadyRouteVenturerLevel: 6,
+      hasRulersPrivilege: true,
+      hasMonopolyCharter: true,
+      rules,
+    });
+    expect(privilegedTrip.originTollGp).toBe(0);
+    expect(privilegedTrip.destTollGp).toBe(0);
+    expect(privilegedTrip.destTariffGp).toBe(0);
+    expect(privilegedTrip.parkingCostGp).toBe(0);
+    expect(privilegedTrip.unitsRequired).toBe(1);
+    expect(privilegedTrip.netProfitGp).toBeGreaterThan(baseTrip.netProfitGp);
+
+    // Consigned cargo earns commercial carriage fee minus tolls (no purchase outlay or tariff)
+    const consigned = evaluateMerchantTradeTrip({
+      origin: orig,
+      destination: dest,
+      commodityId: 'common_metal',
+      routeMode: 'road',
+      distanceMiles: 48,
+      transportPresetId: 'wagon_4h',
+      cargoSt: 320,
+      priceBasis: 'expected',
+      isConsignedCargo: true,
+      rules,
+    });
+    expect(consigned.purchaseOutlayGp).toBe(0);
+    expect(consigned.destTariffGp).toBe(0);
+    expect(consigned.grossSaleRevenueGp).toBeCloseTo((0.0125 / 24) * 48 * 320, 2);
+
+    // Gems in Class VI with |DM| < 2 triggers RR p. 374* warning
+    const gemsWarn = evaluateMerchantTradeTrip({
+      origin: orig,
+      destination: vil,
+      commodityId: 'gems',
+      routeMode: 'road',
+      distanceMiles: 24,
+      transportPresetId: 'hired_carriage',
+      cargoSt: 1,
+      priceBasis: 'expected',
+      rules,
+    });
+    expect(gemsWarn.warnings.some((w) => w.includes('RR p. 374*'))).toBe(true);
+
+    // Opportunity scanner ranks profitable goods descending by net profit
+    const opps = scanBestTradeOpportunities(
+      {
+        origin: orig,
+        destination: dest,
+        routeMode: 'road',
+        distanceMiles: 48,
+        transportPresetId: 'hired_carriage',
+        cargoSt: 100,
+        priceBasis: 'expected',
+        rules,
+      },
+      5,
+    );
+    expect(opps.length).toBeGreaterThan(0);
+    for (let i = 1; i < opps.length; i++) {
+      expect(opps[i - 1]!.netProfitGp).toBeGreaterThanOrEqual(opps[i]!.netProfitGp);
+    }
+  });
+});
+
 

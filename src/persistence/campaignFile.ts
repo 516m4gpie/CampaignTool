@@ -97,11 +97,15 @@ import {
   type SimulationRulesConfig,
 } from '../simulation/moraleSimulation';
 import {
+  createDefaultCampaignMarketState,
   createDefaultMarketRules,
+  isDefaultCampaignMarketState,
   isDefaultMarketRules,
+  sanitizeCampaignMarketState,
   sanitizeMarketRules,
   sanitizeSettlementMarketData,
   sanitizeTradeRoutes,
+  type CampaignMarketState,
   type MarketRulesConfig,
   type TradeRouteRecord,
 } from '../simulation/marketTypes';
@@ -166,6 +170,8 @@ export interface CampaignDocumentV11 {
   simulationRules: SimulationRulesConfig;
   /** Stage 13a configurable ACKS II RAW & optional C1028 dynamic market rules (backfilled with defaults on older v11 saves). */
   marketRules: MarketRulesConfig;
+  /** Stage 13c monthly market state: active annual harvest carryover & roll nonces (omitted from JSON when default). */
+  marketState?: CampaignMarketState;
   /** Stage 13b mapped trade routes (omitted from JSON when empty for v11 backwards-compatible export parity). */
   tradeRoutes: TradeRouteRecord[];
   /** Roads independent of settlement trade. Older v11 documents omit this array. */
@@ -210,6 +216,7 @@ export function createInitialCampaignDocument(
       | 'campaignClock'
       | 'simulationRules'
       | 'marketRules'
+      | 'marketState'
       | 'tradeRoutes'
       | 'hexRoads'
     >
@@ -260,6 +267,9 @@ export function createInitialCampaignDocument(
     marketRules: overrides?.marketRules
       ? sanitizeMarketRules(overrides.marketRules)
       : createDefaultMarketRules(),
+    marketState: overrides?.marketState
+      ? sanitizeCampaignMarketState(overrides.marketState)
+      : createDefaultCampaignMarketState(),
     tradeRoutes: overrides?.tradeRoutes ? sanitizeTradeRoutes(overrides.tradeRoutes) : [],
     hexRoads: parseHexRoads(overrides?.hexRoads),
   };
@@ -1377,8 +1387,21 @@ export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCamp
   const savedAt = doc.updatedAt || new Date().toISOString();
 
   const sanitizedMarketRules = sanitizeMarketRules(doc.marketRules);
-  const normalized: Omit<CampaignDocument, 'marketRules' | 'tradeRoutes' | 'hexRoads'> & {
+  const rawMarketState = sanitizeCampaignMarketState(doc.marketState, validSettlementIds);
+  const sortedPriceResets: Record<string, number> = {};
+  for (const k of Object.keys(rawMarketState.priceResetNonceBySettlement).sort()) {
+    sortedPriceResets[k] = rawMarketState.priceResetNonceBySettlement[k]!;
+  }
+  const sanitizedMarketState: CampaignMarketState = {
+    ...rawMarketState,
+    priceResetNonceBySettlement: sortedPriceResets,
+  };
+  const normalized: Omit<
+    CampaignDocument,
+    'marketRules' | 'marketState' | 'tradeRoutes' | 'hexRoads'
+  > & {
     marketRules?: MarketRulesConfig;
+    marketState?: CampaignMarketState;
     tradeRoutes?: TradeRouteRecord[];
     hexRoads?: HexRoadRecord[];
   } = {
@@ -1413,6 +1436,9 @@ export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCamp
     campaignClock: sanitizeCampaignClockState(doc.campaignClock),
     simulationRules: sanitizeSimulationRules(doc.simulationRules),
     ...(isDefaultMarketRules(sanitizedMarketRules) ? {} : { marketRules: sanitizedMarketRules }),
+    ...(isDefaultCampaignMarketState(sanitizedMarketState)
+      ? {}
+      : { marketState: sanitizedMarketState }),
     ...(sortedTradeRoutes.length > 0 ? { tradeRoutes: sortedTradeRoutes } : {}),
     ...(doc.hexRoads?.length ? { hexRoads: [...doc.hexRoads].sort((a, b) => a.id.localeCompare(b.id)) } : {}),
   };
@@ -1593,6 +1619,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
   const simulationRules =
     version >= 10 ? sanitizeSimulationRules(obj.simulationRules) : createDefaultSimulationRules();
   const marketRules = sanitizeMarketRules(obj.marketRules);
+  const marketState = sanitizeCampaignMarketState(obj.marketState, validSettlementIds);
   const tradeRoutes = sanitizeTradeRoutes(obj.tradeRoutes, validSettlementIds);
 
   return {
@@ -1642,6 +1669,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     campaignClock,
     simulationRules,
     marketRules,
+    marketState,
     tradeRoutes,
     hexRoads: parseHexRoads(obj.hexRoads),
   };
