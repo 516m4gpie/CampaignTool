@@ -100,7 +100,9 @@ import {
   isDefaultMarketRules,
   sanitizeMarketRules,
   sanitizeSettlementMarketData,
+  sanitizeTradeRoutes,
   type MarketRulesConfig,
+  type TradeRouteRecord,
 } from '../simulation/marketTypes';
 
 export const CAMPAIGN_SCHEMA_VERSION = 11;
@@ -163,6 +165,8 @@ export interface CampaignDocumentV11 {
   simulationRules: SimulationRulesConfig;
   /** Stage 13a configurable ACKS II RAW & optional C1028 dynamic market rules (backfilled with defaults on older v11 saves). */
   marketRules: MarketRulesConfig;
+  /** Stage 13b mapped trade routes (omitted from JSON when empty for v11 backwards-compatible export parity). */
+  tradeRoutes: TradeRouteRecord[];
 }
 
 export type CampaignDocumentV10 = CampaignDocumentV11;
@@ -203,6 +207,7 @@ export function createInitialCampaignDocument(
       | 'campaignClock'
       | 'simulationRules'
       | 'marketRules'
+      | 'tradeRoutes'
     >
   >,
 ): CampaignDocumentV11 {
@@ -251,6 +256,7 @@ export function createInitialCampaignDocument(
     marketRules: overrides?.marketRules
       ? sanitizeMarketRules(overrides.marketRules)
       : createDefaultMarketRules(),
+    tradeRoutes: overrides?.tradeRoutes ? sanitizeTradeRoutes(overrides.tradeRoutes) : [],
   };
 }
 
@@ -1360,11 +1366,15 @@ export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCamp
   const sortedMines = sanitizeMines(doc.mines, validDomainIds, validSettlementIds).sort(
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
+  const sortedTradeRoutes = sanitizeTradeRoutes(doc.tradeRoutes, validSettlementIds).sort(
+    (a, b) => a.id.localeCompare(b.id),
+  );
   const savedAt = doc.updatedAt || new Date().toISOString();
 
   const sanitizedMarketRules = sanitizeMarketRules(doc.marketRules);
-  const normalized: Omit<CampaignDocument, 'marketRules'> & {
+  const normalized: Omit<CampaignDocument, 'marketRules' | 'tradeRoutes'> & {
     marketRules?: MarketRulesConfig;
+    tradeRoutes?: TradeRouteRecord[];
   } = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -1397,6 +1407,7 @@ export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCamp
     campaignClock: sanitizeCampaignClockState(doc.campaignClock),
     simulationRules: sanitizeSimulationRules(doc.simulationRules),
     ...(isDefaultMarketRules(sanitizedMarketRules) ? {} : { marketRules: sanitizedMarketRules }),
+    ...(sortedTradeRoutes.length > 0 ? { tradeRoutes: sortedTradeRoutes } : {}),
   };
 
   const json = `${JSON.stringify(normalized, null, 2)}\n`;
@@ -1549,6 +1560,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
   const simulationRules =
     version >= 10 ? sanitizeSimulationRules(obj.simulationRules) : createDefaultSimulationRules();
   const marketRules = sanitizeMarketRules(obj.marketRules);
+  const tradeRoutes = sanitizeTradeRoutes(obj.tradeRoutes, validSettlementIds);
 
   return {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
@@ -1597,6 +1609,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     campaignClock,
     simulationRules,
     marketRules,
+    tradeRoutes,
   };
 }
 

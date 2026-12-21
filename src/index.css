@@ -3344,3 +3344,157 @@ body,
   padding: 2px 6px;
   font-size: 11.5px;
 }
+
+/* Stage 13b: Trade Roads Manager & Editor */
+.trade-routes-popover {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(68vh, 540px);
+}
+
+.trade-route-quick-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.trade-route-quick-add select {
+  flex: 1 1 120px;
+  min-width: 105px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+}
+
+.trade-routes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  overflow-y: auto;
+}
+
+.trade-route-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(20, 24, 30, 0.7);
+  padding: 7px 9px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.trade-route-card:hover {
+  border-color: rgba(206, 178, 124, 0.45);
+}
+
+.trade-route-card--selected {
+  border-color: var(--accent);
+  background: rgba(201, 166, 107, 0.09);
+}
+
+.trade-route-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trade-route-card-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.trade-route-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.trade-status-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.trade-status-pill--valid {
+  background: rgba(76, 175, 118, 0.22);
+  color: #8ee2ac;
+  border: 1px solid rgba(76, 175, 118, 0.45);
+}
+
+.trade-status-pill--out_of_range {
+  background: rgba(217, 134, 62, 0.22);
+  color: #f3b87a;
+  border: 1px solid rgba(217, 134, 62, 0.45);
+}
+
+.trade-status-pill--closed {
+  background: rgba(214, 82, 82, 0.22);
+  color: #f19b9b;
+  border: 1px solid rgba(214, 82, 82, 0.45);
+}
+
+.trade-status-pill--inactive_market {
+  background: rgba(154, 164, 176, 0.2);
+  color: #c2ccd6;
+  border: 1px solid rgba(154, 164, 176, 0.4);
+}
+
+.trade-route-meta {
+  margin-top: 3px;
+  font-size: 11px;
+}
+
+.trade-route-eq-note {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.trade-route-editor {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trade-route-flows-box {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.trade-route-flows-list {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.trade-flow-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.trade-draw-hint {
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+

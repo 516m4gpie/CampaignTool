@@ -1099,15 +1099,15 @@ export interface MarketRulesConfig {
   enableSeasonalShocks: boolean;
   /** Sub-Module E (strictly opt-in, default false): bounded fiscal feedback into Stage 10 domain trade. */
   enableFiscalMarketFeedback: boolean;
-  /** Transport freight cost ratio preset (Masschaele 8:4:1 medieval default vs. RR p. 380 20:5:1). */
+  /** Transport freight cost ratio preset (Pure RAW RR p. 380 20:5:1 default; Masschaele 8:4:1 selectable). */
   transportCostPreset: TransportCostPreset;
-  /** Mining cargo tonnage mode: value-equivalent trade stones vs. actual physical bulk stones. */
+  /** Mining cargo tonnage mode: ACKS II RR p. 374 value-equivalent trade stones (default) vs. optional legacy BtA physical bulk. */
   freightWeightMode: FreightWeightMode;
-  /** Rural hinterland assignment to market settlements: nearest Voronoi (100% conserved) vs. Gravity. */
+  /** Rural hinterland assignment in Dynamic mode: nearest Voronoi (100% conserved) vs. Gravity (unused in Pure RAW). */
   catchmentMode: CatchmentMode;
-  /** Price floor as fraction of BasePrice (max(PriceStep, priceFloorPct * BasePrice); default 0.20). */
-  priceFloorPct: number;
-  /** Upper price ceiling in steps above BasePrice (default 10; null = unlimited RAW). */
+  /** Optional price floor as fraction of BasePrice (null = Pure RAW unclamped default; e.g. 0.20 = max(PriceStep, 20% * BasePrice)). */
+  priceFloorPct: number | null;
+  /** Optional upper price ceiling in steps above BasePrice (null = Pure RAW unlimited default; e.g. 10). */
   priceCeilingSteps: number | null;
   /** Structural dynamic DM lower bound (default -4). */
   dmMinStructural: number;
@@ -1140,11 +1140,11 @@ export function createDefaultMarketRules(): MarketRulesConfig {
     enableDynamicTradeFlows: false,
     enableSeasonalShocks: false,
     enableFiscalMarketFeedback: false,
-    transportCostPreset: 'masschaele_road_anchor_8_4_1',
+    transportCostPreset: 'rr_20_5_1',
     freightWeightMode: 'value_equiv',
     catchmentMode: 'voronoi',
-    priceFloorPct: 0.2,
-    priceCeilingSteps: 10,
+    priceFloorPct: null,
+    priceCeilingSteps: null,
     dmMinStructural: -4,
     dmMaxStructural: 4,
     dmMaxShock: 6,
@@ -1220,11 +1220,19 @@ export function sanitizeMarketRules(raw: unknown): MarketRulesConfig {
   const dmMaxStructural = Math.round(num(obj.dmMaxStructural, def.dmMaxStructural, 1, 8));
   const dmMaxShock = Math.round(num(obj.dmMaxShock, def.dmMaxShock, dmMaxStructural, 10));
 
+  let priceFloorPct: number | null = def.priceFloorPct;
+  if (obj.priceFloorPct === null) {
+    priceFloorPct = null;
+  } else if (typeof obj.priceFloorPct === 'number' && Number.isFinite(obj.priceFloorPct)) {
+    priceFloorPct = obj.priceFloorPct <= 0 ? null : Math.max(0.01, Math.min(0.9, obj.priceFloorPct));
+  }
+
   let priceCeilingSteps: number | null = def.priceCeilingSteps;
   if (obj.priceCeilingSteps === null) {
     priceCeilingSteps = null;
   } else if (typeof obj.priceCeilingSteps === 'number' && Number.isFinite(obj.priceCeilingSteps)) {
-    priceCeilingSteps = Math.max(4, Math.min(30, Math.round(obj.priceCeilingSteps)));
+    priceCeilingSteps =
+      obj.priceCeilingSteps <= 0 ? null : Math.max(1, Math.min(30, Math.round(obj.priceCeilingSteps)));
   }
 
   return {
@@ -1256,7 +1264,7 @@ export function sanitizeMarketRules(raw: unknown): MarketRulesConfig {
     freightWeightMode:
       obj.freightWeightMode === 'physical_bulk' ? 'physical_bulk' : 'value_equiv',
     catchmentMode: obj.catchmentMode === 'gravity' ? 'gravity' : 'voronoi',
-    priceFloorPct: num(obj.priceFloorPct, def.priceFloorPct, 0, 0.9),
+    priceFloorPct,
     priceCeilingSteps,
     dmMinStructural,
     dmMaxStructural,
@@ -1281,3 +1289,206 @@ export function sanitizeMarketRules(raw: unknown): MarketRulesConfig {
         : def.marketSeed,
   };
 }
+
+// ---------------------------------------------------------------------------
+// 6. Stage 13b: Trade Routes & Transport Graph (JJ p. 203; RR p. 380)
+// ---------------------------------------------------------------------------
+
+export type TradeRouteMode = 'road' | 'trail' | 'river' | 'sea';
+
+export interface TradeRouteModeMeta {
+  id: TradeRouteMode;
+  label: string;
+  shortLabel: string;
+  /** Whether JJ p. 203 Range of Trade uses Road or Water span. */
+  rangeKind: 'road' | 'water';
+  /** Canvas stroke color when viewing Trade Roads mode. */
+  color: string;
+  /** Optional canvas dash pattern (empty = solid line). */
+  dash: readonly number[];
+}
+
+export const TRADE_ROUTE_MODE_CATALOG: readonly TradeRouteModeMeta[] = [
+  {
+    id: 'road',
+    label: 'Paved / Major Road',
+    shortLabel: 'Road',
+    rangeKind: 'road',
+    color: '#e5b869',
+    dash: [],
+  },
+  {
+    id: 'trail',
+    label: 'Track / Trail',
+    shortLabel: 'Trail',
+    rangeKind: 'road',
+    color: '#c9975b',
+    dash: [7, 5],
+  },
+  {
+    id: 'river',
+    label: 'Navigable River',
+    shortLabel: 'River',
+    rangeKind: 'water',
+    color: '#5cc8ff',
+    dash: [],
+  },
+  {
+    id: 'sea',
+    label: 'Sea / Coastal Lane',
+    shortLabel: 'Sea',
+    rangeKind: 'water',
+    color: '#2dd4bf',
+    dash: [10, 6],
+  },
+] as const;
+
+export const TRADE_ROUTE_MODE_BY_ID: Record<TradeRouteMode, TradeRouteModeMeta> =
+  Object.fromEntries(
+    TRADE_ROUTE_MODE_CATALOG.map((m) => [m.id, m]),
+  ) as Record<TradeRouteMode, TradeRouteModeMeta>;
+
+export function isTradeRouteMode(value: unknown): value is TradeRouteMode {
+  return typeof value === 'string' && Object.hasOwn(TRADE_ROUTE_MODE_BY_ID, value);
+}
+
+export interface TradeRouteWaypoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * Persistent Stage 13b trade route connecting two settlements via road, trail, river, or sea.
+ * Strictly hidden on the map canvas unless the GM enters Trade Roads mode.
+ */
+export interface TradeRouteRecord {
+  id: string;
+  name: string;
+  fromSettlementId: string;
+  toSettlementId: string;
+  mode: TradeRouteMode;
+  /** Optional intermediate map-image pixel bend points along roads, rivers, or coastlines. */
+  waypoints: TradeRouteWaypoint[];
+  /** False when temporarily closed, blockaded, or impassable (preserved without deletion). */
+  isActive: boolean;
+  /** Cargo risk fraction from piracy, brigandage, or warfare (0..0.90; Sub-Module B). */
+  riskPct: number;
+  /** null = auto (0% tariff inside same sovereign realm), true = customs union, false = full tariff. */
+  customsUnionOverride: boolean | null;
+  /** Optional GM distance override in miles (null = polyline length / pixelsPerMile). */
+  distanceMilesOverride: number | null;
+  /** Optional monthly cargo capacity cap in st/mo (null = auto from smaller market baseline). */
+  capacityStPerMonthOverride: number | null;
+  notes: string;
+}
+
+export function createDefaultTradeRouteRecord(params: {
+  id: string;
+  fromSettlementId: string;
+  toSettlementId: string;
+  mode?: TradeRouteMode;
+  name?: string;
+  waypoints?: readonly TradeRouteWaypoint[];
+}): TradeRouteRecord {
+  return {
+    id: params.id,
+    name: params.name?.trim() ?? '',
+    fromSettlementId: params.fromSettlementId,
+    toSettlementId: params.toSettlementId,
+    mode: params.mode ?? 'road',
+    waypoints: (params.waypoints ?? []).map((p) => ({
+      x: Math.round(p.x * 10) / 10,
+      y: Math.round(p.y * 10) / 10,
+    })),
+    isActive: true,
+    riskPct: 0,
+    customsUnionOverride: null,
+    distanceMilesOverride: null,
+    capacityStPerMonthOverride: null,
+    notes: '',
+  };
+}
+
+export function sanitizeTradeRoutes(
+  raw: unknown,
+  validSettlementIds?: ReadonlySet<string>,
+): TradeRouteRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const out: TradeRouteRecord[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (typeof item !== 'object' || item === null) continue;
+    const obj = item as Record<string, unknown>;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim().length > 0
+        ? obj.id.trim()
+        : `trt-imported-${i + 1}`;
+    if (seenIds.has(id)) continue;
+
+    const fromId =
+      typeof obj.fromSettlementId === 'string' ? obj.fromSettlementId.trim() : '';
+    const toId =
+      typeof obj.toSettlementId === 'string' ? obj.toSettlementId.trim() : '';
+    if (!fromId || !toId || fromId === toId) continue;
+    if (validSettlementIds && (!validSettlementIds.has(fromId) || !validSettlementIds.has(toId))) {
+      continue;
+    }
+
+    seenIds.add(id);
+
+    const waypoints: TradeRouteWaypoint[] = [];
+    if (Array.isArray(obj.waypoints)) {
+      for (const wp of obj.waypoints) {
+        if (
+          typeof wp === 'object' &&
+          wp !== null &&
+          typeof (wp as Record<string, unknown>).x === 'number' &&
+          typeof (wp as Record<string, unknown>).y === 'number' &&
+          Number.isFinite((wp as Record<string, unknown>).x) &&
+          Number.isFinite((wp as Record<string, unknown>).y)
+        ) {
+          waypoints.push({
+            x: Math.round(((wp as Record<string, unknown>).x as number) * 10) / 10,
+            y: Math.round(((wp as Record<string, unknown>).y as number) * 10) / 10,
+          });
+        }
+      }
+    }
+
+    const riskPct =
+      typeof obj.riskPct === 'number' && Number.isFinite(obj.riskPct)
+        ? Math.max(0, Math.min(0.9, Math.round(obj.riskPct * 1000) / 1000))
+        : 0;
+    const distanceMilesOverride =
+      typeof obj.distanceMilesOverride === 'number' &&
+      Number.isFinite(obj.distanceMilesOverride) &&
+      obj.distanceMilesOverride > 0
+        ? Math.round(obj.distanceMilesOverride * 10) / 10
+        : null;
+    const capacityStPerMonthOverride =
+      typeof obj.capacityStPerMonthOverride === 'number' &&
+      Number.isFinite(obj.capacityStPerMonthOverride) &&
+      obj.capacityStPerMonthOverride > 0
+        ? Math.round(obj.capacityStPerMonthOverride)
+        : null;
+
+    out.push({
+      id,
+      name: typeof obj.name === 'string' ? obj.name.trim().slice(0, 100) : '',
+      fromSettlementId: fromId,
+      toSettlementId: toId,
+      mode: isTradeRouteMode(obj.mode) ? obj.mode : 'road',
+      waypoints,
+      isActive: typeof obj.isActive === 'boolean' ? obj.isActive : true,
+      riskPct,
+      customsUnionOverride:
+        typeof obj.customsUnionOverride === 'boolean' ? obj.customsUnionOverride : null,
+      distanceMilesOverride,
+      capacityStPerMonthOverride,
+      notes: typeof obj.notes === 'string' ? obj.notes.slice(0, 500) : '',
+    });
+  }
+  return out;
+}
+

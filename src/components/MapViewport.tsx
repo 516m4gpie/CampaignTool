@@ -36,6 +36,7 @@ import {
   type HexOverlayDemographicResult,
   type HexOverlayMarketSample,
   type HexOverlayMode,
+  type TradeRoutesRenderState,
   type WorldEntityRef,
 } from '../map/canvasRenderer';
 import {
@@ -72,7 +73,8 @@ export type MapInteractionMode =
   | 'calibrate-scale'
   | 'place-settlement'
   | 'place-feature'
-  | 'place-mine';
+  | 'place-mine'
+  | 'draw-trade-route';
 
 export interface MapViewportHandle {
   cancelGesture: () => void;
@@ -113,6 +115,7 @@ interface MapViewportProps {
   ) => import('../politics/territoryClassification').HexOverlayTerritoryClassificationResult | null;
   sampleOverlayMarket?: (coord: AxialCoord) => HexOverlayMarketSample | null;
   settlementMarketBadges?: ReadonlyMap<string, { label: string; color: string }>;
+  tradeRoutesRender?: TradeRoutesRenderState | null;
   interactionMode: MapInteractionMode;
   calibrationPoints: { pointA: Point | null; pointB: Point | null };
   onScaleChange: (scale: number) => void;
@@ -243,6 +246,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       sampleOverlayTerritoryClassification,
       sampleOverlayMarket,
       settlementMarketBadges,
+      tradeRoutesRender,
       interactionMode,
       calibrationPoints,
       onScaleChange,
@@ -300,6 +304,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
     const sampleOverlayTerritoryClassificationRef = useRef(sampleOverlayTerritoryClassification);
     const sampleOverlayMarketRef = useRef(sampleOverlayMarket);
     const settlementMarketBadgesRef = useRef(settlementMarketBadges);
+    const tradeRoutesRenderRef = useRef(tradeRoutesRender);
     const interactionModeRef = useRef<MapInteractionMode>(interactionMode);
     const calibrationPointsRef = useRef(calibrationPoints);
 
@@ -357,6 +362,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       sampleOverlayTerritoryClassificationRef.current = sampleOverlayTerritoryClassification;
       sampleOverlayMarketRef.current = sampleOverlayMarket;
       settlementMarketBadgesRef.current = settlementMarketBadges;
+      tradeRoutesRenderRef.current = tradeRoutesRender;
       interactionModeRef.current = interactionMode;
       calibrationPointsRef.current = calibrationPoints;
     });
@@ -464,6 +470,18 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           activeDomainId: activeDomainIdRef.current,
           brushPreview,
         },
+        tradeRoutes: tradeRoutesRenderRef.current
+          ? {
+              routes: tradeRoutesRenderRef.current.routes,
+              draft: tradeRoutesRenderRef.current.draft
+                ? {
+                    ...tradeRoutesRenderRef.current.draft,
+                    cursorPoint:
+                      mode === 'draw-trade-route' ? cursorImagePointRef.current : null,
+                  }
+                : null,
+            }
+          : null,
         worldEntities: {
           settlements: settlementsRef.current,
           features: featuresRef.current,
@@ -633,6 +651,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       sampleOverlayTerritoryClassification,
       sampleOverlayMarket,
       settlementMarketBadges,
+      tradeRoutesRender,
       interactionMode,
       calibrationPoints,
       scheduleRender,
@@ -711,6 +730,8 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           hexChanged ||
           entityChanged ||
           isDomainBrushMode ||
+          (interactionModeRef.current === 'draw-trade-route' &&
+            Boolean(tradeRoutesRenderRef.current?.draft)) ||
           (interactionModeRef.current === 'calibrate-scale' &&
             calibrationPointsRef.current.pointA &&
             !calibrationPointsRef.current.pointB)
@@ -1360,6 +1381,27 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       const imagePoint = screenToImage(local, viewportRef.current);
       const inside = isPointInsideImage(imagePoint, getImageSize());
       const mode = interactionModeRef.current;
+
+      if (mode === 'draw-trade-route') {
+        const hitSettlement = hitTestWorldEntity(
+          local,
+          viewportRef.current,
+          settlementsRef.current,
+          featuresRef.current,
+          {
+            showSettlements: true,
+            showFeatures: false,
+            mines: [],
+            showMines: false,
+          },
+        );
+        if (hitSettlement && hitSettlement.kind === 'settlement') {
+          onEntityClick(hitSettlement);
+          return;
+        }
+        if (inside) onMapClick(imagePoint);
+        return;
+      }
 
       if (
         mode === 'pick-origin' ||

@@ -54,6 +54,7 @@ export const MapViewControls = memo(function MapViewControls({
         <option value="rural_revenue">Rural Revenue</option>
         <option value="mines">Mines &amp; Quarries</option>
         <option value="market_dm">Markets &amp; Commodity DMs</option>
+        <option value="trade_routes">Trade Roads</option>
         <option value="none">None</option>
       </select>
 

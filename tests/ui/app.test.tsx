@@ -1131,4 +1131,78 @@ describe('campaign sessions', () => {
     fireEvent.change(saltSelect, { target: { value: 'auto' } });
     expect(flush().settlements.find((s) => s.id === 'stl-mkt')?.market).toBeUndefined();
   });
+
+  it('keeps Trade Roads invisible outside trade_routes mode and supports Quick-Add, blockade toggle, persistence, and Undo', async () => {
+    const doc = campaign('Trade Roads UI');
+    doc.settlements.push(
+      {
+        id: 'stl-west',
+        name: 'Westport',
+        x: 120,
+        y: 120,
+        settlementType: 'large_town',
+        urbanFamilies: 1000,
+        marketClassOverride: null,
+        isFortified: true,
+        source: 'manual',
+        tags: [],
+        notes: '',
+      },
+      {
+        id: 'stl-east',
+        name: 'Eastkeep',
+        x: 220,
+        y: 120,
+        settlementType: 'large_town',
+        urbanFamilies: 1000,
+        marketClassOverride: null,
+        isFortified: true,
+        source: 'manual',
+        tags: [],
+        notes: '',
+      },
+    );
+    start(doc);
+
+    const overlay = document.getElementById('overlay-mode-select') as HTMLSelectElement;
+
+    // Outside trade_routes mode (civilization & market_dm), Trade Roads UI MUST NOT appear
+    expect(document.getElementById('trade-routes-bar')).toBeNull();
+    fireEvent.change(overlay, { target: { value: 'market_dm' } });
+    expect(document.getElementById('trade-routes-bar')).toBeNull();
+
+    // Enter Trade Roads mode
+    fireEvent.change(overlay, { target: { value: 'trade_routes' } });
+    expect(overlay.value).toBe('trade_routes');
+    expect(document.getElementById('trade-routes-bar')).toBeTruthy();
+
+    // Open Routes manager and Quick-Add a road route between Westport and Eastkeep
+    fireEvent.click(input('open-trade-routes-manager-btn'));
+    expect(document.getElementById('trade-routes-manager')).toBeTruthy();
+    fireEvent.change(input('quick-route-mode-select'), { target: { value: 'river' } });
+    fireEvent.click(input('quick-route-add-btn'));
+
+    const afterAdd = flush();
+    expect(afterAdd.tradeRoutes).toHaveLength(1);
+    expect(afterAdd.tradeRoutes[0]?.mode).toBe('river');
+    expect(afterAdd.tradeRoutes[0]?.isActive).toBe(true);
+
+    // Toggle blockaded/closed inside the selected route editor
+    const activeCheckbox = document.querySelector(
+      '#trade-routes-manager input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(activeCheckbox.checked).toBe(true);
+    fireEvent.click(activeCheckbox);
+    expect(flush().tradeRoutes[0]?.isActive).toBe(false);
+
+    // Undo restores isActive = true; second Undo removes the route
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush().tradeRoutes[0]?.isActive).toBe(true);
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush().tradeRoutes).toHaveLength(0);
+
+    // Leaving trade_routes mode immediately hides the Trade Roads bar again
+    fireEvent.change(overlay, { target: { value: 'terrain' } });
+    expect(document.getElementById('trade-routes-bar')).toBeNull();
+  });
 });

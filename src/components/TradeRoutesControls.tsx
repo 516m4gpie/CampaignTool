@@ -1,0 +1,548 @@
+import { memo, useMemo, useState } from 'react';
+import type { SettlementRecord } from '../campaign/worldEntities';
+import { DraftNumberInput } from './DraftNumberInput';
+import {
+  COMMODITY_BY_ID,
+  COMMODITY_CATALOG,
+  TRADE_ROUTE_MODE_BY_ID,
+  TRADE_ROUTE_MODE_CATALOG,
+  type CommodityId,
+  type MarketRulesConfig,
+  type TradeRouteMode,
+  type TradeRouteRecord,
+  type TradeRouteWaypoint,
+} from '../simulation/marketTypes';
+import type { TradeRouteEvaluation } from '../simulation/markets';
+
+export interface TradeRouteDraftState {
+  mode: TradeRouteMode;
+  fromSettlementId: string | null;
+  waypoints: TradeRouteWaypoint[];
+}
+
+export type TradeRoutesCommodityFilter = 'all' | CommodityId;
+
+interface TradeRoutesOverlayBarProps {
+  settlements: readonly SettlementRecord[];
+  tradeRoutes: readonly TradeRouteRecord[];
+  evaluationsById: ReadonlyMap<string, TradeRouteEvaluation>;
+  marketRules: MarketRulesConfig;
+  isDrawing: boolean;
+  draft: TradeRouteDraftState;
+  selectedRouteId: string | null;
+  commodityFilter: TradeRoutesCommodityFilter;
+  onChangeCommodityFilter: (next: TradeRoutesCommodityFilter) => void;
+  onSelectRoute: (routeId: string | null) => void;
+  onStartDrawing: (mode: TradeRouteMode) => void;
+  onChangeDraftMode: (mode: TradeRouteMode) => void;
+  onUndoWaypoint: () => void;
+  onCancelDrawing: () => void;
+  onCreateQuickRoute: (params: {
+    fromSettlementId: string;
+    toSettlementId: string;
+    mode: TradeRouteMode;
+  }) => void;
+  onUpdateRoute: (routeId: string, patch: Partial<TradeRouteRecord>) => void;
+  onDeleteRoute: (routeId: string) => void;
+  onToggleDynamicFlows: (enabled: boolean) => void;
+  onFocusRoute: (routeId: string) => void;
+}
+
+function formatVolume(st: number): string {
+  if (st >= 1000) return `${(st / 1000).toFixed(1)}k st/mo`;
+  if (st >= 10) return `${Math.round(st)} st/mo`;
+  return `${st.toFixed(1)} st/mo`;
+}
+
+export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
+  settlements,
+  tradeRoutes,
+  evaluationsById,
+  marketRules,
+  isDrawing,
+  draft,
+  selectedRouteId,
+  commodityFilter,
+  onChangeCommodityFilter,
+  onSelectRoute,
+  onStartDrawing,
+  onChangeDraftMode,
+  onUndoWaypoint,
+  onCancelDrawing,
+  onCreateQuickRoute,
+  onUpdateRoute,
+  onDeleteRoute,
+  onToggleDynamicFlows,
+  onFocusRoute,
+}: TradeRoutesOverlayBarProps) {
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [quickFromId, setQuickFromId] = useState<string>('');
+  const [quickToId, setQuickToId] = useState<string>('');
+  const [quickMode, setQuickMode] = useState<TradeRouteMode>('road');
+
+  const sortedSettlements = useMemo(
+    () => [...settlements].sort((a, b) => a.name.localeCompare(b.name)),
+    [settlements],
+  );
+
+  const effectiveQuickFrom =
+    quickFromId && settlements.some((s) => s.id === quickFromId)
+      ? quickFromId
+      : (sortedSettlements[0]?.id ?? '');
+  const effectiveQuickTo =
+    quickToId && settlements.some((s) => s.id === quickToId) && quickToId !== effectiveQuickFrom
+      ? quickToId
+      : (sortedSettlements.find((s) => s.id !== effectiveQuickFrom)?.id ?? '');
+
+  const fromDraftSettlement = draft.fromSettlementId
+    ? settlements.find((s) => s.id === draft.fromSettlementId) ?? null
+    : null;
+
+  const validCount = useMemo(
+    () =>
+      tradeRoutes.filter((r) => evaluationsById.get(r.id)?.validation.status === 'valid').length,
+    [tradeRoutes, evaluationsById],
+  );
+
+  const flowsActive = Boolean(
+    marketRules.dynamicMarketsEnabled && marketRules.enableDynamicTradeFlows,
+  );
+
+  return (
+    <div id="trade-routes-bar" className="territory-class-bar">
+      {managerOpen && (
+        <div
+          id="trade-routes-manager"
+          className="territory-audit-popover trade-routes-popover"
+          role="region"
+          aria-label="Trade routes manager"
+        >
+          <div className="territory-audit-header">
+            <div>
+              <strong>
+                Mapped Trade Roads ({tradeRoutes.length} total · {validCount} active in range)
+              </strong>
+              <div className="territory-audit-sub">
+                {flowsActive
+                  ? `Sub-Module B active (${marketRules.transportCostPreset}, κ=${marketRules.tradeDampingKappa})`
+                  : 'Pure ACKS II RAW (JJ p. 203 Range of Trade & DM Equalization)'}
+                {' · '}Roads are hidden outside Trade Roads mode.
+              </div>
+            </div>
+            <button
+              id="close-trade-routes-manager-btn"
+              type="button"
+              className="btn btn-xs"
+              onClick={() => setManagerOpen(false)}
+            >
+              Hide
+            </button>
+          </div>
+
+          {/* Quick-Add Straight Route */}
+          {sortedSettlements.length >= 2 ? (
+            <div className="trade-route-quick-add">
+              <select
+                id="quick-route-from-select"
+                aria-label="Origin settlement"
+                className="select-input"
+                value={effectiveQuickFrom}
+                onChange={(e) => setQuickFromId(e.target.value)}
+              >
+                {sortedSettlements.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <span aria-hidden="true">↔</span>
+              <select
+                id="quick-route-to-select"
+                aria-label="Destination settlement"
+                className="select-input"
+                value={effectiveQuickTo}
+                onChange={(e) => setQuickToId(e.target.value)}
+              >
+                {sortedSettlements
+                  .filter((s) => s.id !== effectiveQuickFrom)
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+              </select>
+              <select
+                id="quick-route-mode-select"
+                aria-label="Trade route transport mode"
+                className="select-input"
+                value={quickMode}
+                onChange={(e) => setQuickMode(e.target.value as TradeRouteMode)}
+              >
+                {TRADE_ROUTE_MODE_CATALOG.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.shortLabel}
+                  </option>
+                ))}
+              </select>
+              <button
+                id="quick-route-add-btn"
+                type="button"
+                className="btn btn-xs btn-primary"
+                disabled={!effectiveQuickFrom || !effectiveQuickTo || effectiveQuickFrom === effectiveQuickTo}
+                onClick={() =>
+                  onCreateQuickRoute({
+                    fromSettlementId: effectiveQuickFrom,
+                    toSettlementId: effectiveQuickTo,
+                    mode: quickMode,
+                  })
+                }
+              >
+                + Add
+              </button>
+            </div>
+          ) : (
+            <p className="field-hint">Place at least 2 settlements to create a trade route.</p>
+          )}
+
+          {/* Route List */}
+          <div className="territory-audit-list trade-routes-list">
+            {tradeRoutes.length === 0 ? (
+              <div className="field-hint">
+                No trade routes yet. Use <strong>Draw Route</strong> to trace roads/rivers with
+                waypoints on the map, or use <strong>+ Add</strong> above.
+              </div>
+            ) : (
+              tradeRoutes.map((route) => {
+                const ev = evaluationsById.get(route.id);
+                const modeMeta = TRADE_ROUTE_MODE_BY_ID[route.mode];
+                const isSelected = selectedRouteId === route.id;
+                const status = ev?.validation.status ?? 'inactive_market';
+                const filteredFlows =
+                  ev && commodityFilter !== 'all'
+                    ? ev.activeFlows.filter((f) => f.commodityId === commodityFilter)
+                    : (ev?.activeFlows ?? []);
+
+                return (
+                  <div
+                    key={route.id}
+                    className={`trade-route-card${isSelected ? ' trade-route-card--selected' : ''}`}
+                    onClick={() => onSelectRoute(isSelected ? null : route.id)}
+                  >
+                    <div className="trade-route-card-top">
+                      <div className="trade-route-card-title">
+                        <span
+                          className="legend-swatch"
+                          style={{ background: modeMeta.color }}
+                        />
+                        <strong>
+                          {route.name ||
+                            `${ev?.fromSettlementName ?? route.fromSettlementId} ↔ ${ev?.toSettlementName ?? route.toSettlementId}`}
+                        </strong>
+                        <span className={`trade-status-pill trade-status-pill--${status}`}>
+                          {status === 'valid'
+                            ? 'Valid'
+                            : status === 'out_of_range'
+                              ? 'Out of range'
+                              : status === 'closed'
+                                ? 'Closed'
+                                : 'Inactive'}
+                        </span>
+                      </div>
+                      <div className="trade-route-card-actions" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          title="Center map on this route"
+                          onClick={() => onFocusRoute(route.id)}
+                        >
+                          Focus
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-subtle-danger"
+                          aria-label={`Delete route ${ev?.fromSettlementName ?? ''} to ${ev?.toSettlementName ?? ''}`}
+                          onClick={() => onDeleteRoute(route.id)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+
+                    {ev && (
+                      <div className="trade-route-meta">
+                        <span>
+                          {modeMeta.shortLabel} · {ev.validation.distanceMiles.toFixed(1)} mi /{' '}
+                          {ev.validation.bindingRangeMiles} mi max
+                          {route.waypoints.length > 0 ? ` · ${route.waypoints.length} bends` : ''}
+                          {ev.validation.isCustomsUnion ? ' · 0% customs union' : ' · tariff applies'}
+                          {route.riskPct > 0 ? ` · ${Math.round(route.riskPct * 100)}% risk` : ''}
+                        </span>
+                        {!flowsActive && ev.rawEqualization && (
+                          <span className="trade-route-eq-note">
+                            JJ p. 203 RAW: {ev.rawEqualization.shiftedCommodities} DMs shifted (
+                            {ev.rawEqualization.equalSize ? 'equal class ±1' : 'smaller shifted 2'})
+                          </span>
+                        )}
+                        {flowsActive && ev.totalVolumeStPerMonth > 0 && (
+                          <span className="trade-route-eq-note">
+                            Active cargo: {formatVolume(ev.totalVolumeStPerMonth)} (
+                            {ev.activeFlows.length} goods)
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {isSelected && (
+                      <div
+                        className="trade-route-editor"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="three-col-inputs">
+                          <div className="field-block">
+                            <label htmlFor={`trt-mode-${route.id}`}>Mode</label>
+                            <select
+                              id={`trt-mode-${route.id}`}
+                              className="select-input"
+                              value={route.mode}
+                              onChange={(e) =>
+                                onUpdateRoute(route.id, { mode: e.target.value as TradeRouteMode })
+                              }
+                            >
+                              {TRADE_ROUTE_MODE_CATALOG.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="field-block">
+                            <label htmlFor={`trt-dist-${route.id}`}>Dist ovr (mi)</label>
+                            <DraftNumberInput
+                              id={`trt-dist-${route.id}`}
+                              min={0}
+                              step={1}
+                              allowEmpty
+                              commitOnValidLive={false}
+                              placeholder="Auto"
+                              className="num-input"
+                              value={route.distanceMilesOverride}
+                              onCommit={(val) =>
+                                onUpdateRoute(route.id, {
+                                  distanceMilesOverride:
+                                    val > 0 ? Math.round(val * 10) / 10 : null,
+                                })
+                              }
+                              onCommitEmpty={() =>
+                                onUpdateRoute(route.id, { distanceMilesOverride: null })
+                              }
+                            />
+                          </div>
+
+                          <div className="field-block">
+                            <label htmlFor={`trt-risk-${route.id}`}>Piracy/Risk (%)</label>
+                            <DraftNumberInput
+                              id={`trt-risk-${route.id}`}
+                              min={0}
+                              max={90}
+                              step={5}
+                              integer
+                              commitOnValidLive={false}
+                              className="num-input"
+                              value={Math.round(route.riskPct * 100)}
+                              onCommit={(val) =>
+                                onUpdateRoute(route.id, {
+                                  riskPct: Math.max(0, Math.min(0.9, val / 100)),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <div className="two-col-inputs">
+                          <label className="toggle-row" htmlFor={`trt-active-${route.id}`}>
+                            <span>Open / Active (uncheck = Blockaded)</span>
+                            <input
+                              id={`trt-active-${route.id}`}
+                              type="checkbox"
+                              checked={route.isActive}
+                              onChange={(e) =>
+                                onUpdateRoute(route.id, { isActive: e.target.checked })
+                              }
+                            />
+                          </label>
+
+                          <div className="field-block">
+                            <label htmlFor={`trt-customs-${route.id}`}>Tariff / Customs</label>
+                            <select
+                              id={`trt-customs-${route.id}`}
+                              className="select-input"
+                              value={
+                                route.customsUnionOverride === null
+                                  ? 'auto'
+                                  : route.customsUnionOverride
+                                    ? 'free'
+                                    : 'tariff'
+                              }
+                              onChange={(e) =>
+                                onUpdateRoute(route.id, {
+                                  customsUnionOverride:
+                                    e.target.value === 'auto'
+                                      ? null
+                                      : e.target.value === 'free',
+                                })
+                              }
+                            >
+                              <option value="auto">Auto (0% same realm)</option>
+                              <option value="free">Free Trade / Ruler&apos;s Privilege (0%)</option>
+                              <option value="tariff">Full RR p. 372 Tariff (5%/20%)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {route.waypoints.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            onClick={() => onUpdateRoute(route.id, { waypoints: [] })}
+                          >
+                            Straighten (clear {route.waypoints.length} waypoints)
+                          </button>
+                        )}
+
+                        {flowsActive && filteredFlows.length > 0 && (
+                          <div className="trade-route-flows-box">
+                            <strong>Sub-Module B Active Flows:</strong>
+                            <div className="trade-route-flows-list">
+                              {filteredFlows
+                                .slice()
+                                .sort((a, b) => b.flowStPerMonth - a.flowStPerMonth)
+                                .slice(0, 6)
+                                .map((flow) => (
+                                  <div key={flow.commodityId} className="trade-flow-row">
+                                    <span>
+                                      {COMMODITY_BY_ID[flow.commodityId].shortName}{' '}
+                                      {flow.direction === 'from_to' ? '→' : '←'}
+                                    </span>
+                                    <span className="mono-value">
+                                      {formatVolume(flow.flowStPerMonth)} · margin{' '}
+                                      {flow.netMarginGpPerSt >= 0 ? '+' : ''}
+                                      {flow.netMarginGpPerSt.toFixed(2)} gp/st (frt{' '}
+                                      {flow.freightGpPerSt.toFixed(2)})
+                                    </span>
+                                  </div>
+                                ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Floating bottom bar */}
+      <div id="demographic-overlay-legend" className="overlay-legend-pill territory-class-pill">
+        <strong>Trade Roads:</strong>
+        {isDrawing ? (
+          <>
+            <select
+              id="draw-route-mode-select"
+              aria-label="Drawing route transport mode"
+              className="select-input market-overlay-select"
+              value={draft.mode}
+              onChange={(e) => onChangeDraftMode(e.target.value as TradeRouteMode)}
+            >
+              {TRADE_ROUTE_MODE_CATALOG.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.shortLabel}
+                </option>
+              ))}
+            </select>
+            <span className="trade-draw-hint">
+              {fromDraftSettlement
+                ? `From ${fromDraftSettlement.name} (${draft.waypoints.length} bends) → click map for bends or destination settlement`
+                : 'Click origin settlement on map'}
+            </span>
+            {draft.waypoints.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={onUndoWaypoint}
+              >
+                Undo bend
+              </button>
+            )}
+            <button
+              id="cancel-draw-route-btn"
+              type="button"
+              className="btn btn-xs"
+              onClick={onCancelDrawing}
+            >
+              Cancel
+            </button>
+          </>
+        ) : (
+          <>
+            {TRADE_ROUTE_MODE_CATALOG.map((m) => (
+              <span key={m.id} className="legend-item">
+                <span className="legend-swatch" style={{ background: m.color }} />
+                {m.shortLabel}
+              </span>
+            ))}
+
+            <button
+              id="start-draw-route-btn"
+              type="button"
+              className="btn btn-xs btn-primary"
+              title="Draw a trade road, trail, river, or sea lane between settlements (with optional waypoints)"
+              onClick={() => onStartDrawing(draft.mode)}
+            >
+              + Draw Route
+            </button>
+
+            <button
+              id="open-trade-routes-manager-btn"
+              type="button"
+              className={`btn btn-xs${managerOpen ? ' btn-toggled' : ''}`}
+              onClick={() => setManagerOpen((prev) => !prev)}
+            >
+              Routes ({tradeRoutes.length})
+            </button>
+
+            <select
+              id="trade-route-commodity-filter"
+              aria-label="Highlight commodity trade flows"
+              className="select-input market-overlay-select"
+              value={commodityFilter}
+              onChange={(e) => onChangeCommodityFilter(e.target.value as TradeRoutesCommodityFilter)}
+            >
+              <option value="all">All Routes</option>
+              {COMMODITY_CATALOG.map((c) => (
+                <option key={c.id} value={c.id}>
+                  Flow: {c.shortName}
+                </option>
+              ))}
+            </select>
+
+            {marketRules.dynamicMarketsEnabled && (
+              <button
+                id="toggle-dynamic-trade-flows-btn"
+                type="button"
+                className={`btn btn-xs${marketRules.enableDynamicTradeFlows ? ' btn-toggled' : ''}`}
+                title="Toggle Sub-Module B transport-cost-bounded dynamic trade flows"
+                onClick={() => onToggleDynamicFlows(!marketRules.enableDynamicTradeFlows)}
+              >
+                {marketRules.enableDynamicTradeFlows ? 'Flows: Sub-Mod B ON' : 'Flows: OFF'}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+});

@@ -67,7 +67,7 @@ export function MarketRulesSection({
   return (
     <section className="drawer-section">
       <div className="field-label-row">
-        <h3 className="section-heading">Markets &amp; Trade Rules (Stage 13a)</h3>
+        <h3 className="section-heading">Markets &amp; Trade Rules (Stage 13)</h3>
         <button
           id="market-rules-toggle-btn"
           type="button"
@@ -81,8 +81,9 @@ export function MarketRulesSection({
       {expanded && (
         <div className="fiscal-settings-box">
           <p className="field-hint">
-            Pure ACKS II RAW is always active by default. Provisional dynamic defaults can be
-            reviewed later in <code>PENDING_GM_DECISIONS.md</code> without affecting existing saves.
+            Pure ACKS II RAW is active by default (JJ pp. 201–203 &amp; RR pp. 370–380). Optional
+            C1028 dynamic production, trade flows, and historical transport presets can be toggled
+            below at any time.
           </p>
 
           <label className="toggle-row" htmlFor="market-dynamic-toggle">
@@ -100,9 +101,30 @@ export function MarketRulesSection({
             />
           </label>
 
+          <label className="toggle-row" htmlFor="market-dynamic-trade-flows-toggle">
+            <span>
+              <strong>Enable Sub-Module B Dynamic Trade Flows</strong> (transport-cost-bounded
+              arbitrage along mapped Trade Roads when Dynamic mode is on; off = RAW JJ p. 203
+              equalization)
+            </span>
+            <input
+              id="market-dynamic-trade-flows-toggle"
+              type="checkbox"
+              checked={marketRules.enableDynamicTradeFlows}
+              onChange={(e) =>
+                onChangeMarketRules({
+                  ...marketRules,
+                  enableDynamicTradeFlows: e.target.checked,
+                })
+              }
+            />
+          </label>
+
           <div className="two-col-inputs">
             <div className="field-block">
-              <label htmlFor="market-catchment-mode">Hinterland Catchment</label>
+              <label htmlFor="market-catchment-mode">
+                Dynamic Hinterland Catchment (unused in Pure RAW)
+              </label>
               <select
                 id="market-catchment-mode"
                 className="select-input"
@@ -120,7 +142,7 @@ export function MarketRulesSection({
             </div>
 
             <div className="field-block">
-              <label htmlFor="market-transport-preset">Transport Cost Preset (Stage 13b)</label>
+              <label htmlFor="market-transport-preset">Transport Cost Preset</label>
               <select
                 id="market-transport-preset"
                 className="select-input"
@@ -132,10 +154,10 @@ export function MarketRulesSection({
                   })
                 }
               >
+                <option value="rr_20_5_1">ACKS II RAW 20:5:1 (RR p. 380 · Default)</option>
                 <option value="masschaele_road_anchor_8_4_1">
                   Masschaele Medieval 8:4:1 (Road anchor)
                 </option>
-                <option value="rr_20_5_1">ACKS II RAW 20:5:1 (RR p. 380)</option>
                 <option value="masschaele_river_anchor_8_4_1">
                   Masschaele Medieval 8:4:1 (River anchor)
                 </option>
@@ -158,8 +180,12 @@ export function MarketRulesSection({
                   })
                 }
               >
-                <option value="value_equiv">Value-Equivalent Trade Stones (default)</option>
-                <option value="physical_bulk">Physical Bulk Stones (BtA p. 213 lb/10)</option>
+                <option value="value_equiv">
+                  ACKS II Value-Equivalent Trade Stones (RR p. 374 · Default)
+                </option>
+                <option value="physical_bulk">
+                  Optional Legacy BtA Physical Bulk Stones (BtA p. 213)
+                </option>
               </select>
             </div>
 
@@ -183,19 +209,26 @@ export function MarketRulesSection({
 
           <div className="two-col-inputs">
             <div className="field-block">
-              <label htmlFor="market-price-floor-pct">Price Floor (% of Base Price)</label>
+              <label htmlFor="market-price-floor-pct">
+                Price Floor (% of Base; 0 = Pure RAW unclamped)
+              </label>
               <DraftNumberInput
                 id="market-price-floor-pct"
                 min={0}
                 max={90}
                 step={5}
                 integer
+                commitOnValidLive={false}
                 className="num-input"
-                value={Math.round(marketRules.priceFloorPct * 100)}
+                value={
+                  marketRules.priceFloorPct !== null
+                    ? Math.round(marketRules.priceFloorPct * 100)
+                    : 0
+                }
                 onCommit={(val) =>
                   onChangeMarketRules({
                     ...marketRules,
-                    priceFloorPct: Math.max(0, Math.min(0.9, val / 100)),
+                    priceFloorPct: val <= 0 ? null : Math.max(0.01, Math.min(0.9, val / 100)),
                   })
                 }
               />
@@ -203,7 +236,7 @@ export function MarketRulesSection({
 
             <div className="field-block">
               <label htmlFor="market-price-ceiling-steps">
-                Price Ceiling (steps above base; 0 = unlimited)
+                Price Ceiling (steps above base; 0 = Pure RAW unlimited)
               </label>
               <DraftNumberInput
                 id="market-price-ceiling-steps"
@@ -217,7 +250,7 @@ export function MarketRulesSection({
                 onCommit={(val) =>
                   onChangeMarketRules({
                     ...marketRules,
-                    priceCeilingSteps: val <= 0 ? null : Math.max(4, Math.min(30, val)),
+                    priceCeilingSteps: val <= 0 ? null : Math.max(1, Math.min(30, val)),
                   })
                 }
               />
@@ -434,6 +467,9 @@ export function SettlementMarketSection({
               {evaluation.catchment.assignedRuralFamilies.toLocaleString()} rural fam
               {evaluation.catchment.assignedMineCount > 0
                 ? ` · ${evaluation.catchment.assignedMineCount} mine${evaluation.catchment.assignedMineCount === 1 ? '' : 's'}`
+                : ''}
+              {evaluation.connectedRouteIds.length > 0
+                ? ` · ${evaluation.connectedRouteIds.length} trade route${evaluation.connectedRouteIds.length === 1 ? '' : 's'}`
                 : ''}
             </span>
             {evaluation.catchment.excessSmelterFtEquiv > 0 && (

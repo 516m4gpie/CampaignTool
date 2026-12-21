@@ -94,6 +94,8 @@ import {
 import { detectSettlementsFromMapImage } from './geometry/settlementDetector';
 import {
   MIN_SCREEN_HEX_PX_FOR_GRID,
+  type TradeRouteRenderItem,
+  type TradeRoutesRenderState,
   type WorldEntityRef,
 } from './map/canvasRenderer';
 import {
@@ -130,12 +132,23 @@ import {
   MarketOverlayBar,
   type MarketOverlayMetric,
 } from './components/MarketControls';
+import {
+  TradeRoutesOverlayBar,
+  type TradeRouteDraftState,
+  type TradeRoutesCommodityFilter,
+} from './components/TradeRoutesControls';
 import { TerritoryClassificationOverlayBar } from './components/TerritoryClassificationControls';
 import {
   createDefaultMarketRules,
+  createDefaultTradeRouteRecord,
   sanitizeMarketRules,
+  sanitizeTradeRoutes,
   setDynamicProduction,
+  TRADE_ROUTE_MODE_BY_ID,
   type MarketRulesConfig,
+  type TradeRouteMode,
+  type TradeRouteRecord,
+  type TradeRouteWaypoint,
 } from './simulation/marketTypes';
 import {
   evaluateCampaignMarkets,
@@ -315,12 +328,24 @@ export function App() {
       mines: initialCampaign.mines,
       miningRules: initialCampaign.miningRules,
       marketRules: sanitizeMarketRules(initialCampaign.marketRules),
+      tradeRoutes: sanitizeTradeRoutes(
+        initialCampaign.tradeRoutes,
+        new Set(initialCampaign.settlements.map((s) => s.id)),
+      ),
       campaignClock: initialCampaign.campaignClock,
     }),
   );
 
   const [marketOverlayMetric, setMarketOverlayMetric] =
     useState<MarketOverlayMetric>('market_class');
+  const [selectedTradeRouteId, setSelectedTradeRouteId] = useState<string | null>(null);
+  const [tradeRouteCommodityFilter, setTradeRouteCommodityFilter] =
+    useState<TradeRoutesCommodityFilter>('all');
+  const [tradeRouteDraft, setTradeRouteDraft] = useState<TradeRouteDraftState>({
+    mode: 'road',
+    fromSettlementId: null,
+    waypoints: [],
+  });
 
   const {
     task, switchTask, overlayMode, setOverlayMode,
@@ -403,6 +428,7 @@ export function App() {
   const mines = world.mines;
   const miningRules = world.miningRules;
   const marketRules = world.marketRules;
+  const tradeRoutes = world.tradeRoutes;
   const campaignClock = world.campaignClock;
 
   const mapRefMatch = useMemo(
@@ -423,6 +449,21 @@ export function App() {
       setInteractionMode('select');
     }
   }, [activeDomain, interactionMode]);
+
+  // Trade routes are strictly visible only in Trade Roads mode; leave draw mode on exit.
+  useEffect(() => {
+    if (overlayMode !== 'trade_routes') {
+      if (interactionMode === 'draw-trade-route') {
+        setInteractionMode('select');
+      }
+      setSelectedTradeRouteId(null);
+      setTradeRouteDraft((prev) =>
+        prev.fromSettlementId || prev.waypoints.length > 0
+          ? { ...prev, fromSettlementId: null, waypoints: [] }
+          : prev,
+      );
+    }
+  }, [overlayMode, interactionMode]);
 
   const domainGeometries = useMemo(
     () =>
@@ -844,7 +885,25 @@ export function App() {
     calibration,
   ]);
 
-  const needsMarkets = overlayMode === 'market_dm' || panel === 'settlements' || panel === 'inspector';
+  const sovereignBySettlementId = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const [settlementId, info] of settlementIndex.entries()) {
+      const owning = info.owningDomain;
+      if (!owning) {
+        map.set(settlementId, null);
+      } else {
+        const sov = feudalRealmNetwork.byDomainId.get(owning.id)?.sovereignDomainId ?? owning.id;
+        map.set(settlementId, sov);
+      }
+    }
+    return map;
+  }, [settlementIndex, feudalRealmNetwork]);
+
+  const needsMarkets =
+    overlayMode === 'market_dm' ||
+    overlayMode === 'trade_routes' ||
+    panel === 'settlements' ||
+    panel === 'inspector';
   const campaignMarkets = useMemo(() => {
     if (!needsMarkets) return null;
     return evaluateCampaignMarkets({
@@ -857,6 +916,8 @@ export function App() {
       calibration,
       marketRules,
       miningRules,
+      tradeRoutes,
+      sovereignBySettlementId,
     });
   }, [
     needsMarkets,
@@ -869,6 +930,90 @@ export function App() {
     calibration,
     marketRules,
     miningRules,
+    tradeRoutes,
+    sovereignBySettlementId,
+  ]);
+
+  // Trade routes are rendered strictly in Trade Roads overlay mode (never in other modes).
+  const tradeRoutesRender = useMemo<TradeRoutesRenderState | null>(() => {
+    if (overlayMode !== 'trade_routes' || !campaignMarkets) return null;
+    const settlementById = new Map(settlements.map((s) => [s.id, s]));
+    const flowsActive = Boolean(
+      marketRules.dynamicMarketsEnabled && marketRules.enableDynamicTradeFlows,
+    );
+    const routes: TradeRouteRenderItem[] = [];
+    for (const route of tradeRoutes) {
+      const ev = campaignMarkets.tradeRoutesById.get(route.id);
+      if (!ev || ev.polyline.length < 2) continue;
+      let dimmed = false;
+      let flowDirection: 'from_to' | 'to_from' | null = null;
+      let label = `${ev.validation.distanceMiles.toFixed(0)} mi`;
+
+      if (ev.validation.status === 'closed') {
+        label = 'Closed';
+      } else if (ev.validation.status === 'out_of_range') {
+        label = `${ev.validation.distanceMiles.toFixed(0)}>${ev.validation.bindingRangeMiles} mi`;
+      } else if (flowsActive && tradeRouteCommodityFilter !== 'all') {
+        const match = ev.activeFlows.find(
+          (f) => f.commodityId === tradeRouteCommodityFilter && f.flowStPerMonth > 0.05,
+        );
+        if (match) {
+          flowDirection = match.direction;
+          const vol =
+            match.flowStPerMonth >= 1000
+              ? `${(match.flowStPerMonth / 1000).toFixed(1)}k`
+              : `${Math.round(match.flowStPerMonth)}`;
+          label = `${vol} st/mo`;
+        } else {
+          dimmed = true;
+        }
+      } else if (flowsActive && ev.totalVolumeStPerMonth > 0.1) {
+        const top = ev.activeFlows[0];
+        if (top) flowDirection = top.direction;
+        const vol =
+          ev.totalVolumeStPerMonth >= 1000
+            ? `${(ev.totalVolumeStPerMonth / 1000).toFixed(1)}k`
+            : `${Math.round(ev.totalVolumeStPerMonth)}`;
+        label = `${ev.validation.distanceMiles.toFixed(0)} mi · ${vol} st`;
+      } else if ((ev.rawEqualization?.shiftedCommodities ?? 0) > 0) {
+        label = `${ev.validation.distanceMiles.toFixed(0)} mi · ${ev.rawEqualization!.shiftedCommodities} DM`;
+      }
+
+      routes.push({
+        id: route.id,
+        mode: route.mode,
+        polyline: ev.polyline,
+        status: ev.validation.status,
+        selected: selectedTradeRouteId === route.id,
+        dimmed,
+        flowDirection,
+        label,
+      });
+    }
+
+    let draft: TradeRoutesRenderState['draft'] = null;
+    if (interactionMode === 'draw-trade-route' && tradeRouteDraft.fromSettlementId) {
+      const origin = settlementById.get(tradeRouteDraft.fromSettlementId);
+      if (origin) {
+        draft = {
+          mode: tradeRouteDraft.mode,
+          points: [{ x: origin.x, y: origin.y }, ...tradeRouteDraft.waypoints],
+        };
+      }
+    }
+
+    return { routes, draft };
+  }, [
+    overlayMode,
+    settlements,
+    tradeRoutes,
+    campaignMarkets,
+    marketRules.dynamicMarketsEnabled,
+    marketRules.enableDynamicTradeFlows,
+    tradeRouteCommodityFilter,
+    selectedTradeRouteId,
+    interactionMode,
+    tradeRouteDraft,
   ]);
 
   const sampleOverlayMarket = useMemo(() => {
@@ -1057,6 +1202,7 @@ export function App() {
       mines,
       miningRules,
       marketRules,
+      tradeRoutes,
       campaignClock,
       simulationRules,
     };
@@ -1078,6 +1224,7 @@ export function App() {
     mines,
     miningRules,
     marketRules,
+    tradeRoutes,
     campaignClock,
     simulationRules,
   ]);
@@ -1334,6 +1481,10 @@ export function App() {
             mines: loaded.mines,
             miningRules: loaded.miningRules,
             marketRules: sanitizeMarketRules(loaded.marketRules),
+            tradeRoutes: sanitizeTradeRoutes(
+              loaded.tradeRoutes,
+              new Set(loaded.settlements.map((s) => s.id)),
+            ),
             campaignClock: loaded.campaignClock,
           }),
         );
@@ -1341,6 +1492,8 @@ export function App() {
         setActiveRulerId(loaded.rulers[0]?.id ?? null);
         setSelectedHexKeys(new Set());
         setSelectedEntity(null);
+        setSelectedTradeRouteId(null);
+        setTradeRouteDraft({ mode: 'road', fromSettlementId: null, waypoints: [] });
         setInteractionMode('select');
 
         const counts = countEditedHexesAcrossLayers({
@@ -1414,6 +1567,7 @@ export function App() {
         mines: [],
         miningRules: createDefaultMiningRules(),
         marketRules: createDefaultMarketRules(),
+        tradeRoutes: [],
         campaignClock: createDefaultCampaignClockState(),
       }),
     );
@@ -1421,6 +1575,8 @@ export function App() {
     setActiveRulerId(null);
     setSelectedHexKeys(new Set());
     setSelectedEntity(null);
+    setSelectedTradeRouteId(null);
+    setTradeRouteDraft({ mode: 'road', fromSettlementId: null, waypoints: [] });
     setInteractionMode('select');
     setStatusToast('Cleared campaign hexes, domains, rulers, settlements, mines, and features.');
   }, [beginCampaignSession, adoptCurrentMap, mapImage.source, mapImage.name, mapImage.width, mapImage.height]);
@@ -1925,6 +2081,103 @@ export function App() {
     );
   }, []);
 
+  const handleCreateTradeRoute = useCallback(
+    (params: {
+      fromSettlementId: string;
+      toSettlementId: string;
+      mode: TradeRouteMode;
+      waypoints?: TradeRouteWaypoint[];
+    }) => {
+      const { fromSettlementId, toSettlementId, mode, waypoints = [] } = params;
+      if (!fromSettlementId || !toSettlementId || fromSettlementId === toSettlementId) return;
+      const fromS = settlements.find((s) => s.id === fromSettlementId);
+      const toS = settlements.find((s) => s.id === toSettlementId);
+      if (!fromS || !toS) return;
+      const newId = createStableId('trt');
+      const created = createDefaultTradeRouteRecord({
+        id: newId,
+        fromSettlementId,
+        toSettlementId,
+        mode,
+        waypoints,
+      });
+      setWorldHistory((prev) =>
+        pushHistoryState(prev, {
+          ...prev.present,
+          tradeRoutes: [...prev.present.tradeRoutes, created],
+          campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+            category: 'settlement',
+            title: `Trade ${TRADE_ROUTE_MODE_BY_ID[mode].label.toLowerCase()} added: ${fromS.name} ↔ ${toS.name}`,
+          }),
+        }),
+      );
+      setSelectedTradeRouteId(newId);
+      setStatusToast(
+        `Added ${TRADE_ROUTE_MODE_BY_ID[mode].label} trade route: ${fromS.name} ↔ ${toS.name}.`,
+      );
+    },
+    [settlements],
+  );
+
+  const handleUpdateTradeRoute = useCallback(
+    (routeId: string, patch: Partial<TradeRouteRecord>) => {
+      setWorldHistory((prev) => {
+        const existing = prev.present.tradeRoutes.find((r) => r.id === routeId);
+        if (!existing) return prev;
+        const nextRoute: TradeRouteRecord = { ...existing, ...patch };
+        return pushHistoryState(prev, {
+          ...prev.present,
+          tradeRoutes: prev.present.tradeRoutes.map((r) => (r.id === routeId ? nextRoute : r)),
+        });
+      });
+    },
+    [],
+  );
+
+  const handleDeleteTradeRoute = useCallback((routeId: string) => {
+    setWorldHistory((prev) => {
+      const existing = prev.present.tradeRoutes.find((r) => r.id === routeId);
+      if (!existing) return prev;
+      return pushHistoryState(prev, {
+        ...prev.present,
+        tradeRoutes: prev.present.tradeRoutes.filter((r) => r.id !== routeId),
+      });
+    });
+    setSelectedTradeRouteId((curr) => (curr === routeId ? null : curr));
+  }, []);
+
+  const handleFocusTradeRoute = useCallback(
+    (routeId: string) => {
+      const ev = campaignMarkets?.tradeRoutesById.get(routeId);
+      if (!ev || ev.polyline.length < 2) return;
+      const midIdx = Math.floor(ev.polyline.length / 2);
+      const a = ev.polyline[Math.max(0, midIdx - 1)]!;
+      const b = ev.polyline[midIdx]!;
+      viewportRef.current?.focusImagePoint({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 0.72);
+      setSelectedTradeRouteId(routeId);
+    },
+    [campaignMarkets],
+  );
+
+  const handleStartDrawTradeRoute = useCallback((mode: TradeRouteMode) => {
+    viewportRef.current?.cancelGesture();
+    setTradeRouteDraft({ mode, fromSettlementId: null, waypoints: [] });
+    setInteractionMode('draw-trade-route');
+    setShowSettlements(true);
+  }, []);
+
+  const handleCancelDrawTradeRoute = useCallback(() => {
+    setTradeRouteDraft((prev) => ({ ...prev, fromSettlementId: null, waypoints: [] }));
+    setInteractionMode('select');
+  }, []);
+
+  const handleUndoTradeRouteWaypoint = useCallback(() => {
+    setTradeRouteDraft((prev) => ({
+      ...prev,
+      waypoints: prev.waypoints.slice(0, -1),
+    }));
+  }, []);
+
   const handleChangePoliticsRules = useCallback((nextRules: PoliticsRulesConfig) => {
     setWorldHistory((prev) =>
       pushHistoryState(prev, {
@@ -2289,6 +2542,13 @@ export function App() {
     viewportRef.current?.cancelGesture();
     setInteractionMode(mode);
     setCalibrationPoints({ pointA: null, pointB: null });
+    if (mode !== 'draw-trade-route') {
+      setTradeRouteDraft((prev) =>
+        prev.fromSettlementId || prev.waypoints.length > 0
+          ? { ...prev, fromSettlementId: null, waypoints: [] }
+          : prev,
+      );
+    }
   }, []);
 
   const inspectMarker = useCallback((entity: WorldEntityRef, coord: AxialCoord) => {
@@ -2300,10 +2560,47 @@ export function App() {
 
   const handleEntityClick = useCallback(
     (entity: WorldEntityRef) => {
+      if (interactionMode === 'draw-trade-route') {
+        if (entity.kind !== 'settlement') return;
+        if (!tradeRouteDraft.fromSettlementId) {
+          setTradeRouteDraft((prev) => ({
+            ...prev,
+            fromSettlementId: entity.id,
+            waypoints: [],
+          }));
+          const origin = settlements.find((s) => s.id === entity.id);
+          if (origin) {
+            setStatusToast(
+              `Route origin: ${origin.name}. Click map for waypoints or click destination settlement.`,
+            );
+          }
+          return;
+        }
+        if (entity.id === tradeRouteDraft.fromSettlementId) return;
+        handleCreateTradeRoute({
+          fromSettlementId: tradeRouteDraft.fromSettlementId,
+          toSettlementId: entity.id,
+          mode: tradeRouteDraft.mode,
+          waypoints: tradeRouteDraft.waypoints,
+        });
+        setTradeRouteDraft((prev) => ({ ...prev, fromSettlementId: null, waypoints: [] }));
+        setInteractionMode('select');
+        return;
+      }
       const match = findMarker(entity);
       if (match) inspectMarker(entity, getEntityHexCoord(match, hexGridConfig, activeResolution, calibration));
     },
-    [findMarker, inspectMarker, hexGridConfig, activeResolution, calibration],
+    [
+      interactionMode,
+      tradeRouteDraft,
+      settlements,
+      handleCreateTradeRoute,
+      findMarker,
+      inspectMarker,
+      hexGridConfig,
+      activeResolution,
+      calibration,
+    ],
   );
 
   const handleFocusEntity = useCallback(
@@ -2534,6 +2831,9 @@ export function App() {
               ? { ...m, linkedSettlementId: null }
               : m,
           ),
+          tradeRoutes: prev.present.tradeRoutes.filter(
+            (r) => !removedIds.has(r.fromSettlementId) && !removedIds.has(r.toSettlementId),
+          ),
           campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
             category: 'settlement',
             title:
@@ -2603,6 +2903,9 @@ export function App() {
           ),
           mines: prev.present.mines.map((m) =>
             m.linkedSettlementId === id ? { ...m, linkedSettlementId: null } : m,
+          ),
+          tradeRoutes: prev.present.tradeRoutes.filter(
+            (r) => r.fromSettlementId !== id && r.toSettlementId !== id,
           ),
           campaignClock: existing
             ? withCampaignAutoEvent(prev.present.campaignClock, {
@@ -3728,10 +4031,23 @@ export function App() {
         setStatusToast(
           `Placed ${created.name} at ${activeResolution}-mi Hex ${formatHexCoord(coord)}.`,
         );
+        return;
+      }
+
+      if (interactionMode === 'draw-trade-route' && tradeRouteDraft.fromSettlementId) {
+        const pt: TradeRouteWaypoint = {
+          x: Math.round(imagePoint.x * 10) / 10,
+          y: Math.round(imagePoint.y * 10) / 10,
+        };
+        setTradeRouteDraft((prev) => ({
+          ...prev,
+          waypoints: [...prev.waypoints, pt],
+        }));
       }
     },
     [
       interactionMode,
+      tradeRouteDraft.fromSettlementId,
       handleUpdateGridConfig,
       handlePlaceEntity,
       createSettlementRecordAtPoint,
@@ -3746,6 +4062,11 @@ export function App() {
     if (interactionMode !== 'select') {
       setInteractionMode('select');
       setCalibrationPoints({ pointA: null, pointB: null });
+      setTradeRouteDraft((prev) =>
+        prev.fromSettlementId || prev.waypoints.length > 0
+          ? { ...prev, fromSettlementId: null, waypoints: [] }
+          : prev,
+      );
     } else if (selectedHexKeys.size > 0 || selectedEntity !== null) {
       setSelectedHexKeys(new Set());
       setSelectedEntity(null);
@@ -3939,6 +4260,7 @@ export function App() {
           sampleOverlayTerritoryClassification={sampleOverlayTerritoryClassification}
           sampleOverlayMarket={sampleOverlayMarket}
           settlementMarketBadges={settlementMarketBadges}
+          tradeRoutesRender={tradeRoutesRender}
           interactionMode={interactionMode}
           calibrationPoints={calibrationPoints}
           onScaleChange={setScale}
@@ -3986,6 +4308,35 @@ export function App() {
             onToggleDynamicMarkets={(enabled) =>
               handleChangeMarketRules(setDynamicProduction(marketRules, enabled))
             }
+          />
+        )}
+
+        {overlayMode === 'trade_routes' && campaignMarkets && (
+          <TradeRoutesOverlayBar
+            settlements={settlements}
+            tradeRoutes={tradeRoutes}
+            evaluationsById={campaignMarkets.tradeRoutesById}
+            marketRules={marketRules}
+            isDrawing={interactionMode === 'draw-trade-route'}
+            draft={tradeRouteDraft}
+            selectedRouteId={selectedTradeRouteId}
+            commodityFilter={tradeRouteCommodityFilter}
+            onChangeCommodityFilter={setTradeRouteCommodityFilter}
+            onSelectRoute={setSelectedTradeRouteId}
+            onStartDrawing={handleStartDrawTradeRoute}
+            onChangeDraftMode={(mode) => setTradeRouteDraft((prev) => ({ ...prev, mode }))}
+            onUndoWaypoint={handleUndoTradeRouteWaypoint}
+            onCancelDrawing={handleCancelDrawTradeRoute}
+            onCreateQuickRoute={(params) => handleCreateTradeRoute(params)}
+            onUpdateRoute={handleUpdateTradeRoute}
+            onDeleteRoute={handleDeleteTradeRoute}
+            onToggleDynamicFlows={(enabled) =>
+              handleChangeMarketRules({
+                ...marketRules,
+                enableDynamicTradeFlows: enabled,
+              })
+            }
+            onFocusRoute={handleFocusTradeRoute}
           />
         )}
 
@@ -4142,13 +4493,17 @@ export function App() {
                           ? 'Place Geographical Feature: Click any location on the map to place a feature marker.'
                           : interactionMode === 'place-mine'
                             ? 'Place Mine / Quarry: Click any location on the map to place a mine or quarry marker.'
-                            : interactionMode === 'pick-origin'
-                            ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
-                            : !calibrationPoints.pointA
-                              ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
-                              : !calibrationPoints.pointB
-                                ? 'Scale Calibration: Click Point B of the known distance.'
-                                : 'Scale Calibration: Enter known miles in the Scale panel and click Apply.'}
+                            : interactionMode === 'draw-trade-route'
+                              ? !tradeRouteDraft.fromSettlementId
+                                ? `Draw Trade ${TRADE_ROUTE_MODE_BY_ID[tradeRouteDraft.mode].label}: Click the origin settlement on the map.`
+                                : `Draw Trade ${TRADE_ROUTE_MODE_BY_ID[tradeRouteDraft.mode].label}: Click empty map to add waypoints (${tradeRouteDraft.waypoints.length}), or click destination settlement to finish.`
+                              : interactionMode === 'pick-origin'
+                                ? 'Pick Origin Mode: Click the center of hex (0, 0) on the map. Drag still pans.'
+                                : !calibrationPoints.pointA
+                                  ? 'Scale Calibration: Click Point A of a known distance. Drag still pans.'
+                                  : !calibrationPoints.pointB
+                                    ? 'Scale Calibration: Click Point B of the known distance.'
+                                    : 'Scale Calibration: Enter known miles in the Scale panel and click Apply.'}
             </span>
             {isBrushActive && (
               <button

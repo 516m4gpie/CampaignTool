@@ -24,7 +24,11 @@ import {
   type RaceComposition,
 } from '../simulation/demographicTypes';
 import type { MineRecord, MiningRulesConfig } from '../simulation/miningTypes';
-import type { MarketRulesConfig, SettlementMarketData } from '../simulation/marketTypes';
+import type {
+  MarketRulesConfig,
+  SettlementMarketData,
+  TradeRouteRecord,
+} from '../simulation/marketTypes';
 import type { CampaignClockState } from './campaignClock';
 
 // ---------------------------------------------------------------------------
@@ -907,11 +911,12 @@ export interface CampaignWorldState {
   mines: MineRecord[];
   miningRules: MiningRulesConfig;
   marketRules: MarketRulesConfig;
+  tradeRoutes: TradeRouteRecord[];
   campaignClock: CampaignClockState;
 }
 
 export function createStableId(
-  prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr' | 'evt' | 'snp',
+  prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr' | 'evt' | 'snp' | 'trt',
 ): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return `${prefix}-${globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;

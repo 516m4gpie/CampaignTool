@@ -54,7 +54,21 @@ import {
   type MarketClassCharacteristics,
   type MarketRulesConfig,
   type SettlementAgeBand,
+  type TradeRouteRecord,
+  type TradeRouteWaypoint,
 } from './marketTypes';
+import {
+  applyRawTradeRouteEqualization,
+  computeDynamicTradeFlows,
+  computeTradeRouteDistanceMiles,
+  computeTradeRoutePolyline,
+  evaluateTradeRouteValidation,
+  type DynamicTradeFlowSettlementInput,
+  type RawEqualizationRouteSummary,
+  type TradeRouteCommodityFlow,
+  type TradeRouteEndpointInfo,
+  type TradeRouteValidation,
+} from './tradeRoutes';
 
 // ---------------------------------------------------------------------------
 // 1. Helpers: Banker's Rounding, Market Impact & Price Engine (RR pp. 41, 374-376)
@@ -180,7 +194,7 @@ export interface CommodityPriceBreakdown {
   vagarySteps: number;
   totalSteps: number;
   unclampedPriceGp: number;
-  priceFloorGp: number;
+  priceFloorGp: number | null;
   priceCeilingGp: number | null;
   finalPriceGp: number;
   clampedByFloor: boolean;
@@ -189,7 +203,8 @@ export interface CommodityPriceBreakdown {
 }
 
 /**
- * Computes ACKS II commodity price (RR p. 375) with software price floor/ceiling safeguards.
+ * Computes ACKS II commodity price (RR p. 375) with optional software price floor/ceiling safeguards.
+ * Pure RAW defaults leave both priceFloorPct and priceCeilingSteps null (unclamped).
  * When `roll4d4Minus10` is omitted, defaults to 0 (expected baseline market price for that DM).
  */
 export function computeCommodityPrice(params: {
@@ -214,9 +229,10 @@ export function computeCommodityPrice(params: {
   const totalSteps =
     roll + params.dm + classStep + grainSeasonStep + steadyRouteStep + vagarySteps;
   const unclampedPriceGp = roundGp(meta.basePriceGp + totalSteps * meta.priceStepGp);
-  const priceFloorGp = roundGp(
-    Math.max(meta.priceStepGp, rules.priceFloorPct * meta.basePriceGp),
-  );
+  const priceFloorGp =
+    rules.priceFloorPct !== null
+      ? roundGp(Math.max(meta.priceStepGp, rules.priceFloorPct * meta.basePriceGp))
+      : null;
   const priceCeilingGp =
     rules.priceCeilingSteps !== null
       ? roundGp(meta.basePriceGp + rules.priceCeilingSteps * meta.priceStepGp)
@@ -226,7 +242,7 @@ export function computeCommodityPrice(params: {
   let clampedByFloor = false;
   let clampedByCeiling = false;
 
-  if (finalPriceGp < priceFloorGp) {
+  if (priceFloorGp !== null && finalPriceGp < priceFloorGp) {
     finalPriceGp = priceFloorGp;
     clampedByFloor = true;
   } else if (priceCeilingGp !== null && finalPriceGp > priceCeilingGp) {
@@ -443,7 +459,8 @@ export function generateRawSettlementDms(params: {
       row[biome] +
       row[elevation];
     // JJ p. 201: "drop fractions" toward zero
-    const envMod = Math.trunc(envRawSum);
+    const envModRaw = Math.trunc(envRawSum);
+    const envMod = envModRaw === 0 ? 0 : envModRaw;
     const racialMod =
       racialProfile === 'dwarf'
         ? (JJ_P202_DWARF_DM[id] ?? 0)
@@ -1197,6 +1214,11 @@ export function computeDynamicSettlementProduction(params: {
 
 export interface CommodityMarketEvaluation {
   commodityId: CommodityId;
+  /** Pre-trade-route RAW DM (JJ pp. 201-202). */
+  preTradeRawDm: number;
+  /** JJ p. 203 Trade Route Equalization delta applied in RAW mode. */
+  rawTradeEqualizationDelta: number;
+  /** Post-equalization RAW DM (JJ pp. 201-203). */
   rawDm: number;
   rawBreakdown: RawCommodityDmBreakdown;
   dynamicDm: number | null;
@@ -1208,9 +1230,22 @@ export interface CommodityMarketEvaluation {
   gemsDmGatedUnavailable: boolean;
   monthlySupplySt: number | null;
   monthlyDemandSt: number | null;
+  /** Signed monthly trade inflow (+) / outflow (-) from Sub-Module B when active (0 otherwise). */
+  netTradeFlowSt: number;
   supplyDemandRatio: number | null;
   physicalMiningSt: number;
   formulaSummary: string;
+}
+
+export interface TradeRouteEvaluation {
+  route: TradeRouteRecord;
+  fromSettlementName: string;
+  toSettlementName: string;
+  polyline: TradeRouteWaypoint[];
+  validation: TradeRouteValidation;
+  rawEqualization: RawEqualizationRouteSummary | null;
+  activeFlows: TradeRouteCommodityFlow[];
+  totalVolumeStPerMonth: number;
 }
 
 export interface SettlementMarketEvaluation {
@@ -1221,6 +1256,7 @@ export interface SettlementMarketEvaluation {
   hasActiveMarket: boolean;
   marketClassDetails: MarketClassCharacteristics;
   activeMode: 'raw' | 'dynamic_production';
+  connectedRouteIds: string[];
   rawEnv: {
     ageBand: SettlementAgeBand;
     waterSource: JjWaterSource;
@@ -1259,13 +1295,14 @@ export interface CampaignMarketsEvaluation {
   mode: 'raw' | 'dynamic_production';
   bySettlementId: Map<string, SettlementMarketEvaluation>;
   catchmentByHex6MiKey: Map<string, HexCatchmentAssignment>;
+  tradeRoutesById: Map<string, TradeRouteEvaluation>;
 }
 
 /**
- * Evaluates all settlement markets across the campaign in one deterministic pass.
- * Pure ACKS II RAW mode when `rules.dynamicMarketsEnabled` is false (default);
- * adds Sub-Module A hinterland & Stage 9 mining production bridge when enabled.
- * Strictly read-only: never mutates Stage 10 domain ledgers.
+ * Evaluates all settlement markets and trade routes across the campaign in one deterministic pass.
+ * Pure ACKS II RAW mode (JJ pp. 201-203 incl. Trade Route Equalization) when `rules.dynamicMarketsEnabled`
+ * is false (default); adds Sub-Module A hinterland/mining production bridge and optional Sub-Module B
+ * transport-cost-bounded trade flows when enabled. Strictly read-only: never mutates Stage 10 ledgers.
  */
 export function evaluateCampaignMarkets(params: {
   settlements: readonly SettlementRecord[];
@@ -1277,10 +1314,14 @@ export function evaluateCampaignMarkets(params: {
   calibration: ScaleCalibration;
   marketRules?: MarketRulesConfig;
   miningRules?: MiningRulesConfig;
+  tradeRoutes?: readonly TradeRouteRecord[];
+  sovereignBySettlementId?: ReadonlyMap<string, string | null>;
 }): CampaignMarketsEvaluation {
   const rules = sanitizeMarketRules(params.marketRules);
   const miningRules = params.miningRules ?? DEFAULT_MINING_RULES;
+  const tradeRoutes = params.tradeRoutes ?? [];
   const useDynamic = usesDynamicProduction(rules);
+  const useDynamicTradeFlows = Boolean(useDynamic && rules.enableDynamicTradeFlows);
   const grid = gridConfigForResolution(params.baseConfig, 6);
   const featureIndex =
     params.featureIndex ?? createHexFeatureIndex(params.features, grid, params.calibration);
@@ -1345,6 +1386,42 @@ export function evaluateCampaignMarkets(params: {
     };
   });
 
+  const settlementById = new Map<string, SettlementRecord>(
+    params.settlements.map((s) => [s.id, s]),
+  );
+  const endpointsById = new Map<string, TradeRouteEndpointInfo>(
+    prepared.map((p) => [
+      p.settlement.id,
+      {
+        settlementId: p.settlement.id,
+        settlementName: p.settlement.name,
+        marketClass: p.effectiveMarketClass,
+        urbanFamilies: p.settlement.urbanFamilies,
+        hasActiveMarket: p.hasActiveMarket,
+        sovereignDomainId: params.sovereignBySettlementId?.get(p.settlement.id) ?? null,
+      },
+    ]),
+  );
+
+  // Validate all Stage 13b mapped trade routes against JJ p. 203 Range of Trade
+  const validationsByRouteId = new Map<string, TradeRouteValidation>();
+  const polylinesByRouteId = new Map<string, TradeRouteWaypoint[]>();
+  const connectedRoutesBySettlementId = new Map<string, string[]>();
+  for (const p of prepared) connectedRoutesBySettlementId.set(p.settlement.id, []);
+
+  for (const route of tradeRoutes) {
+    const from = endpointsById.get(route.fromSettlementId);
+    const to = endpointsById.get(route.toSettlementId);
+    if (!from || !to) continue;
+    const polyline = computeTradeRoutePolyline(route, settlementById);
+    const distanceMiles = computeTradeRouteDistanceMiles(route, settlementById, pxPerMile);
+    const validation = evaluateTradeRouteValidation({ route, from, to, distanceMiles });
+    validationsByRouteId.set(route.id, validation);
+    polylinesByRouteId.set(route.id, polyline);
+    connectedRoutesBySettlementId.get(route.fromSettlementId)!.push(route.id);
+    connectedRoutesBySettlementId.get(route.toSettlementId)!.push(route.id);
+  }
+
   const activeMarkets = prepared.filter((p) => p.hasActiveMarket);
   // docs/MARKETS_AND_DYNAMIC_TRADE.md §4.2 A2: regional hinterlands & unlinked mines route to
   // populated market settlements (>= 75 urban families) so 0-family fortified keeps never swallow production.
@@ -1399,7 +1476,6 @@ export function evaluateCampaignMarkets(params: {
         hex.terrain === 'dense_forest' ||
         hex.terrain === 'jungle';
       const effectiveLv = useDynamic && ruralFamilies > 0 ? getHexLv(coord) : 6;
-
       const resolvedTerrain: TerrainType =
         hex.terrain ?? (hex.civilized ? 'farmland' : 'plains');
 
@@ -1473,24 +1549,33 @@ export function evaluateCampaignMarkets(params: {
     }
   }
 
-  // Evaluate each settlement
-  const bySettlementId = new Map<string, SettlementMarketEvaluation>();
+  // Pass 1: Pre-trade RAW DMs (JJ pp. 201-202) and Pre-trade Dynamic Production (Sub-Module A)
+  const rawResultBySettlementId = new Map<string, RawSettlementDmResult>();
+  const preTradeRawDms = new Map<string, Record<CommodityId, number>>();
+  const dynamicResultBySettlementId = new Map<string, DynamicProductionResult | null>();
+  const dynamicFlowInputs = new Map<string, DynamicTradeFlowSettlementInput>();
 
   for (const p of prepared) {
-    const { settlement, hostHex, effectiveMarketClass, hasActiveMarket, effectiveLv } = p;
+    const { settlement, hostHex, effectiveMarketClass, effectiveLv } = p;
     const rawResult = generateRawSettlementDms({
       settlement,
       hostHex,
       effectiveLv,
       campaignSeed: rules.marketSeed,
     });
+    rawResultBySettlementId.set(settlement.id, rawResult);
+    const preDms = {} as Record<CommodityId, number>;
+    for (const id of COMMODITY_IDS) preDms[id] = rawResult.byCommodity[id].total;
+    preTradeRawDms.set(settlement.id, preDms);
 
     const assignedHexes = hexesBySettlementId.get(settlement.id) ?? [];
     const assignedMines = minesBySettlementId.get(settlement.id) ?? [];
-
-    // Check whether this settlement has another active market within mutual trade range (for ambient isolation)
+    const hasValidMappedRoute = (connectedRoutesBySettlementId.get(settlement.id) ?? []).some(
+      (rId) => validationsByRouteId.get(rId)?.status === 'valid',
+    );
     const isIsolated =
       useDynamic &&
+      !hasValidMappedRoute &&
       !activeMarkets.some((other) => {
         if (other.settlement.id === settlement.id) return false;
         const distMi =
@@ -1518,6 +1603,110 @@ export function evaluateCampaignMarkets(params: {
         })
       : null;
 
+    dynamicResultBySettlementId.set(settlement.id, dynamicResult);
+    if (dynamicResult && settlement.urbanFamilies > 0) {
+      dynamicFlowInputs.set(settlement.id, {
+        settlementId: settlement.id,
+        marketClass: effectiveMarketClass,
+        supplySt: dynamicResult.supplySt,
+        demandSt: dynamicResult.demandSt,
+        physicalMiningSt: dynamicResult.physicalMiningSt,
+      });
+    }
+  }
+
+  // Pass 2: Pure ACKS II RAW Trade Route Equalization (JJ p. 203)
+  const rawEqualization = applyRawTradeRouteEqualization({
+    endpointsById,
+    preTradeRawDms,
+    routes: tradeRoutes,
+    validationsByRouteId,
+  });
+
+  // Pass 3: Optional Sub-Module B Transport-Cost-Bounded Dynamic Trade Flows
+  const dynamicTradeFlows = useDynamicTradeFlows
+    ? computeDynamicTradeFlows({
+        settlements: dynamicFlowInputs,
+        routes: tradeRoutes,
+        validationsByRouteId,
+        rules,
+      })
+    : null;
+
+  // Build unified TradeRouteEvaluation map
+  const tradeRoutesById = new Map<string, TradeRouteEvaluation>();
+  for (const route of tradeRoutes) {
+    const validation = validationsByRouteId.get(route.id);
+    if (!validation) continue;
+    const from = endpointsById.get(route.fromSettlementId)!;
+    const to = endpointsById.get(route.toSettlementId)!;
+    tradeRoutesById.set(route.id, {
+      route,
+      fromSettlementName: from.settlementName,
+      toSettlementName: to.settlementName,
+      polyline: polylinesByRouteId.get(route.id) ?? [],
+      validation,
+      rawEqualization: rawEqualization.appliedByRouteId.get(route.id) ?? null,
+      activeFlows: dynamicTradeFlows?.flowsByRouteId.get(route.id) ?? [],
+      totalVolumeStPerMonth: dynamicTradeFlows?.totalVolumeByRouteId.get(route.id) ?? 0,
+    });
+  }
+
+  // Pass 4: Assemble final SettlementMarketEvaluation map
+  const bySettlementId = new Map<string, SettlementMarketEvaluation>();
+
+  for (const p of prepared) {
+    const { settlement, effectiveMarketClass, hasActiveMarket } = p;
+    const rawResult = rawResultBySettlementId.get(settlement.id)!;
+    const postRawDms = rawEqualization.postTradeRawDmBySettlement.get(settlement.id)!;
+    const eqDeltas = rawEqualization.equalizationDeltaBySettlement.get(settlement.id)!;
+    const dynamicResult = dynamicResultBySettlementId.get(settlement.id) ?? null;
+    const assignedHexes = hexesBySettlementId.get(settlement.id) ?? [];
+    const assignedMines = minesBySettlementId.get(settlement.id) ?? [];
+
+    // Recompute post-trade dynamic DMs & spillovers if Sub-Module B altered supplies
+    const postDynSupply = dynamicTradeFlows?.effectiveSupplyBySettlement.get(settlement.id) ?? null;
+    const netTradeFlows = dynamicTradeFlows?.netFlowBySettlement.get(settlement.id) ?? null;
+    let postDynDms: Record<CommodityId, number> | null = null;
+    let postDynRatios: Record<CommodityId, number> | null = null;
+    const postDynSpill: Partial<Record<CommodityId, number>> = {};
+
+    if (dynamicResult && postDynSupply) {
+      postDynDms = {} as Record<CommodityId, number>;
+      postDynRatios = {} as Record<CommodityId, number>;
+      for (const id of COMMODITY_IDS) {
+        const eps =
+          id === 'grain_vegetables'
+            ? rules.grainElasticityNet
+            : COMMODITY_BY_ID[id].priceElasticity;
+        const res = supplyDemandToDm({
+          supplySt: postDynSupply[id],
+          demandSt: dynamicResult.demandSt[id],
+          elasticity: eps,
+          beta: rules.structuralBeta,
+          dmMin: rules.dmMinStructural,
+          dmMax: rules.dmMaxStructural,
+        });
+        postDynDms[id] = res.dm;
+        postDynRatios[id] = res.ratio;
+      }
+      for (const [outId, inId] of [
+        ['tools', 'common_metal'],
+        ['armor_weapons', 'common_metal'],
+        ['clothing', 'textiles'],
+      ] as const) {
+        const spill = Math.round(postDynDms[inId] * 0.35);
+        if (spill !== 0) {
+          postDynDms[outId] = clamp(
+            postDynDms[outId] + spill,
+            rules.dmMinStructural,
+            rules.dmMaxStructural,
+          );
+          postDynSpill[outId] = spill;
+        }
+      }
+    }
+
     const overrides = settlement.market?.dmOverrides ?? {};
     const commodities = {} as Record<CommodityId, CommodityMarketEvaluation>;
     let overrideCount = 0;
@@ -1525,8 +1714,10 @@ export function evaluateCampaignMarkets(params: {
     for (const id of COMMODITY_IDS) {
       const meta = COMMODITY_BY_ID[id];
       const rawBreakdown = rawResult.byCommodity[id];
-      const rawDm = rawBreakdown.total;
-      const dynamicDm = dynamicResult ? dynamicResult.dm[id] : null;
+      const preTradeRawDm = rawBreakdown.total;
+      const rawTradeEqualizationDelta = eqDeltas[id] ?? 0;
+      const rawDm = postRawDms[id] ?? preTradeRawDm;
+      const dynamicDm = postDynDms ? postDynDms[id] : dynamicResult ? dynamicResult.dm[id] : null;
       const overrideVal = overrides[id];
       const overrideDm =
         typeof overrideVal === 'number' && Number.isFinite(overrideVal) ? overrideVal : null;
@@ -1550,11 +1741,35 @@ export function evaluateCampaignMarkets(params: {
           Math.abs(effectiveDm) < 2,
       );
 
+      const monthlySupplySt = postDynSupply
+        ? postDynSupply[id]
+        : dynamicResult
+          ? dynamicResult.supplySt[id]
+          : null;
+      const monthlyDemandSt = dynamicResult ? dynamicResult.demandSt[id] : null;
+      const supplyDemandRatio = postDynRatios
+        ? postDynRatios[id]
+        : dynamicResult
+          ? dynamicResult.ratio[id]
+          : null;
+      const netTradeFlowSt = netTradeFlows ? (netTradeFlows[id] ?? 0) : 0;
+
       let formulaSummary: string;
       if (source === 'override') {
         formulaSummary = `GM override DM ${effectiveDm >= 0 ? `+${effectiveDm}` : effectiveDm} (underlying ${dynamicDm !== null ? `dynamic ${dynamicDm >= 0 ? `+${dynamicDm}` : dynamicDm}` : `RAW ${rawDm >= 0 ? `+${rawDm}` : rawDm}`})`;
       } else if (source === 'dynamic' && dynamicResult) {
-        formulaSummary = dynamicResult.formulaNotes[id];
+        if (postDynSupply && postDynRatios && Math.abs(netTradeFlowSt) >= 0.01) {
+          const eps =
+            id === 'grain_vegetables'
+              ? rules.grainElasticityNet
+              : COMMODITY_BY_ID[id].priceElasticity;
+          const spill = postDynSpill[id] ?? 0;
+          const spillText = spill !== 0 ? ` · spillover ${spill > 0 ? `+${spill}` : spill}` : '';
+          const flowSign = netTradeFlowSt > 0 ? `+${netTradeFlowSt.toFixed(1)}` : netTradeFlowSt.toFixed(1);
+          formulaSummary = `S ${postDynSupply[id].toFixed(1)} (trade ${flowSign}) / D ${dynamicResult.demandSt[id].toFixed(1)} st/mo (r=${postDynRatios[id].toFixed(2)}, β=${rules.structuralBeta}, ε=${eps})${spillText} → DM ${effectiveDm >= 0 ? `+${effectiveDm}` : effectiveDm}`;
+        } else {
+          formulaSummary = dynamicResult.formulaNotes[id];
+        }
       } else {
         const parts = [`1d3−1d3=${rawBreakdown.baseRoll >= 0 ? `+${rawBreakdown.baseRoll}` : rawBreakdown.baseRoll}`];
         if (rawBreakdown.envMod !== 0)
@@ -1563,11 +1778,17 @@ export function evaluateCampaignMarkets(params: {
           parts.push(`LV ${rawResult.effectiveLv}=${rawBreakdown.lvMod > 0 ? `+${rawBreakdown.lvMod}` : rawBreakdown.lvMod}`);
         if (rawBreakdown.racialMod !== 0)
           parts.push(`race=${rawBreakdown.racialMod > 0 ? `+${rawBreakdown.racialMod}` : rawBreakdown.racialMod}`);
-        formulaSummary = `ACKS II RAW (JJ pp. 201–202): ${parts.join(', ')} → DM ${rawDm >= 0 ? `+${rawDm}` : rawDm}`;
+        if (rawTradeEqualizationDelta !== 0)
+          parts.push(
+            `trade eq=${rawTradeEqualizationDelta > 0 ? `+${rawTradeEqualizationDelta}` : rawTradeEqualizationDelta}`,
+          );
+        formulaSummary = `ACKS II RAW (JJ pp. 201–203): ${parts.join(', ')} → DM ${rawDm >= 0 ? `+${rawDm}` : rawDm}`;
       }
 
       commodities[id] = {
         commodityId: id,
+        preTradeRawDm,
+        rawTradeEqualizationDelta,
         rawDm,
         rawBreakdown,
         dynamicDm,
@@ -1577,9 +1798,10 @@ export function evaluateCampaignMarkets(params: {
         expectedPrice,
         dailyBaseSt: meta.baseStonesByClass[effectiveMarketClass],
         gemsDmGatedUnavailable,
-        monthlySupplySt: dynamicResult ? dynamicResult.supplySt[id] : null,
-        monthlyDemandSt: dynamicResult ? dynamicResult.demandSt[id] : null,
-        supplyDemandRatio: dynamicResult ? dynamicResult.ratio[id] : null,
+        monthlySupplySt,
+        monthlyDemandSt,
+        netTradeFlowSt,
+        supplyDemandRatio,
         physicalMiningSt: dynamicResult ? dynamicResult.physicalMiningSt[id] : 0,
         formulaSummary,
       };
@@ -1606,6 +1828,7 @@ export function evaluateCampaignMarkets(params: {
       hasActiveMarket,
       marketClassDetails: MARKET_CLASS_DETAILS[effectiveMarketClass],
       activeMode: mode,
+      connectedRouteIds: connectedRoutesBySettlementId.get(settlement.id) ?? [],
       rawEnv: {
         ageBand: rawResult.ageBand,
         waterSource: rawResult.waterSource,
@@ -1640,6 +1863,7 @@ export function evaluateCampaignMarkets(params: {
     mode,
     bySettlementId,
     catchmentByHex6MiKey,
+    tradeRoutesById,
   };
 }
 

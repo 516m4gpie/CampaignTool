@@ -22,6 +22,8 @@ import {
   COMMODITY_BY_ID,
   COMMODITY_CATALOG,
   createDefaultMarketRules,
+  createDefaultTradeRouteRecord,
+  type CommodityId,
 } from '../src/simulation/marketTypes';
 import {
   computeCommodityPrice,
@@ -30,6 +32,15 @@ import {
   evaluateCampaignMarkets,
   roundHalfEven,
 } from '../src/simulation/markets';
+import {
+  applyRawTradeRouteEqualization,
+  computeDynamicTradeFlows,
+  computeImportTariffGpPerSt,
+  computeTradeRouteDistanceMiles,
+  evaluateTradeRouteValidation,
+  getFreightRateGpPerStMi,
+  type TradeRouteEndpointInfo,
+} from '../src/simulation/tradeRoutes';
 import { createDefaultMineRecord } from '../src/simulation/mining';
 
 describe('Market impact and prices', () => {
@@ -81,12 +92,31 @@ describe('Market impact and prices', () => {
     expect(oversized.effectiveImpact).toBe(9);
   });
 
-  it('applies the price floor to every commodity and respects an optional ceiling', () => {
-    const rules = createDefaultMarketRules();
+  it('defaults to Pure RAW unclamped pricing and applies optional price floor and ceiling when configured', () => {
+    const rawRules = createDefaultMarketRules();
+    expect(rawRules).toMatchObject({
+      dynamicMarketsEnabled: false,
+      transportCostPreset: 'rr_20_5_1',
+      priceFloorPct: null,
+      priceCeilingSteps: null,
+      freightWeightMode: 'value_equiv',
+      enableFiscalMarketFeedback: false,
+      enableBuildingStonePseudoGood: true,
+    });
+    const clampedRules = { ...rawRules, priceFloorPct: 0.2, priceCeilingSteps: 10 };
+
     expect(COMMODITY_CATALOG).toHaveLength(29);
+    // Pure RAW leaves extreme rolls unclamped
+    expect(
+      computeCommodityPrice({
+        commodityId: 'salt', dm: -6, marketClass: 'VI', roll4d4Minus10: -6, rules: rawRules,
+      }),
+    ).toMatchObject({ priceFloorGp: null, clampedByFloor: false });
+
+    // Optional 20% floor protects every commodity from <= 0 gp/st
     for (const { id } of COMMODITY_CATALOG) {
       const cheap = computeCommodityPrice({
-        commodityId: id, dm: -6, marketClass: 'VI', roll4d4Minus10: -6, rules,
+        commodityId: id, dm: -6, marketClass: 'VI', roll4d4Minus10: -6, rules: clampedRules,
       });
       expect(cheap.finalPriceGp, id).toBeGreaterThan(0);
       if (id === 'salt' || id === 'gems') {
@@ -98,10 +128,10 @@ describe('Market impact and prices', () => {
     const grain = {
       commodityId: 'grain_vegetables', dm: 6, marketClass: 'I', roll4d4Minus10: 6, grainSeasonStep: 1,
     } as const;
-    expect(computeCommodityPrice({ ...grain, rules })).toMatchObject({
+    expect(computeCommodityPrice({ ...grain, rules: clampedRules })).toMatchObject({
       clampedByCeiling: true, finalPriceGp: 0.22,
     });
-    expect(computeCommodityPrice({ ...grain, rules: { ...rules, priceCeilingSteps: null } })).toMatchObject({
+    expect(computeCommodityPrice({ ...grain, rules: rawRules })).toMatchObject({
       clampedByCeiling: false, finalPriceGp: 0.26,
     });
   });
@@ -324,3 +354,199 @@ describe('Campaign market accounting', () => {
     }
   });
 });
+
+describe('Trade routes and Sub-Module B flows', () => {
+  const zeroDms = (): Record<CommodityId, number> => {
+    const out = {} as Record<CommodityId, number>;
+    for (const c of COMMODITY_CATALOG) out[c.id] = 0;
+    return out;
+  };
+
+  it('validates JJ p. 203 Range of Trade and applies Cyfaraun/Samos + equal-class RAW equalization', () => {
+    const ppm = 10;
+    const castle = makeSettlement('Border Castle', 0, 0, 100, { id: 'stl-castle' });
+    const town = makeSettlement('Large Town', 240, 0, 1000, { id: 'stl-town' });
+    const city = makeSettlement('Regional City', 960, 0, 3000, { id: 'stl-city' });
+    const hamlet = makeSettlement('Tiny Keep', 100, 0, 0, { id: 'stl-hamlet', isFortified: false });
+
+    const settlementById = new Map([castle, town, city, hamlet].map((s) => [s.id, s]));
+    const endpoints = new Map<string, TradeRouteEndpointInfo>([
+      [castle.id, { settlementId: castle.id, settlementName: castle.name, marketClass: 'VI', urbanFamilies: 100, hasActiveMarket: true, sovereignDomainId: 'dom-1' }],
+      [town.id, { settlementId: town.id, settlementName: town.name, marketClass: 'IV', urbanFamilies: 1000, hasActiveMarket: true, sovereignDomainId: 'dom-1' }],
+      [city.id, { settlementId: city.id, settlementName: city.name, marketClass: 'III', urbanFamilies: 3000, hasActiveMarket: true, sovereignDomainId: 'dom-2' }],
+      [hamlet.id, { settlementId: hamlet.id, settlementName: hamlet.name, marketClass: 'VI', urbanFamilies: 0, hasActiveMarket: false, sovereignDomainId: null }],
+    ]);
+    const validate = (route: ReturnType<typeof createDefaultTradeRouteRecord>) =>
+      evaluateTradeRouteValidation({
+        route,
+        from: endpoints.get(route.fromSettlementId)!,
+        to: endpoints.get(route.toSettlementId)!,
+        distanceMiles: computeTradeRouteDistanceMiles(route, settlementById, ppm),
+      });
+
+    const rCastleTown = createDefaultTradeRouteRecord({ id: 'trt-1', fromSettlementId: castle.id, toSettlementId: town.id, mode: 'road' });
+    const rTownCity = createDefaultTradeRouteRecord({ id: 'trt-2', fromSettlementId: town.id, toSettlementId: city.id, mode: 'road' });
+    const rCastleCity = createDefaultTradeRouteRecord({ id: 'trt-3', fromSettlementId: castle.id, toSettlementId: city.id, mode: 'road' });
+    expect(validate(rCastleTown)).toMatchObject({ status: 'valid', distanceMiles: 24, bindingRangeMiles: 24, isCustomsUnion: true });
+    expect(validate(rTownCity)).toMatchObject({ status: 'valid', distanceMiles: 72, bindingRangeMiles: 72, isCustomsUnion: false });
+    expect(validate(rCastleCity)).toMatchObject({ status: 'out_of_range', distanceMiles: 96, bindingRangeMiles: 24 });
+
+    // Waypoint detour pushes road out of range (40 > 24 mi), river restores it (40 <= 48 mi)
+    const rDetour = { ...rCastleTown, waypoints: [{ x: 120, y: 160 }] };
+    expect(computeTradeRouteDistanceMiles(rDetour, settlementById, ppm)).toBe(40);
+    expect(validate(rDetour).status).toBe('out_of_range');
+    expect(validate({ ...rDetour, mode: 'river' }).status).toBe('valid');
+    expect(validate({ ...rCastleCity, distanceMilesOverride: 20 }).status).toBe('valid');
+    expect(validate({ ...rCastleTown, isActive: false }).status).toBe('closed');
+    expect(validate(createDefaultTradeRouteRecord({ id: 'trt-4', fromSettlementId: hamlet.id, toSettlementId: town.id, mode: 'road' })).status).toBe('inactive_market');
+
+    // Unclaimed-to-unclaimed (null sovereigns) is not a customs union
+    expect(
+      evaluateTradeRouteValidation({
+        route: rCastleTown,
+        from: { ...endpoints.get(castle.id)!, sovereignDomainId: null },
+        to: { ...endpoints.get(town.id)!, sovereignDomainId: null },
+        distanceMiles: 24,
+      }).isCustomsUnion,
+    ).toBe(false);
+
+    // Exact JJ p. 203 Cyfaraun (Cl.III) <-> Samos (Cl.IV) 48 mi RAW DM equalization + equal-class ±1 no-crossing
+    const cyfDms = { ...zeroDms(), common_wood: -3, common_furs: -3, common_metal: -2, grain_vegetables: 1, spices: 1, silk: 1 };
+    const samDms = { ...zeroDms(), common_wood: -2, common_furs: -1, common_metal: -3, grain_vegetables: -2, spices: 0, silk: 0 };
+    const peerADms = { ...zeroDms(), salt: -4, wine_spirits: 0 };
+    const peerBDms = { ...zeroDms(), salt: 1, wine_spirits: 1 };
+    const eqEndpoints = new Map<string, TradeRouteEndpointInfo>([
+      ['cyf', { settlementId: 'cyf', settlementName: 'Cyfaraun', marketClass: 'III', urbanFamilies: 4000, hasActiveMarket: true, sovereignDomainId: 'dom-1' }],
+      ['sam', { settlementId: 'sam', settlementName: 'Samos', marketClass: 'IV', urbanFamilies: 1000, hasActiveMarket: true, sovereignDomainId: 'dom-1' }],
+      ['peerA', { settlementId: 'peerA', settlementName: 'Peer A', marketClass: 'IV', urbanFamilies: 900, hasActiveMarket: true, sovereignDomainId: 'dom-2' }],
+      ['peerB', { settlementId: 'peerB', settlementName: 'Peer B', marketClass: 'IV', urbanFamilies: 900, hasActiveMarket: true, sovereignDomainId: 'dom-2' }],
+    ]);
+    const rCyfSam = { ...createDefaultTradeRouteRecord({ id: 'trt-cs', fromSettlementId: 'cyf', toSettlementId: 'sam', mode: 'road' }), distanceMilesOverride: 48 };
+    const rPeers = { ...createDefaultTradeRouteRecord({ id: 'trt-ab', fromSettlementId: 'peerA', toSettlementId: 'peerB', mode: 'road' }), distanceMilesOverride: 36 };
+    const eqRes = applyRawTradeRouteEqualization({
+      routes: [rCyfSam, rPeers],
+      endpointsById: eqEndpoints,
+      validationsByRouteId: new Map([
+        [rCyfSam.id, evaluateTradeRouteValidation({ route: rCyfSam, from: eqEndpoints.get('cyf')!, to: eqEndpoints.get('sam')!, distanceMiles: 48 })],
+        [rPeers.id, evaluateTradeRouteValidation({ route: rPeers, from: eqEndpoints.get('peerA')!, to: eqEndpoints.get('peerB')!, distanceMiles: 36 })],
+      ]),
+      preTradeRawDms: new Map([['cyf', cyfDms], ['sam', samDms], ['peerA', peerADms], ['peerB', peerBDms]]),
+    });
+    expect(eqRes.postTradeRawDmBySettlement.get('sam')).toMatchObject({
+      common_wood: -3, common_furs: -3, common_metal: -2, grain_vegetables: 0, spices: 1, silk: 1,
+    });
+    expect(eqRes.postTradeRawDmBySettlement.get('cyf')).toEqual(cyfDms);
+    expect(eqRes.postTradeRawDmBySettlement.get('peerA')).toMatchObject({ salt: -3, wine_spirits: 0 });
+    expect(eqRes.postTradeRawDmBySettlement.get('peerB')).toMatchObject({ salt: 0, wine_spirits: 1 });
+  });
+
+  it('computes Sub-Module B freight, tariffs, Munro piracy diversion, multi-route hub conservation, and live flows', () => {
+    expect(getFreightRateGpPerStMi('road', 'rr_20_5_1') / getFreightRateGpPerStMi('sea', 'rr_20_5_1')).toBeCloseTo(20, 4);
+    expect(getFreightRateGpPerStMi('river', 'rr_20_5_1') / getFreightRateGpPerStMi('sea', 'rr_20_5_1')).toBeCloseTo(5, 4);
+    expect(getFreightRateGpPerStMi('road', 'masschaele_road_anchor_8_4_1') / getFreightRateGpPerStMi('sea', 'masschaele_road_anchor_8_4_1')).toBeCloseTo(8, 4);
+    expect(getFreightRateGpPerStMi('river', 'masschaele_road_anchor_8_4_1') / getFreightRateGpPerStMi('sea', 'masschaele_road_anchor_8_4_1')).toBeCloseTo(4, 4);
+
+    expect(computeImportTariffGpPerSt({ commodityId: 'grain_vegetables', destMarketClass: 'III', isCustomsUnion: false })).toBe(0);
+    expect(computeImportTariffGpPerSt({ commodityId: 'common_metal', destMarketClass: 'III', isCustomsUnion: false })).toBeCloseTo(0.05 * COMMODITY_BY_ID.common_metal.basePriceGp, 4);
+    expect(computeImportTariffGpPerSt({ commodityId: 'silk', destMarketClass: 'III', isCustomsUnion: false })).toBeCloseTo(0.2 * COMMODITY_BY_ID.silk.basePriceGp, 4);
+    expect(computeImportTariffGpPerSt({ commodityId: 'silk', destMarketClass: 'III', isCustomsUnion: true })).toBe(0);
+    expect(computeImportTariffGpPerSt({ commodityId: 'common_metal', destMarketClass: 'VI', isCustomsUnion: false })).toBe(0);
+
+    // Munro (1999) piracy diversion: safe sea lane beats road; 35% sea piracy shifts textiles onto road
+    const mkVec = (override: Partial<Record<CommodityId, number>> = {}) => {
+      const out = {} as Record<CommodityId, number>;
+      for (const c of COMMODITY_CATALOG) out[c.id] = 1000;
+      return { ...out, ...override };
+    };
+    const seaRoute = { ...createDefaultTradeRouteRecord({ id: 'trt-sea', fromSettlementId: 'A', toSettlementId: 'B', mode: 'sea' }), distanceMilesOverride: 120, customsUnionOverride: true };
+    const roadRoute = { ...createDefaultTradeRouteRecord({ id: 'trt-road', fromSettlementId: 'A', toSettlementId: 'B', mode: 'road' }), distanceMilesOverride: 120, customsUnionOverride: true };
+    const mkValid = (id: string, mode: 'road' | 'sea', dist = 120) => ({
+      routeId: id, status: 'valid' as const, inRange: true, distanceMiles: dist, isDistanceOverridden: true,
+      rangeKind: mode === 'sea' ? ('water' as const) : ('road' as const), fromRangeMiles: 384, toRangeMiles: 384,
+      bindingRangeMiles: 384, bindingSettlementId: 'A', isCustomsUnion: true, reason: 'Valid',
+    });
+    const flowRules = { ...createDefaultMarketRules(), dynamicMarketsEnabled: true, enableDynamicTradeFlows: true, transportCostPreset: 'masschaele_road_anchor_8_4_1' as const };
+    const pairInputs = new Map([
+      ['A', { settlementId: 'A', marketClass: 'III' as const, sovereignDomainId: 'dom-1', supplySt: mkVec({ textiles: 4000 }), demandSt: mkVec({ textiles: 500 }), spilloverMod: {} }],
+      ['B', { settlementId: 'B', marketClass: 'III' as const, sovereignDomainId: 'dom-1', supplySt: mkVec({ textiles: 200 }), demandSt: mkVec({ textiles: 3000 }), spilloverMod: {} }],
+    ]);
+    const safeRes = computeDynamicTradeFlows({
+      settlements: pairInputs, routes: [seaRoute, roadRoute],
+      validationsByRouteId: new Map([[seaRoute.id, mkValid(seaRoute.id, 'sea')], [roadRoute.id, mkValid(roadRoute.id, 'road')]]),
+      rules: flowRules,
+    });
+    expect(safeRes.flowsByRouteId.get(seaRoute.id)?.find((f) => f.commodityId === 'textiles')?.flowStPerMonth ?? 0).toBeGreaterThan(0);
+    expect(safeRes.flowsByRouteId.get(roadRoute.id)?.find((f) => f.commodityId === 'textiles')?.flowStPerMonth ?? 0).toBe(0);
+
+    const piratedSea = { ...seaRoute, riskPct: 0.35 };
+    const piracyRes = computeDynamicTradeFlows({
+      settlements: pairInputs, routes: [piratedSea, roadRoute],
+      validationsByRouteId: new Map([[piratedSea.id, mkValid(piratedSea.id, 'sea')], [roadRoute.id, mkValid(roadRoute.id, 'road')]]),
+      rules: flowRules,
+    });
+    const divertedRoad = piracyRes.flowsByRouteId.get(roadRoute.id)?.find((f) => f.commodityId === 'textiles')?.flowStPerMonth ?? 0;
+    const remainingSea = piracyRes.flowsByRouteId.get(piratedSea.id)?.find((f) => f.commodityId === 'textiles')?.flowStPerMonth ?? 0;
+    expect(divertedRoad).toBeGreaterThan(remainingSea);
+    expect(divertedRoad).toBeGreaterThan(0);
+
+    // Multi-route hub conservation (1 hub -> 3 starving markets) + zero-demand / -0 safety
+    const hubRoutes = ['D1', 'D2', 'D3'].map((dst, i) => ({
+      ...createDefaultTradeRouteRecord({ id: `trt-h-${i}`, fromSettlementId: 'H', toSettlementId: dst, mode: 'river' }),
+      distanceMilesOverride: 24, customsUnionOverride: true,
+    }));
+    const hubRes = computeDynamicTradeFlows({
+      settlements: new Map([
+        ['H', { settlementId: 'H', marketClass: 'III' as const, sovereignDomainId: 'r1', supplySt: mkVec({ salt: 2000 }), demandSt: mkVec({ salt: 500 }), spilloverMod: {} }],
+        ['D1', { settlementId: 'D1', marketClass: 'III' as const, sovereignDomainId: 'r1', supplySt: mkVec({ salt: 50 }), demandSt: mkVec({ salt: 4000 }), spilloverMod: {} }],
+        ['D2', { settlementId: 'D2', marketClass: 'III' as const, sovereignDomainId: 'r1', supplySt: mkVec({ salt: 50 }), demandSt: mkVec({ salt: 4000 }), spilloverMod: {} }],
+        ['D3', { settlementId: 'D3', marketClass: 'III' as const, sovereignDomainId: 'r1', supplySt: mkVec({ salt: 50, gems: 0 }), demandSt: mkVec({ salt: 4000, gems: 0 }), spilloverMod: {} }],
+      ]),
+      routes: hubRoutes,
+      validationsByRouteId: new Map(hubRoutes.map((r) => [r.id, mkValid(r.id, 'sea', 24)])),
+      rules: flowRules,
+    });
+    expect(['H', 'D1', 'D2', 'D3'].reduce((s, id) => s + hubRes.effectiveSupplyBySettlement.get(id)!.salt, 0)).toBeCloseTo(2150, 2);
+    expect(['H', 'D1', 'D2', 'D3'].reduce((s, id) => s + hubRes.netFlowBySettlement.get(id)!.salt, 0)).toBeCloseTo(0, 2);
+    expect(hubRes.effectiveSupplyBySettlement.get('H')!.salt).toBeGreaterThanOrEqual(25);
+    expect(Number.isNaN(hubRes.effectiveSupplyBySettlement.get('D3')!.gems)).toBe(false);
+    expect(Object.is(hubRes.netFlowBySettlement.get('D3')!.gems, -0)).toBe(false);
+
+    // End-to-end evaluateCampaignMarkets: river link exports grain to Bergstadt and iron back to Breadton
+    const ptA = hexToImagePoint({ q: 0, r: 0 }, ...arratGrid);
+    const ptB = hexToImagePoint({ q: 4, r: 0 }, ...arratGrid);
+    const sGrain = makeSettlement('Breadton', ptA.x, ptA.y, 1000, { id: 'stl-plain' });
+    const sMine = makeSettlement('Bergstadt', ptB.x, ptB.y, 1000, { id: 'stl-berg' });
+    const hexLayers = createEmptyMultiscaleLayers();
+    for (const [q, r] of [[0, 0], [-1, 0], [0, -1]] as const) {
+      hexLayers.hexes6mi[hexKey({ q, r })] = makeHex(q, r, { terrain: 'farmland', civilized: true, demographics: createDefaultHexDemographics(2000) });
+    }
+    hexLayers.hexes6mi['4,0'] = makeHex(4, 0, { terrain: 'mountains', civilized: true, demographics: createDefaultHexDemographics(200) });
+    const ironMine = { ...createDefaultMineRecord({ id: 'min-berg', name: 'Berg Iron', x: ptB.x, y: ptB.y, depositType: 'iron', laborRegime: 'human_full_time' }), assignedFamilies: 200 };
+    const link = { ...createDefaultTradeRouteRecord({ id: 'trt-gb', fromSettlementId: 'stl-plain', toSettlementId: 'stl-berg', mode: 'river' }), customsUnionOverride: true };
+    const baseEval = evaluateCampaignMarkets({ ...geometry, settlements: [sGrain, sMine], hexLayers, features: [], mines: [ironMine], tradeRoutes: [link], marketRules: { ...createDefaultMarketRules(), dynamicMarketsEnabled: true, enableDynamicTradeFlows: false } });
+    const flowEval = evaluateCampaignMarkets({ ...geometry, settlements: [sGrain, sMine], hexLayers, features: [], mines: [ironMine], tradeRoutes: [link], marketRules: { ...createDefaultMarketRules(), dynamicMarketsEnabled: true, enableDynamicTradeFlows: true } });
+    expect(flowEval.bySettlementId.get('stl-berg')!.commodities.grain_vegetables.netTradeFlowSt).toBeGreaterThan(0);
+    expect(flowEval.bySettlementId.get('stl-berg')!.commodities.grain_vegetables.effectiveDm).toBeLessThanOrEqual(baseEval.bySettlementId.get('stl-berg')!.commodities.grain_vegetables.effectiveDm);
+    expect(flowEval.bySettlementId.get('stl-plain')!.commodities.common_metal.netTradeFlowSt).toBeGreaterThan(0);
+  });
+
+  it('persists tradeRoutes in schema v11, omits when empty, and prunes orphaned endpoints on load', () => {
+    const sA = makeSettlement('A', 100, 100, 1000, { id: 'stl-a' });
+    const sB = makeSettlement('B', 200, 100, 1000, { id: 'stl-b' });
+    const emptyJson = serializeCampaignDocument(createInitialCampaignDocument({ settlements: [sA, sB] }));
+    expect(JSON.parse(emptyJson)).not.toHaveProperty('tradeRoutes');
+    expect(parseAndMigrateCampaignDocument(emptyJson).tradeRoutes).toEqual([]);
+
+    const validRoute = {
+      ...createDefaultTradeRouteRecord({ id: 'trt-valid', fromSettlementId: 'stl-a', toSettlementId: 'stl-b', mode: 'sea', waypoints: [{ x: 250, y: 180 }] }),
+      distanceMilesOverride: 64, riskPct: 0.12, customsUnionOverride: true, isActive: false,
+    };
+    const orphanRoute = createDefaultTradeRouteRecord({ id: 'trt-orphan', fromSettlementId: 'stl-a', toSettlementId: 'stl-missing', mode: 'road' });
+    const parsed = parseAndMigrateCampaignDocument(serializeCampaignDocument(
+      createInitialCampaignDocument({ settlements: [sA, sB], tradeRoutes: [validRoute, orphanRoute] }),
+    ));
+    expect(parsed.schemaVersion).toBe(11);
+    expect(parsed.tradeRoutes).toEqual([validRoute]);
+  });
+});
+

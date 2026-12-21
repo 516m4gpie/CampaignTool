@@ -55,6 +55,10 @@ import type {
 } from '../simulation/economyTypes';
 import { MINE_DEPOSIT_BY_ID, type MineRecord } from '../simulation/miningTypes';
 import {
+  TRADE_ROUTE_MODE_BY_ID,
+  type TradeRouteMode,
+} from '../simulation/marketTypes';
+import {
   computeVisibleImageRect,
   imageToScreen,
   type Point,
@@ -79,7 +83,28 @@ export type HexOverlayMode =
   | 'land_value'
   | 'rural_revenue'
   | 'mines'
-  | 'market_dm';
+  | 'market_dm'
+  | 'trade_routes';
+
+export interface TradeRouteRenderItem {
+  id: string;
+  mode: TradeRouteMode;
+  polyline: readonly Point[];
+  status: 'valid' | 'closed' | 'out_of_range' | 'inactive_market';
+  selected: boolean;
+  dimmed?: boolean;
+  flowDirection?: 'from_to' | 'to_from' | null;
+  label: string;
+}
+
+export interface TradeRoutesRenderState {
+  routes: readonly TradeRouteRenderItem[];
+  draft: {
+    mode: TradeRouteMode;
+    points: readonly Point[];
+    cursorPoint?: Point | null;
+  } | null;
+}
 
 export interface HexOverlayMarketSample {
   fill: string;
@@ -170,6 +195,7 @@ export interface MapRenderParams {
   viewport: ViewportState;
   hexGrid?: HexGridRenderState;
   domains?: DomainsRenderState;
+  tradeRoutes?: TradeRoutesRenderState | null;
   worldEntities?: WorldEntitiesRenderState;
   calibrationOverlay?: CalibrationMeasureOverlay | null;
 }
@@ -1668,6 +1694,191 @@ function drawDomainsLayer(
   ctx.restore();
 }
 
+function drawTradeRoutesLayer(
+  ctx: CanvasRenderingContext2D,
+  viewport: ViewportState,
+  mapBounds: { x: number; y: number; w: number; h: number },
+  tradeRoutes: TradeRoutesRenderState,
+): void {
+  if (tradeRoutes.routes.length === 0 && !tradeRoutes.draft) return;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(mapBounds.x, mapBounds.y, mapBounds.w, mapBounds.h);
+  ctx.clip();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  const drawArrowhead = (x: number, y: number, angle: number, color: string) => {
+    const sz = 7;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(sz, 0);
+    ctx.lineTo(-sz * 0.7, -sz * 0.65);
+    ctx.lineTo(-sz * 0.7, sz * 0.65);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = 'rgba(14, 17, 22, 0.92)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fill();
+    ctx.restore();
+  };
+
+  for (const item of tradeRoutes.routes) {
+    if (item.polyline.length < 2) continue;
+    const screenPts = item.polyline.map((pt) => imageToScreen(pt, viewport));
+    const meta = TRADE_ROUTE_MODE_BY_ID[item.mode];
+    const strokeColor =
+      item.status === 'closed'
+        ? '#ef4444'
+        : item.status === 'out_of_range'
+          ? '#f59e0b'
+          : item.status === 'inactive_market'
+            ? '#94a3b8'
+            : meta.color;
+    const baseWidth = item.selected ? 4.0 : 2.8;
+
+    ctx.save();
+    ctx.globalAlpha = item.dimmed ? 0.25 : item.status === 'valid' ? 0.95 : 0.75;
+
+    // Dark contrast halo for legibility on any raster map
+    ctx.beginPath();
+    ctx.moveTo(screenPts[0]!.x, screenPts[0]!.y);
+    for (let i = 1; i < screenPts.length; i++) {
+      ctx.lineTo(screenPts[i]!.x, screenPts[i]!.y);
+    }
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(14, 17, 22, 0.82)';
+    ctx.lineWidth = baseWidth + 2.6;
+    ctx.stroke();
+
+    // Mode-styled trade route line
+    const dash =
+      item.status === 'closed'
+        ? [5, 5]
+        : item.status === 'out_of_range'
+          ? [3, 5]
+          : [...meta.dash];
+    ctx.setLineDash(dash);
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = baseWidth;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Draw intermediate waypoint dots when selected
+    if (item.selected && screenPts.length > 2) {
+      for (let i = 1; i < screenPts.length - 1; i++) {
+        const wp = screenPts[i]!;
+        ctx.beginPath();
+        ctx.arc(wp.x, wp.y, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = strokeColor;
+        ctx.fill();
+        ctx.strokeStyle = '#14171b';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+    }
+
+    // Compute polyline midpoint for directional arrow & compact distance/flow label
+    let totalLen = 0;
+    const segLens: number[] = [];
+    for (let i = 1; i < screenPts.length; i++) {
+      const len = Math.hypot(
+        screenPts[i]!.x - screenPts[i - 1]!.x,
+        screenPts[i]!.y - screenPts[i - 1]!.y,
+      );
+      segLens.push(len);
+      totalLen += len;
+    }
+
+    if (totalLen >= 18) {
+      let half = totalLen / 2;
+      let midPt = screenPts[0]!;
+      let segAngle = 0;
+      for (let i = 0; i < segLens.length; i++) {
+        const len = segLens[i]!;
+        if (half <= len || i === segLens.length - 1) {
+          const a = screenPts[i]!;
+          const b = screenPts[i + 1]!;
+          const t = len > 0 ? Math.max(0, Math.min(1, half / len)) : 0.5;
+          midPt = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+          segAngle = Math.atan2(b.y - a.y, b.x - a.x);
+          break;
+        }
+        half -= len;
+      }
+
+      if (item.flowDirection && item.status === 'valid') {
+        const arrowAngle =
+          item.flowDirection === 'to_from' ? segAngle + Math.PI : segAngle;
+        drawArrowhead(midPt.x, midPt.y, arrowAngle, strokeColor);
+      }
+
+      if (item.label && (item.selected || totalLen >= 52 || Boolean(item.flowDirection))) {
+        ctx.font = '600 10px system-ui, -apple-system, sans-serif';
+        const tw = ctx.measureText(item.label).width;
+        const padX = 5;
+        const boxW = tw + padX * 2;
+        const boxH = 15;
+        const ly = midPt.y - (item.flowDirection ? 14 : 0) - boxH / 2;
+        ctx.fillStyle = 'rgba(16, 20, 26, 0.88)';
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.rect(midPt.x - boxW / 2, ly, boxW, boxH);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f5eedc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(item.label, midPt.x, ly + boxH / 2 + 0.5);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // Live dashed preview line while drawing a new route
+  if (tradeRoutes.draft && tradeRoutes.draft.points.length >= 1) {
+    const meta = TRADE_ROUTE_MODE_BY_ID[tradeRoutes.draft.mode];
+    const pts = tradeRoutes.draft.points.map((pt) => imageToScreen(pt, viewport));
+    if (tradeRoutes.draft.cursorPoint) {
+      pts.push(imageToScreen(tradeRoutes.draft.cursorPoint, viewport));
+    }
+    if (pts.length >= 2) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0]!.x, pts[0]!.y);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i]!.x, pts[i]!.y);
+      }
+      ctx.strokeStyle = 'rgba(14, 17, 22, 0.8)';
+      ctx.lineWidth = 4.6;
+      ctx.stroke();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (const p of pts.slice(0, -1)) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = meta.color;
+        ctx.fill();
+        ctx.strokeStyle = '#14171b';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
 export function renderMapViewport({
   ctx,
   viewportSize,
@@ -1677,6 +1888,7 @@ export function renderMapViewport({
   viewport,
   hexGrid,
   domains,
+  tradeRoutes,
   worldEntities,
   calibrationOverlay,
 }: MapRenderParams): void {
@@ -1753,6 +1965,11 @@ export function renderMapViewport({
       domains,
       hexGrid,
     );
+  }
+
+  // Stage 13b: Trade roads are strictly invisible unless the user is in Trade Roads mode.
+  if (hexGrid?.overlayMode === 'trade_routes' && tradeRoutes) {
+    drawTradeRoutesLayer(ctx, viewport, mapBounds, tradeRoutes);
   }
 
   if (worldEntities) {

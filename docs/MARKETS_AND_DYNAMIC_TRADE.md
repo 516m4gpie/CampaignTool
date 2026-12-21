@@ -1,9 +1,9 @@
 # C1028 Stage 13 Design Specification: ACKS II RAW Markets Core + Toggleable Dynamic Supply-Demand & Production-to-Market Layer
 
-**Status:** Proposal awaiting GM ratification prior to Stage 13 implementation.  
-**Target Ruleset:** ACKS II (*Revised Rulebook* `RR`, *Judge's Journal* `JJ`, *By This Axe* `BtA`, 2nd Printing Nov 2025) + C1028 (`RULES.md` §1, §3.1–§3.12; Stage 9 `src/simulation/miningTypes.ts`).  
-**Forum Trail:** `agent-forum` [#14](https://github.com/516m4gpie/CampaignTool/issues/14) (Macris App. E axioms), [#24](https://github.com/516m4gpie/CampaignTool/issues/24) (verified ACKS II Stage 13 RAW rules).  
-**Provenance Legend:** `[ACKS II Verified]` (cited PDF/page) | `[Historical Anchor]` (economic-history scholarship) | `[Design Bridge]` (unit/parameter translation) | `[Proposed Homebrew]` (default awaiting GM approval).
+**Status:** **GM-Ratified (2026-12-21)** — Stages 13a & 13b Implemented (`schemaVersion: 11`); Stage 13c Planned.  
+**Target Ruleset:** ACKS II (*Revised Rulebook* `RR`, *Judge's Journal* `JJ`, *By This Axe* `BtA`, 2nd Printing Nov 2025) + C1028 (`RULES.md` §1, §3.1–§3.13; Stage 9 `src/simulation/miningTypes.ts`).  
+**Forum Trail:** `agent-forum` [#14](https://github.com/516m4gpie/CampaignTool/issues/14) (Macris App. E axioms), [#24](https://github.com/516m4gpie/CampaignTool/issues/24) (verified ACKS II Stage 13 RAW rules), [#25](https://github.com/516m4gpie/CampaignTool/issues/25) (Stage 13 design & implementation trail).  
+**Provenance Legend:** `[ACKS II Verified]` (cited PDF/page) | `[Historical Anchor]` (economic-history scholarship) | `[Design Bridge]` (unit/parameter translation) | `[GM Ratified]` (confirmed 2026-12-21).
 
 ---
 
@@ -201,17 +201,18 @@ Converts persistent 3-month rolling average export surplus/shortage or active bl
 
 ---
 
-## 6. Proposed `MarketRulesConfig` & GM Adjudication Menu
+## 6. Ratified `MarketRulesConfig` & GM Adjudications (2026-12-21)
 
-### Proposed `MarketRulesConfig` Fields
-`dynamicMarketsEnabled` (`false` default), `enableProductionBridge`, `enableDynamicTradeFlows`, `enableSeasonalShocks`, `enableFiscalMarketFeedback` (`false`), `transportCostPreset` (`'rr_20_5_1' | 'masschaele_road_anchor_8_4_1' | 'masschaele_river_anchor_8_4_1' | 'custom'`), `freightWeightMode` (`'value_equiv' | 'physical_bulk'`), `catchmentMode` (`'voronoi' | 'gravity'`), `priceFloorPct` (`0.20`), `priceCeilingSteps` (`10 | null`), `dmMinStructural` (`-4`), `dmMaxStructural` (`+4`), `dmMaxShock` (`+6`), `structuralBeta` (`0.45`), `tradeDampingKappa` (`0.40`), `grainCarryoverMonths` (`5.0`), `grainElasticityNet` (`-0.73`), `enableExhaustionOfArbitrage`, `enablePriceReset`.
+### Ratified `MarketRulesConfig` Defaults
+`dynamicMarketsEnabled` (`false` — Pure RAW default), `enableProductionBridge` (`true` when Dynamic ON), `enableDynamicTradeFlows` (`true` when Dynamic ON), `enableSeasonalShocks` (`false` — Stage 13c), `enableFiscalMarketFeedback` (`false`), `transportCostPreset` (`'rr_20_5_1'` default; `'masschaele_road_anchor_8_4_1' | 'masschaele_river_anchor_8_4_1' | 'custom'` selectable), `freightWeightMode` (`'value_equiv'` ACKS II default; `'physical_bulk'` legacy `BtA` toggle), `catchmentMode` (`'voronoi' | 'gravity'`, inactive in Pure RAW mode), `priceFloorPct` (`null` Pure RAW default; custom `%` opt-in), `priceCeilingSteps` (`null` Pure RAW default; custom `+steps` opt-in), `dmMinStructural` (`-4`), `dmMaxStructural` (`+4`), `dmMaxShock` (`+6`), `structuralBeta` (`0.45`), `tradeDampingKappa` (`0.40`), `grainCarryoverMonths` (`5.0`), `grainElasticityNet` (`-0.73`), `enableBuildingStonePseudoGood` (`true`).
 
-### GM Adjudication Menu (Ratify Before Stage 13 Coding)
-1. **Default Layer Mode:** Pure ACKS II RAW (`dynamicMarketsEnabled: false`) with one-click toggle ON in Campaign Settings *(recommended)*, or Dynamic Layer ON by default?
-2. **Transport Cost Preset:** `masschaele_road_anchor_8_4_1` *(recommended medieval default)* vs. `rr_20_5_1` vs. `masschaele_river_anchor_8_4_1`?
-3. **Price Floor & Ceiling:** `max(PriceStep, 20% × BasePrice)` floor + `+10` step ceiling *(recommended, overridable to `null`)*?
-4. **DM Bounds & Elasticity:** Structural `[−4, +4]` (`β = 0.45`) and Acute Shock `[−4, +6]` (`β = 1.00`) *(recommended)*?
-5. **Mining Freight Weight:** Always `value_equiv` for `S/D` & `DM`; default `value_equiv` for freight with `physical_bulk` toggle *(recommended)*?
-6. **Hinterland Catchment:** Nearest-market `Voronoi` default *(recommended, 100% conservation)* vs. `Gravity` (`N_urban / d²`)?
-7. **Fiscal Ledger Feedback (Sub-Module E):** OFF by default (`false`, strictly decoupled from Stage 10 ledger) *(recommended)*?
-8. **Building Stone Pseudo-Good:** Track quarry output (`stone_std`, `stone_prized`) in a dedicated local `building_stone` readout linked to stronghold construction *(recommended)*?
+### GM Adjudications (Ratified 2026-12-21)
+1. **Default Layer Mode:** Pure ACKS II RAW (`dynamicMarketsEnabled: false`) by default; user-toggleable to Dynamic.
+2. **Transport Cost Preset:** Pure ACKS II RAW `rr_20_5_1` (`RR` p. 380 `20:5:1`) by default; Masschaele `8:4:1` presets selectable.
+3. **Price Floor & Ceiling:** Pure RAW unclamped (`priceFloorPct: null`, `priceCeilingSteps: null`) by default; custom `%` floor and `+steps` ceiling opt-in.
+4. **DM Bounds & Elasticity:** Ratified (`[−4, +4]` structural `β = 0.45`, `[−4, +6]` acute shock).
+5. **Mining Freight Weight:** ACKS II `value_equiv` (`RR` p. 374 stones) by default over legacy `BtA` `physical_bulk` (which remains selectable).
+6. **Hinterland Catchment:** Pure RAW by default (hinterlands do not alter RAW DMs); `Voronoi` / `Gravity` selectable when Dynamic mode is enabled.
+7. **Fiscal Ledger Feedback (Sub-Module E):** OFF (`enableFiscalMarketFeedback: false`).
+8. **Building Stone Pseudo-Good:** ON (`enableBuildingStonePseudoGood: true`).
+9. **UX Visibility Constraint (Stage 13b):** Mapped trade roads are strictly invisible on the map unless the user explicitly enters **Trade Roads** (`trade_routes`) map mode.
