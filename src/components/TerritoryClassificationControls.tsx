@@ -59,7 +59,7 @@ export const TerritoryClassificationOverlayBar = memo(
                     ? ` · ${auditReport.unverifiableCount} landless`
                     : ''}
                   {auditReport.includePopulationAdvancement
-                    ? ' · RR p. 340 pop/hex advancement ON (roads manual)'
+                    ? ' · RR p. 340 advancement includes roads and trails'
                     : ' · Strict RR pp. 338, 353–354 distance & domain-type rules'}
                 </div>
               </div>
@@ -164,14 +164,17 @@ export const TerritoryClassificationOverlayBar = memo(
 
           <span className="territory-bar-sep" aria-hidden="true" />
 
-          <label className="territory-advancement-toggle">
+          <label
+            className="territory-advancement-toggle"
+            title="Check population and area, friendly hubs, or up to 24 mi by open road or trail from the domain boundary to a town of 500+ families. Road advancement requires morale +1 and 185 families for Borderlands or 375 for Civilized."
+          >
             <input
               id="territory-audit-advancement-checkbox"
               type="checkbox"
               checked={allowAdvancement}
               onChange={(e) => onToggleAllowAdvancement(e.target.checked)}
             />
-            <span>RR p. 340 pop/hex advancement</span>
+            <span>RR p. 340 advancement (incl. roads)</span>
           </label>
 
           <button

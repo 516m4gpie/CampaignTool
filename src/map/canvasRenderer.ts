@@ -1848,7 +1848,7 @@ function drawTradeRoutesLayer(
     if (tradeRoutes.draft.cursorPoint) {
       pts.push(imageToScreen(tradeRoutes.draft.cursorPoint, viewport));
     }
-    if (pts.length >= 2) {
+    if (pts.length >= 1) {
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(pts[0]!.x, pts[0]!.y);
@@ -1863,7 +1863,7 @@ function drawTradeRoutesLayer(
       ctx.lineWidth = 2.6;
       ctx.stroke();
       ctx.setLineDash([]);
-      for (const p of pts.slice(0, -1)) {
+      for (const p of tradeRoutes.draft.cursorPoint ? pts.slice(0, -1) : pts) {
         ctx.beginPath();
         ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
         ctx.fillStyle = meta.color;

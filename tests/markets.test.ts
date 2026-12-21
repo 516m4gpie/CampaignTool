@@ -536,17 +536,24 @@ describe('Trade routes and Sub-Module B flows', () => {
     const emptyJson = serializeCampaignDocument(createInitialCampaignDocument({ settlements: [sA, sB] }));
     expect(JSON.parse(emptyJson)).not.toHaveProperty('tradeRoutes');
     expect(parseAndMigrateCampaignDocument(emptyJson).tradeRoutes).toEqual([]);
+    expect(JSON.parse(emptyJson)).not.toHaveProperty('hexRoads');
+    expect(parseAndMigrateCampaignDocument(emptyJson).hexRoads).toEqual([]);
 
     const validRoute = {
       ...createDefaultTradeRouteRecord({ id: 'trt-valid', fromSettlementId: 'stl-a', toSettlementId: 'stl-b', mode: 'sea', waypoints: [{ x: 250, y: 180 }] }),
       distanceMilesOverride: 64, riskPct: 0.12, customsUnionOverride: true, isActive: false,
     };
     const orphanRoute = createDefaultTradeRouteRecord({ id: 'trt-orphan', fromSettlementId: 'stl-a', toSettlementId: 'stl-missing', mode: 'road' });
+    const road = { id: 'r', mode: 'road', isActive: false, resolution: 3, hexes: [{ q: -1, r: 0 }, { q: 0, r: 0 }] } as const;
     const parsed = parseAndMigrateCampaignDocument(serializeCampaignDocument(
-      createInitialCampaignDocument({ settlements: [sA, sB], tradeRoutes: [validRoute, orphanRoute] }),
+      createInitialCampaignDocument({ settlements: [sA, sB], tradeRoutes: [validRoute, orphanRoute],
+        hexRoads: [{ ...road, hexes: [...road.hexes] }] }),
     ));
     expect(parsed.schemaVersion).toBe(11);
     expect(parsed.tradeRoutes).toEqual([validRoute]);
+    expect(parsed.hexRoads).toEqual([road]);
+    parsed.hexRoads[0]!.hexes.push({ q: 0, r: 3 });
+    expect(() => parseAndMigrateCampaignDocument(JSON.stringify(parsed))).toThrow(/Disconnected path/);
   });
 });
 

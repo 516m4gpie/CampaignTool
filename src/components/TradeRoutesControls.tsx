@@ -1,4 +1,6 @@
 import { memo, useMemo, useState } from 'react';
+import { hexKey } from '../campaign/hexData';
+import type { HexRoadRecord } from '../campaign/hexRoads';
 import type { SettlementRecord } from '../campaign/worldEntities';
 import { DraftNumberInput } from './DraftNumberInput';
 import {
@@ -25,6 +27,10 @@ export type TradeRoutesCommodityFilter = 'all' | CommodityId;
 interface TradeRoutesOverlayBarProps {
   settlements: readonly SettlementRecord[];
   tradeRoutes: readonly TradeRouteRecord[];
+  hexRoads: readonly HexRoadRecord[];
+  hexBendCount: number | null;
+  onFinishHexRoad: () => void;
+  onChangeHexRoad: (id: string, action: 'toggle' | 'delete') => void;
   evaluationsById: ReadonlyMap<string, TradeRouteEvaluation>;
   marketRules: MarketRulesConfig;
   isDrawing: boolean;
@@ -33,7 +39,7 @@ interface TradeRoutesOverlayBarProps {
   commodityFilter: TradeRoutesCommodityFilter;
   onChangeCommodityFilter: (next: TradeRoutesCommodityFilter) => void;
   onSelectRoute: (routeId: string | null) => void;
-  onStartDrawing: (mode: TradeRouteMode) => void;
+  onStartDrawing: (mode: TradeRouteMode, byHex?: boolean) => void;
   onChangeDraftMode: (mode: TradeRouteMode) => void;
   onUndoWaypoint: () => void;
   onCancelDrawing: () => void;
@@ -57,6 +63,10 @@ function formatVolume(st: number): string {
 export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
   settlements,
   tradeRoutes,
+  hexRoads,
+  hexBendCount,
+  onFinishHexRoad,
+  onChangeHexRoad,
   evaluationsById,
   marketRules,
   isDrawing,
@@ -120,7 +130,7 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
           <div className="territory-audit-header">
             <div>
               <strong>
-                Mapped Trade Roads ({tradeRoutes.length} total · {validCount} active in range)
+                Trade routes ({validCount} of {tradeRoutes.length} active in range) · Hex roads ({hexRoads.length})
               </strong>
               <div className="territory-audit-sub">
                 {flowsActive
@@ -201,12 +211,43 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
               </button>
             </div>
           ) : (
-            <p className="field-hint">Place at least 2 settlements to create a trade route.</p>
+            <p className="field-hint">Trade routes need two settlements. Draw by hex works without settlements.</p>
           )}
 
           {/* Route List */}
           <div className="territory-audit-list trade-routes-list">
-            {tradeRoutes.length === 0 ? (
+            {hexRoads.map(road => {
+              const label = `${TRADE_ROUTE_MODE_BY_ID[road.mode].shortLabel} (${hexKey(road.hexes[0]!)}) → (${hexKey(road.hexes.at(-1)!)})`;
+              return (
+                <div
+                  key={road.id}
+                  className={`trade-route-card${selectedRouteId === road.id ? ' trade-route-card--selected' : ''}`}
+                  onClick={() => onSelectRoute(selectedRouteId === road.id ? null : road.id)}
+                >
+                  <div className="trade-route-card-top">
+                    <div className="trade-route-card-title">
+                      <span className="legend-swatch" style={{ background: TRADE_ROUTE_MODE_BY_ID[road.mode].color }} />
+                      <strong>{label}</strong>
+                      <span className={`trade-status-pill trade-status-pill--${road.isActive ? 'valid' : 'closed'}`}>
+                        {road.isActive ? 'Open' : 'Closed'}
+                      </span>
+                    </div>
+                    <div className="trade-route-card-actions" onClick={e => e.stopPropagation()}>
+                      <button type="button" className="btn btn-xs" onClick={() => onFocusRoute(road.id)}>Focus</button>
+                      <button type="button" className="btn btn-xs" onClick={() => onChangeHexRoad(road.id, 'toggle')}>
+                        {road.isActive ? 'Close road' : 'Reopen road'}
+                      </button>
+                      <button type="button" className="btn btn-xs btn-subtle-danger" aria-label={`Delete ${label}`}
+                        onClick={() => onChangeHexRoad(road.id, 'delete')}>×</button>
+                    </div>
+                  </div>
+                  <div className="trade-route-meta">
+                    {(road.hexes.length - 1) * road.resolution} mi · {road.resolution}-mi grid · Territory access only
+                  </div>
+                </div>
+              );
+            })}
+            {tradeRoutes.length === 0 && hexRoads.length === 0 ? (
               <div className="field-hint">
                 No trade routes yet. Use <strong>Draw Route</strong> to trace roads/rivers with
                 waypoints on the map, or use <strong>+ Add</strong> above.
@@ -457,25 +498,31 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
               value={draft.mode}
               onChange={(e) => onChangeDraftMode(e.target.value as TradeRouteMode)}
             >
-              {TRADE_ROUTE_MODE_CATALOG.map((m) => (
+              {TRADE_ROUTE_MODE_CATALOG.filter(m => hexBendCount === null || m.rangeKind === 'road').map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.shortLabel}
                 </option>
               ))}
             </select>
             <span className="trade-draw-hint">
-              {fromDraftSettlement
-                ? `From ${fromDraftSettlement.name} (${draft.waypoints.length} bends) → click map for bends or destination settlement`
-                : 'Click origin settlement on map'}
+              {hexBendCount !== null
+                ? (hexBendCount ? `${hexBendCount} point${hexBendCount === 1 ? '' : 's'} · Click more hexes or finish` : 'Click the first hex')
+                : fromDraftSettlement
+                  ? `From ${fromDraftSettlement.name} (${draft.waypoints.length} bends) → click map for bends or destination settlement`
+                  : 'Click origin settlement on map'}
             </span>
-            {draft.waypoints.length > 0 && (
+            {(hexBendCount ?? draft.waypoints.length) > 0 && (
               <button
                 type="button"
                 className="btn btn-xs"
                 onClick={onUndoWaypoint}
               >
-                Undo bend
+                {hexBendCount === null ? 'Undo bend' : 'Undo point'}
               </button>
+            )}
+            {hexBendCount !== null && (
+              <button id="finish-hex-road-btn" type="button" className="btn btn-xs btn-primary"
+                disabled={hexBendCount < 2} onClick={onFinishHexRoad}>Finish</button>
             )}
             <button
               id="cancel-draw-route-btn"
@@ -500,9 +547,15 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
               type="button"
               className="btn btn-xs btn-primary"
               title="Draw a trade road, trail, river, or sea lane between settlements (with optional waypoints)"
-              onClick={() => onStartDrawing(draft.mode)}
+              onClick={() => { setManagerOpen(false); onStartDrawing(draft.mode); }}
             >
               + Draw Route
+            </button>
+
+            <button id="start-hex-road-btn" type="button" className="btn btn-xs"
+              title="Draw a road or trail through hex centers without adding a market trade route"
+              onClick={() => { setManagerOpen(false); onStartDrawing(draft.mode === 'trail' ? 'trail' : 'road', true); }}>
+              + Draw by hex
             </button>
 
             <button
@@ -511,7 +564,7 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
               className={`btn btn-xs${managerOpen ? ' btn-toggled' : ''}`}
               onClick={() => setManagerOpen((prev) => !prev)}
             >
-              Routes ({tradeRoutes.length})
+              Routes ({tradeRoutes.length + hexRoads.length})
             </button>
 
             <select

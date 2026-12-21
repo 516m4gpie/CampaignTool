@@ -16,7 +16,10 @@ import {
 } from '../src/politics/domains';
 import { computeFeudalRealmNetwork } from '../src/politics/rulers';
 import { findIntersectingHexes } from '../src/geometry/multiscale';
-import { cell, makeDomain } from './fixtures';
+import { cell, eastHalf, makeDomain, westHalf } from './fixtures';
+import { createDefaultTradeRouteRecord } from '../src/simulation/marketTypes';
+import { findDomainRoadAccess } from '../src/politics/roadAccess';
+import { traceHexRoad } from '../src/campaign/hexRoads';
 import {
   applyTerritoryClassificationFixes,
   auditTerritoryClassifications,
@@ -52,6 +55,105 @@ function makeSettlement(
 }
 
 describe('ACKS II territory classifications, JJ p. 71 coastal sea, and Verify/Fix audit', () => {
+  it('checks population, morale and the road distance to the first domain boundary', () => {
+    const domain = makeDomain('march', 'March', { classification: 'outlands' });
+    const territories = assignTerritoryPieces([], domain.id, [cell(6)]);
+    // Neither endpoint belongs to the domain. The full route is 33 mi, entry is at 24 mi.
+    const { originX: x, originY: y } = grid;
+    const town = makeSettlement('t', 'Eastgate', x, y + 27 * cal.pixelsPerMile, 500);
+    const hamlet = makeSettlement('h', 'Ford', x, y - 6 * cal.pixelsPerMile, 30);
+    const route = createDefaultTradeRouteRecord({ id: 'r', fromSettlementId: 'h', toSettlementId: 't' });
+    const check = (totalFamilies: number, patch: Partial<typeof route> = {}, {
+      urbanFamilies = 500, currentMoraleScore = 1 as number | null, includePopulationAdvancement = true,
+    } = {}) => auditTerritoryClassifications({
+      domains: [{ ...domain, currentMoraleScore }], territories,
+      settlements: [hamlet, { ...town, urbanFamilies }], tradeRoutes: [{ ...route, ...patch }],
+      hexGridConfig: grid, calibration: cal, options: { includePopulationAdvancement },
+      domainDemographics: new Map([[domain.id, { totalFamilies }]]),
+      domainBaseMorale: new Map([[domain.id, { totalBaseMorale: 1 }]]),
+    }).entries[0]!;
+    expect(check(184).expectedClassification).toBe('outlands');
+    expect(check(185, { mode: 'trail' }, { currentMoraleScore: null }).expectedClassification).toBe('borderlands');
+    expect(check(374).expectedClassification).toBe('borderlands');
+    expect(check(375)).toMatchObject({
+      expectedClassification: 'civilized', reason: expect.stringContaining('24.0 mi by road to Eastgate'),
+    });
+    const failures: Partial<typeof route>[] = [
+      { mode: 'river' }, { mode: 'sea' }, { isActive: false }, { distanceMilesOverride: 33.2 },
+      { fromSettlementId: 'missing' }, { waypoints: [{ x: x + 60, y: y + 420 }] },
+    ];
+    for (const patch of failures) expect(check(375, patch).expectedClassification).toBe('outlands');
+    expect(check(375, { isActive: false }).reason).toContain('No open road or trail');
+    expect(check(375, {}, { currentMoraleScore: 0 }).reason).toContain('needs morale +1');
+    for (const opts of [{ urbanFamilies: 499 }, { currentMoraleScore: 0 }, { includePopulationAdvancement: false }]) {
+      expect(check(375, {}, opts).expectedClassification).toBe('outlands');
+    }
+  });
+
+  it('follows connected bends, road junctions and hex trails, respecting finer and split claims', () => {
+    const { originX: x, originY: y } = grid;
+    const at = (dx: number, dy: number) => ({ x: x + dx * cal.pixelsPerMile, y: y + dy * cal.pixelsPerMile });
+    const marker = (id: string, dx: number, dy: number, families = 40) => ({
+      ...makeSettlement(id, id, 0, 0, families), ...at(dx, dy),
+    });
+    const settlements = [marker('town', 7, 12, 500), marker('end', -6, 12),
+      marker('a', 0, 17), marker('b', 0, 6)];
+    let territories = assignTerritoryPieces([], 'outer', [cell(6)]);
+    territories = assignTerritoryPieces(territories, 'west', [cell(3, 0, 0, westHalf)]);
+    territories = assignTerritoryPieces(territories, 'east', [cell(3, 0, 0, eastHalf)]);
+    territories = assignTerritoryPieces(territories, 'inner', [cell(1)]);
+    const road = createDefaultTradeRouteRecord({
+      id: 'r', fromSettlementId: 'town', toSettlementId: 'end', waypoints: [at(7, 13), at(-3, 13)],
+    });
+    const trail = createDefaultTradeRouteRecord({ id: 't', fromSettlementId: 'a', toSettlementId: 'b', mode: 'trail' });
+    const hexRoad = { id: 'h', resolution: 6, isActive: true, mode: 'road',
+      hexes: traceHexRoad([{ q: 0, r: 1 }, { q: 0, r: 0 }]) } as const;
+    const params = {
+      territories, settlements, hexGridConfig: grid, calibration: cal,
+      tradeRoutes: [road, trail], hexRoads: [hexRoad],
+    };
+    const access = findDomainRoadAccess(params);
+    // 8 mi along the bends to the crossing, then toward each boundary.
+    expect(access.get('outer')?.miles).toBeCloseTo(18);
+    expect(access.get('east')?.miles).toBeCloseTo(19.5);
+    expect(access.get('inner')?.miles).toBeCloseTo(20.5);
+    expect(access.has('west')).toBe(false);
+    expect(findDomainRoadAccess({ ...params, tradeRoutes: [road] }).size).toBe(0);
+    expect(findDomainRoadAccess({ ...params, hexRoads: [{ ...hexRoad, isActive: false }] }).size).toBe(0);
+    // Reversing the path and changing the viewed resolution must not change distances.
+    const reversed = findDomainRoadAccess({ ...params, hexGridConfig: { ...grid, hexMiles: 1 },
+      tradeRoutes: [trail, { ...road, fromSettlementId: 'end', toSettlementId: 'town', waypoints: [...road.waypoints].reverse() }] });
+    expect(reversed.get('inner')?.miles).toBeCloseTo(20.5);
+  });
+
+  it('keeps the RR p. 340 area and friendly hub alternatives independent of roads', () => {
+    const domain = makeDomain('march', 'March', { classification: 'outlands', currentMoraleScore: 1 });
+    const territories = assignTerritoryPieces([], domain.id, Array.from({ length: 7 }, (_, i) => cell(6, i)));
+    const params = {
+      domains: [domain], territories, settlements: [], hexGridConfig: grid, calibration: cal,
+      options: { includePopulationAdvancement: true },
+    };
+    for (const [totalFamilies, expected] of [[924, 'outlands'], [925, 'borderlands'], [1200, 'civilized']] as const) {
+      const report = auditTerritoryClassifications({
+        ...params, domainDemographics: new Map([[domain.id, { totalFamilies }]]),
+      });
+      expect(report.entries[0]?.expectedClassification).toBe(expected);
+    }
+
+    // The village is within 48 mi of the hub, but the far end of the domain is 84 mi away.
+    const village = hexToImagePoint({ q: 0, r: 0 }, grid, cal);
+    const hub = hexToImagePoint({ q: -8, r: 0 }, grid, cal);
+    const report = auditTerritoryClassifications({
+      ...params, domains: [{ ...domain, currentMoraleScore: 0 }],
+      settlements: [
+        makeSettlement('v', 'Village', village.x, village.y, 75),
+        { ...makeSettlement('h', 'Hub', hub.x, hub.y, 625), domainIdOverride: domain.id },
+      ],
+    });
+    expect(report.entries[0]?.expectedClassification).toBe('civilized');
+    expect(report.entries[0]?.reason).toContain('friendly hub');
+  });
+
   it('counts civilized Transitional neighbors in the same realm, regardless of audit order', () => {
     const capital = makeDomain('cap', 'Capital');
     const vassal = (id: string) => makeDomain(id, id, {

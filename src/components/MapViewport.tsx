@@ -12,6 +12,7 @@ import {
   type HexResolutionMiles,
   type MultiscaleHexLayers,
 } from '../campaign/hexData';
+import { traceHexRoad } from '../campaign/hexRoads';
 import type {
   CustomFeatureTemplate,
   GeoFeatureRecord,
@@ -21,6 +22,7 @@ import type { MineRecord } from '../simulation/miningTypes';
 import {
   computeHexMetrics,
   hexCoordEquals,
+  hexToImagePoint,
   imagePointToHex,
   type AxialCoord,
   type HexGridConfig,
@@ -74,6 +76,7 @@ export type MapInteractionMode =
   | 'place-settlement'
   | 'place-feature'
   | 'place-mine'
+  | 'draw-hex-road'
   | 'draw-trade-route';
 
 export interface MapViewportHandle {
@@ -429,6 +432,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
 
       const showHoverHex =
         (hexConfigRef.current.visible ||
+          mode === 'draw-hex-road' ||
           mode === 'paint-select' ||
           mode === 'paint-deselect' ||
           selectedHexKeysRef.current.size > 0 ||
@@ -436,6 +440,18 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
         mode !== 'pick-origin' &&
         mode !== 'calibrate-scale' &&
         !isDomainBrushMode;
+
+      const roads = tradeRoutesRenderRef.current;
+      let draft = roads?.draft;
+      if (draft && mode === 'draw-hex-road' && hoveredHexRef.current && draft.points.length) {
+        const grid = getActiveGridConfig();
+        const cal = calibrationRef.current;
+        const last = imagePointToHex(draft.points.at(-1)!, grid, cal);
+        const next = traceHexRoad([last, hoveredHexRef.current]).slice(1);
+        draft = { ...draft, points: [...draft.points, ...next.map(coord => hexToImagePoint(coord, grid, cal))] };
+      } else if (draft && mode === 'draw-trade-route') {
+        draft = { ...draft, cursorPoint: cursorImagePointRef.current };
+      }
 
       renderMapViewport({
         ctx,
@@ -470,18 +486,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
           activeDomainId: activeDomainIdRef.current,
           brushPreview,
         },
-        tradeRoutes: tradeRoutesRenderRef.current
-          ? {
-              routes: tradeRoutesRenderRef.current.routes,
-              draft: tradeRoutesRenderRef.current.draft
-                ? {
-                    ...tradeRoutesRenderRef.current.draft,
-                    cursorPoint:
-                      mode === 'draw-trade-route' ? cursorImagePointRef.current : null,
-                  }
-                : null,
-            }
-          : null,
+        tradeRoutes: roads ? { routes: roads.routes, draft: draft ?? null } : null,
         worldEntities: {
           settlements: settlementsRef.current,
           features: featuresRef.current,
@@ -1404,6 +1409,7 @@ export const MapViewport = forwardRef<MapViewportHandle, MapViewportProps>(
       }
 
       if (
+        mode === 'draw-hex-road' ||
         mode === 'pick-origin' ||
         mode === 'calibrate-scale' ||
         mode === 'place-settlement' ||

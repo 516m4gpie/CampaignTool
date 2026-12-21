@@ -146,7 +146,15 @@ For exceptional borders, use **Unrestricted assignment** in Domains. These tools
 
 Select **Territory Class (Encounters)** in the bottom bar. The hex inspector shows the encounter table for each half of a split hex. Unclaimed land uses the Unsettled encounter table even when you mark it Settled for editing.
 
-Use **Verify tags** to preview suggested changes. The default check uses distance and domain type. Enable **RR p. 340 pop/hex advancement** to include population, morale and qualifying urban settlements. The option resets when you load another campaign. **Fix tags** applies the whole batch, including downgrades. Review any historical or manually assigned classes first. Undo and redo include the matching chronicle entry when auto-logging is on.
+Use **Verify tags** to preview suggested changes. The default check uses distance and domain type. Enable **RR p. 340 advancement (incl. roads)** to include population, morale, road access and qualifying urban settlements. The option resets when you load another campaign. **Fix tags** applies the whole batch, including downgrades. Review historical or manually assigned classes first. Undo and redo include the matching chronicle entry when auto-logging is on.
+
+To map a road, select **Trade Roads** in the bottom bar.
+
+- **Draw by hex** works even on an empty map. Pick Road or Trail, click the start, bends and end, then **Finish**. The preview fills in adjacent hexes. **Undo point** removes your last click. The path stays on its original 6-, 3- or 1-mile grid when you change the view.
+- **Draw Route** connects two settlement markers for trade. Click the origin, any bends, then the destination. Both drawing tools contribute to territory checks. Only settlement trade routes affect markets.
+- In **Routes**, focus, close, reopen or delete a path. Open roads and trails join at crossings. A settlement in a hex on a hex road connects at its center.
+
+The advancement check follows the shortest open path from a Small Town or larger (500+ urban families) to the first point inside the domain. A road can pass through the domain without a settlement there. Within 24 miles, morale of at least +1 and 185 domain families qualify for Borderlands, or 375 for Civilized. The other advancement rules still apply. Road edits refresh the preview and leave saved classes alone until you apply fixes.
 
 In a domain’s ledger or **Rates & Tribute**, **Assume minimum stronghold built** clears the shortfall and morale penalty. The ledger still charges 0.5% monthly on the recorded stronghold value only.
 

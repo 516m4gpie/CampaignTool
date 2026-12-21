@@ -18,6 +18,7 @@ import {
   type HexResolutionMiles,
   type UndoRedoState,
 } from './campaign/hexData';
+import { hexRoadPolyline, traceHexRoad, type HexRoadRecord } from './campaign/hexRoads';
 import {
   advanceCampaignDateByDays,
   advanceCampaignDateByMonths,
@@ -81,7 +82,9 @@ import {
   ARRAT_DEFAULT_HEX_GRID,
   computeHexMetrics,
   formatHexCoord,
+  hexCoordEquals,
   hexToImagePoint,
+  imagePointToHex,
   type AxialCoord,
   type HexGridConfig,
   type ScaleCalibration,
@@ -332,6 +335,7 @@ export function App() {
         initialCampaign.tradeRoutes,
         new Set(initialCampaign.settlements.map((s) => s.id)),
       ),
+      hexRoads: initialCampaign.hexRoads,
       campaignClock: initialCampaign.campaignClock,
     }),
   );
@@ -346,6 +350,7 @@ export function App() {
     fromSettlementId: null,
     waypoints: [],
   });
+  const [hexRoadBends, setHexRoadBends] = useState<AxialCoord[]>([]);
 
   const {
     task, switchTask, overlayMode, setOverlayMode,
@@ -429,6 +434,7 @@ export function App() {
   const miningRules = world.miningRules;
   const marketRules = world.marketRules;
   const tradeRoutes = world.tradeRoutes;
+  const hexRoads = world.hexRoads;
   const campaignClock = world.campaignClock;
 
   const mapRefMatch = useMemo(
@@ -453,7 +459,7 @@ export function App() {
   // Trade routes are strictly visible only in Trade Roads mode; leave draw mode on exit.
   useEffect(() => {
     if (overlayMode !== 'trade_routes') {
-      if (interactionMode === 'draw-trade-route') {
+      if (interactionMode === 'draw-trade-route' || interactionMode === 'draw-hex-road') {
         setInteractionMode('select');
       }
       setSelectedTradeRouteId(null);
@@ -806,6 +812,8 @@ export function App() {
       pieceAreas,
       territories: domainTerritories,
       settlements,
+      tradeRoutes,
+      hexRoads,
       hexGridConfig,
       calibration,
       realmNetwork: feudalRealmNetwork,
@@ -820,6 +828,8 @@ export function App() {
     domains,
     domainTerritories,
     settlements,
+    tradeRoutes,
+    hexRoads,
     hexGridConfig,
     calibration,
     feudalRealmNetwork,
@@ -991,7 +1001,24 @@ export function App() {
       });
     }
 
+    for (const road of hexRoads) {
+      routes.push({
+        id: road.id,
+        mode: road.mode,
+        polyline: hexRoadPolyline(road, hexGridConfig, calibration),
+        status: road.isActive ? 'valid' : 'closed',
+        selected: selectedTradeRouteId === road.id,
+        label: road.isActive ? `${(road.hexes.length - 1) * road.resolution} mi` : 'Closed',
+      });
+    }
+
     let draft: TradeRoutesRenderState['draft'] = null;
+    if (interactionMode === 'draw-hex-road' && hexRoadBends.length) {
+      draft = {
+        mode: tradeRouteDraft.mode,
+        points: hexRoadPolyline({ hexes: traceHexRoad(hexRoadBends), resolution: activeResolution }, hexGridConfig, calibration),
+      };
+    }
     if (interactionMode === 'draw-trade-route' && tradeRouteDraft.fromSettlementId) {
       const origin = settlementById.get(tradeRouteDraft.fromSettlementId);
       if (origin) {
@@ -1007,6 +1034,11 @@ export function App() {
     overlayMode,
     settlements,
     tradeRoutes,
+    hexRoads,
+    hexGridConfig,
+    calibration,
+    hexRoadBends,
+    activeResolution,
     campaignMarkets,
     marketRules.dynamicMarketsEnabled,
     marketRules.enableDynamicTradeFlows,
@@ -1203,6 +1235,7 @@ export function App() {
       miningRules,
       marketRules,
       tradeRoutes,
+      hexRoads,
       campaignClock,
       simulationRules,
     };
@@ -1225,6 +1258,7 @@ export function App() {
     miningRules,
     marketRules,
     tradeRoutes,
+    hexRoads,
     campaignClock,
     simulationRules,
   ]);
@@ -1485,6 +1519,7 @@ export function App() {
               loaded.tradeRoutes,
               new Set(loaded.settlements.map((s) => s.id)),
             ),
+            hexRoads: loaded.hexRoads,
             campaignClock: loaded.campaignClock,
           }),
         );
@@ -1568,6 +1603,7 @@ export function App() {
         miningRules: createDefaultMiningRules(),
         marketRules: createDefaultMarketRules(),
         tradeRoutes: [],
+        hexRoads: [],
         campaignClock: createDefaultCampaignClockState(),
       }),
     );
@@ -2148,23 +2184,54 @@ export function App() {
 
   const handleFocusTradeRoute = useCallback(
     (routeId: string) => {
-      const ev = campaignMarkets?.tradeRoutesById.get(routeId);
-      if (!ev || ev.polyline.length < 2) return;
-      const midIdx = Math.floor(ev.polyline.length / 2);
-      const a = ev.polyline[Math.max(0, midIdx - 1)]!;
-      const b = ev.polyline[midIdx]!;
+      const points = tradeRoutesRender?.routes.find(route => route.id === routeId)?.polyline;
+      if (!points || points.length < 2) return;
+      const midIdx = Math.floor(points.length / 2);
+      const a = points[midIdx - 1]!;
+      const b = points[midIdx]!;
       viewportRef.current?.focusImagePoint({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 0.72);
       setSelectedTradeRouteId(routeId);
     },
-    [campaignMarkets],
+    [tradeRoutesRender],
   );
 
-  const handleStartDrawTradeRoute = useCallback((mode: TradeRouteMode) => {
+  const handleStartDrawTradeRoute = useCallback((mode: TradeRouteMode, byHex = false) => {
     viewportRef.current?.cancelGesture();
+    setHexRoadBends([]);
     setTradeRouteDraft({ mode, fromSettlementId: null, waypoints: [] });
-    setInteractionMode('draw-trade-route');
+    setInteractionMode(byHex ? 'draw-hex-road' : 'draw-trade-route');
     setShowSettlements(true);
   }, []);
+
+  const handleFinishHexRoad = () => {
+    const mode = tradeRouteDraft.mode;
+    if (hexRoadBends.length < 2 || (mode !== 'road' && mode !== 'trail')) return;
+    const road: HexRoadRecord = {
+      id: createStableId('road'), mode, resolution: activeResolution,
+      hexes: traceHexRoad(hexRoadBends), isActive: true,
+    };
+    setWorldHistory(prev => pushHistoryState(prev, {
+      ...prev.present,
+      hexRoads: [...prev.present.hexRoads, road],
+      campaignClock: withCampaignAutoEvent(prev.present.campaignClock, {
+        category: 'territory',
+        title: `${TRADE_ROUTE_MODE_BY_ID[mode].shortLabel} drawn across ${road.hexes.length} hexes (${activeResolution} mi grid)`,
+      }),
+    }));
+    setSelectedTradeRouteId(road.id);
+    setInteractionMode('select');
+    setHexRoadBends([]);
+  };
+
+  const handleChangeHexRoad = (id: string, action: 'toggle' | 'delete') => {
+    setWorldHistory(prev => pushHistoryState(prev, {
+      ...prev.present,
+      hexRoads: action === 'delete'
+        ? prev.present.hexRoads.filter(road => road.id !== id)
+        : prev.present.hexRoads.map(road => road.id === id ? { ...road, isActive: !road.isActive } : road),
+    }));
+    if (action === 'delete' && selectedTradeRouteId === id) setSelectedTradeRouteId(null);
+  };
 
   const handleCancelDrawTradeRoute = useCallback(() => {
     setTradeRouteDraft((prev) => ({ ...prev, fromSettlementId: null, waypoints: [] }));
@@ -2317,13 +2384,17 @@ export function App() {
 
   const handleSwitchResolution = useCallback((nextRes: HexResolutionMiles) => {
     if (nextRes === activeResolution) return;
+    if (interactionMode === 'draw-hex-road' && hexRoadBends.length > 0) {
+      setStatusToast('Finish or cancel the current road before changing grid size.');
+      return;
+    }
     viewportRef.current?.cancelGesture();
     setActiveResolution(nextRes);
     if (!selectedEntity) {
       setSelectedEntity(null);
       setSelectedHexKeys(new Set());
     }
-  }, [activeResolution, selectedEntity]);
+  }, [activeResolution, selectedEntity, interactionMode, hexRoadBends]);
 
   const handleUpdateGridConfig = useCallback((patch: Partial<HexGridConfig>) => {
     if ('orientation' in patch || 'originX' in patch || 'originY' in patch) {
@@ -3973,6 +4044,11 @@ export function App() {
 
   const handleMapClick = useCallback(
     (imagePoint: Point) => {
+      if (interactionMode === 'draw-hex-road') {
+        const coord = imagePointToHex(imagePoint, gridConfigForResolution(hexGridConfig, activeResolution), calibration);
+        setHexRoadBends(prev => hexCoordEquals(prev.at(-1), coord) ? prev : [...prev, coord]);
+        return;
+      }
       if (interactionMode === 'pick-origin') {
         handleUpdateGridConfig({
           visible: true,
@@ -4315,9 +4391,13 @@ export function App() {
           <TradeRoutesOverlayBar
             settlements={settlements}
             tradeRoutes={tradeRoutes}
+            hexRoads={hexRoads}
+            hexBendCount={interactionMode === 'draw-hex-road' ? hexRoadBends.length : null}
+            onFinishHexRoad={handleFinishHexRoad}
+            onChangeHexRoad={handleChangeHexRoad}
             evaluationsById={campaignMarkets.tradeRoutesById}
             marketRules={marketRules}
-            isDrawing={interactionMode === 'draw-trade-route'}
+            isDrawing={interactionMode === 'draw-trade-route' || interactionMode === 'draw-hex-road'}
             draft={tradeRouteDraft}
             selectedRouteId={selectedTradeRouteId}
             commodityFilter={tradeRouteCommodityFilter}
@@ -4325,7 +4405,8 @@ export function App() {
             onSelectRoute={setSelectedTradeRouteId}
             onStartDrawing={handleStartDrawTradeRoute}
             onChangeDraftMode={(mode) => setTradeRouteDraft((prev) => ({ ...prev, mode }))}
-            onUndoWaypoint={handleUndoTradeRouteWaypoint}
+            onUndoWaypoint={interactionMode === 'draw-hex-road'
+              ? () => setHexRoadBends(prev => prev.slice(0, -1)) : handleUndoTradeRouteWaypoint}
             onCancelDrawing={handleCancelDrawTradeRoute}
             onCreateQuickRoute={(params) => handleCreateTradeRoute(params)}
             onUpdateRoute={handleUpdateTradeRoute}
@@ -4493,6 +4574,8 @@ export function App() {
                           ? 'Place Geographical Feature: Click any location on the map to place a feature marker.'
                           : interactionMode === 'place-mine'
                             ? 'Place Mine / Quarry: Click any location on the map to place a mine or quarry marker.'
+                            : interactionMode === 'draw-hex-road'
+                              ? `Draw by hex (${activeResolution} mi) · Click the start, bends and end. Skipped hexes fill in automatically.`
                             : interactionMode === 'draw-trade-route'
                               ? !tradeRouteDraft.fromSettlementId
                                 ? `Draw Trade ${TRADE_ROUTE_MODE_BY_ID[tradeRouteDraft.mode].label}: Click the origin settlement on the map.`

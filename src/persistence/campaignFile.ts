@@ -12,6 +12,7 @@ import {
   type HexRecord,
   type HexResolutionMiles,
 } from '../campaign/hexData';
+import { hexSteps, type HexRoadRecord } from '../campaign/hexRoads';
 import {
   FEATURE_PRESET_BY_ID,
   SETTLEMENT_TYPE_BY_ID,
@@ -167,6 +168,8 @@ export interface CampaignDocumentV11 {
   marketRules: MarketRulesConfig;
   /** Stage 13b mapped trade routes (omitted from JSON when empty for v11 backwards-compatible export parity). */
   tradeRoutes: TradeRouteRecord[];
+  /** Roads independent of settlement trade. Older v11 documents omit this array. */
+  hexRoads: HexRoadRecord[];
 }
 
 export type CampaignDocumentV10 = CampaignDocumentV11;
@@ -208,6 +211,7 @@ export function createInitialCampaignDocument(
       | 'simulationRules'
       | 'marketRules'
       | 'tradeRoutes'
+      | 'hexRoads'
     >
   >,
 ): CampaignDocumentV11 {
@@ -257,6 +261,7 @@ export function createInitialCampaignDocument(
       ? sanitizeMarketRules(overrides.marketRules)
       : createDefaultMarketRules(),
     tradeRoutes: overrides?.tradeRoutes ? sanitizeTradeRoutes(overrides.tradeRoutes) : [],
+    hexRoads: parseHexRoads(overrides?.hexRoads),
   };
 }
 
@@ -1372,9 +1377,10 @@ export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCamp
   const savedAt = doc.updatedAt || new Date().toISOString();
 
   const sanitizedMarketRules = sanitizeMarketRules(doc.marketRules);
-  const normalized: Omit<CampaignDocument, 'marketRules' | 'tradeRoutes'> & {
+  const normalized: Omit<CampaignDocument, 'marketRules' | 'tradeRoutes' | 'hexRoads'> & {
     marketRules?: MarketRulesConfig;
     tradeRoutes?: TradeRouteRecord[];
+    hexRoads?: HexRoadRecord[];
   } = {
     schemaVersion: CAMPAIGN_SCHEMA_VERSION,
     app: 'C1028',
@@ -1408,6 +1414,7 @@ export function prepareSerializedCampaign(doc: CampaignDocument): SerializedCamp
     simulationRules: sanitizeSimulationRules(doc.simulationRules),
     ...(isDefaultMarketRules(sanitizedMarketRules) ? {} : { marketRules: sanitizedMarketRules }),
     ...(sortedTradeRoutes.length > 0 ? { tradeRoutes: sortedTradeRoutes } : {}),
+    ...(doc.hexRoads?.length ? { hexRoads: [...doc.hexRoads].sort((a, b) => a.id.localeCompare(b.id)) } : {}),
   };
 
   const json = `${JSON.stringify(normalized, null, 2)}\n`;
@@ -1427,6 +1434,32 @@ export function serializeCampaignDocument(doc: CampaignDocument): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Dropping a broken point could silently connect two disconnected sections.
+function parseHexRoads(raw: unknown): HexRoadRecord[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error('Invalid hexRoads collection.');
+  const ids = new Set<string>();
+  return raw.map((road, i) => {
+    if (!isRecord(road) || typeof road.id !== 'string' || !road.id.trim() || ids.has(road.id) ||
+        (road.mode !== 'road' && road.mode !== 'trail') || typeof road.isActive !== 'boolean' ||
+        (road.resolution !== 6 && road.resolution !== 3 && road.resolution !== 1) ||
+        !Array.isArray(road.hexes) || road.hexes.length < 2) {
+      throw new Error(`Invalid hexRoads[${i}] record.`);
+    }
+    ids.add(road.id);
+    const hexes = road.hexes.map((cell: unknown) => {
+      if (!isRecord(cell) || !Number.isSafeInteger(cell.q) || !Number.isSafeInteger(cell.r)) {
+        throw new Error(`Invalid hexRoads[${i}] coordinates.`);
+      }
+      return { q: Number(cell.q), r: Number(cell.r) };
+    });
+    if (hexes.some((cell, j) => j > 0 && hexSteps(hexes[j - 1]!, cell) !== 1)) {
+      throw new Error(`Disconnected path in hexRoads[${i}].`);
+    }
+    return { id: road.id, mode: road.mode, isActive: road.isActive, resolution: road.resolution, hexes };
+  });
 }
 
 // Validate the containers before any sanitizer can turn a broken save into an
@@ -1610,6 +1643,7 @@ export function parseAndMigrateCampaignDocument(rawJson: string): CampaignDocume
     simulationRules,
     marketRules,
     tradeRoutes,
+    hexRoads: parseHexRoads(obj.hexRoads),
   };
 }
 

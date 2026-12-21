@@ -4,6 +4,7 @@ import {
   type HexResolutionMiles,
   type MultiscaleHexLayers,
 } from './hexData';
+import type { HexRoadRecord } from './hexRoads';
 import {
   imagePointToHex,
   type AxialCoord,
@@ -912,11 +913,12 @@ export interface CampaignWorldState {
   miningRules: MiningRulesConfig;
   marketRules: MarketRulesConfig;
   tradeRoutes: TradeRouteRecord[];
+  hexRoads: HexRoadRecord[];
   campaignClock: CampaignClockState;
 }
 
 export function createStableId(
-  prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr' | 'evt' | 'snp' | 'trt',
+  prefix: 'stl' | 'ftr' | 'tpl' | 'dom' | 'min' | 'rlr' | 'evt' | 'snp' | 'trt' | 'road',
 ): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return `${prefix}-${globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;

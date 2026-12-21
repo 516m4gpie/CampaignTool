@@ -1132,6 +1132,89 @@ describe('campaign sessions', () => {
     expect(flush().settlements.find((s) => s.id === 'stl-mkt')?.market).toBeUndefined();
   });
 
+  it('draws a bent trail between empty hexes and reuses it on reload and scale changes', () => {
+    const doc = campaign('Hex trail');
+    doc.domains[0] = { ...doc.domains[0]!, classification: 'outlands', currentMoraleScore: 1 };
+    doc.hexes6mi['0,0']!.demographics = createDefaultHexDemographics(185);
+    // Both endpoints are empty. The small town lies off-center in an intermediate hex.
+    const town = hexToImagePoint({ q: 1, r: 1 }, doc.grid, doc.calibration);
+    doc.settlements.push(makeSettlement('Hilltop', town.x + 5, town.y, 500, { settlementType: 'small_town' }));
+    const session = start(doc);
+    const clickCell = (q: number, r: number) => {
+      const { x, y } = hexToImagePoint({ q, r }, doc.grid, doc.calibration);
+      const point = { pointerId: 1, pointerType: 'mouse', button: 0, clientX: x, clientY: y };
+      const canvas = input('map-canvas');
+      fireEvent.pointerMove(canvas, point);
+      fireEvent.pointerDown(canvas, point);
+      fireEvent.pointerUp(canvas, point);
+    };
+    fireEvent.change(input('overlay-mode-select'), { target: { value: 'trade_routes' } });
+    fireEvent.click(input('start-hex-road-btn'));
+    fireEvent.change(input('draw-route-mode-select'), { target: { value: 'trail' } });
+    clickCell(0, 0);
+    expect(input('finish-hex-road-btn').disabled).toBe(true);
+    clickCell(1, 0);
+    fireEvent.click(screen.getByText('Undo point'));
+    clickCell(0, 1);
+    clickCell(2, 1);
+    fireEvent.click(input('finish-hex-road-btn'));
+    const saved = flush();
+    expect(saved.tradeRoutes).toHaveLength(0);
+    expect(saved.settlements).toHaveLength(1);
+    expect(saved.hexRoads).toMatchObject([{
+      resolution: 6, mode: 'trail', isActive: true,
+      hexes: [{ q: 0, r: 0 }, { q: 0, r: 1 }, { q: 1, r: 1 }, { q: 2, r: 1 }],
+    }]);
+    session.unmount();
+    render(<App />);
+    fireEvent.click(input('res-1-btn'));
+    fireEvent.change(input('overlay-mode-select'), { target: { value: 'trade_routes' } });
+    fireEvent.click(input('open-trade-routes-manager-btn'));
+    fireEvent.click(screen.getByText('Close road'));
+    expect(flush().hexRoads[0]?.isActive).toBe(false);
+    fireEvent.click(screen.getByText('Reopen road'));
+    fireEvent.click(screen.getByRole('button', { name: /Delete Trail/ }));
+    expect(flush().hexRoads).toHaveLength(0);
+    fireEvent.click(input('topbar-undo-btn'));
+    fireEvent.change(input('overlay-mode-select'), { target: { value: 'territory_classification' } });
+    fireEvent.click(input('territory-audit-advancement-checkbox'));
+    fireEvent.click(input('verify-territory-tags-btn'));
+    expect(input('territory-audit-results').textContent).toContain('9.0 mi by road to Hilltop');
+    expect(input('territory-audit-results').textContent).toContain('Borderlands');
+  });
+
+  it('rechecks mapped roads on undo, previews advancement and applies a reversible tag change', () => {
+    const doc = campaign('Road to Eastgate');
+    doc.domains[0] = { ...doc.domains[0]!, classification: 'borderlands', currentMoraleScore: 1 };
+    doc.hexes6mi['0,0']!.demographics = createDefaultHexDemographics(300);
+    const from = hexToImagePoint({ q: 0, r: 0 }, doc.grid, doc.calibration);
+    const to = hexToImagePoint({ q: 4, r: 0 }, doc.grid, doc.calibration);
+    doc.settlements.push(
+      makeSettlement('Ford', from.x, from.y, 75),
+      makeSettlement('Eastgate', to.x, to.y, 500, { settlementType: 'small_town' }),
+    );
+    start(doc);
+    const overlay = input('overlay-mode-select');
+    fireEvent.change(overlay, { target: { value: 'trade_routes' } });
+    fireEvent.click(input('open-trade-routes-manager-btn'));
+    fireEvent.click(input('quick-route-add-btn'));
+    fireEvent.click(screen.getByLabelText(/Open \/ Active/));
+
+    fireEvent.change(overlay, { target: { value: 'territory_classification' } });
+    fireEvent.click(input('verify-territory-tags-btn'));
+    fireEvent.click(input('territory-audit-advancement-checkbox'));
+    const results = input('territory-audit-results');
+    expect(results.textContent).toContain('Outlands');
+    fireEvent.click(input('topbar-undo-btn')); // Reopen the road with the audit still on screen.
+    expect(results.textContent).toContain('Eastgate');
+    expect(results.textContent).toContain('Civilized');
+    expect(flush().domains[0]?.classification).toBe('borderlands');
+    fireEvent.click(input('fix-territory-tags-btn'));
+    expect(flush().domains[0]?.classification).toBe('civilized');
+    fireEvent.click(input('topbar-undo-btn'));
+    expect(flush().domains[0]?.classification).toBe('borderlands');
+  });
+
   it('keeps Trade Roads invisible outside trade_routes mode and supports Quick-Add, blockade toggle, persistence, and Undo', async () => {
     const doc = campaign('Trade Roads UI');
     doc.settlements.push(

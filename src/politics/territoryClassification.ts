@@ -3,6 +3,7 @@ import {
   type HexResolutionMiles,
   type MultiscaleHexLayers,
 } from '../campaign/hexData';
+import type { HexRoadRecord } from '../campaign/hexRoads';
 import type { SettlementRecord } from '../campaign/worldEntities';
 import {
   getHexVertices,
@@ -24,6 +25,7 @@ import {
 } from '../geometry/polygonIntersection';
 import type { Point } from '../map/viewport';
 import type { DomainDemographicSummary } from '../simulation/demographicTypes';
+import type { TradeRouteRecord } from '../simulation/marketTypes';
 import {
   computeDomainSummaries,
   computeEffectivePieceAreas,
@@ -39,6 +41,7 @@ import {
   type EffectivePieceArea,
 } from './domains';
 import type { DomainType } from './politicsTypes';
+import { ADVANCEMENT_ROAD_MAX_MILES, findDomainRoadAccess } from './roadAccess';
 import { computeFeudalRealmNetwork, type DomainBaseMoraleBreakdown, type FeudalRealmNetwork } from './rulers';
 
 export { getEffectiveDomainClassification } from './domains';
@@ -66,7 +69,9 @@ export const TRANSITIONAL_BORDERLANDS_RADIUS_MILES = 48;
 export const SEA_SAME_CLASS_MAX_MILES = 6;
 export const SEA_STEP_DOWN_MAX_MILES = 24;
 
-/** RR p. 340 population & hex advancement thresholds (kept at ACKS II counts per RULES.md §3.4). */
+/** RR p. 340 advancement thresholds (kept at ACKS II counts per RULES.md §3.4). */
+export const ADVANCEMENT_ROAD_BORDERLANDS_MIN_FAMILIES = 185;
+export const ADVANCEMENT_ROAD_CIVILIZED_MIN_FAMILIES = 375;
 export const ADVANCEMENT_BORDERLANDS_MIN_HEXES = 5;
 export const ADVANCEMENT_BORDERLANDS_MIN_FAMILIES = 925;
 export const ADVANCEMENT_CIVILIZED_MIN_HEXES = 7;
@@ -250,9 +255,7 @@ function distanceMiles(a: Point, b: Point, pixelsPerMile: number): number {
 
 export interface TerritoryAuditOptions {
   /**
-   * When true, also credits RR p. 340 population/hex advancement criteria
-   * (≥5 hexes & ≥925 fam + morale ≥ +1 -> Borderlands; ≥7 hexes & ≥1,200 fam + morale ≥ +1 -> Civilized;
-   * or owned urban settlement ≥75 fam within 72/48 mi of a distinct same-realm Large Town/City).
+   * Include the RR p. 340 road, population/area and friendly hub alternatives.
    * Defaults to false (strict RR pp. 338, 353–354 distance & special-domain verification).
    */
   includePopulationAdvancement?: boolean;
@@ -317,8 +320,10 @@ export function auditTerritoryClassifications(params: {
   realmNetwork?: FeudalRealmNetwork;
   pieceAreas?: ReadonlyMap<string, EffectivePieceArea>;
   domainSummaries?: ReadonlyMap<string, DomainSummary>;
-  domainDemographics?: ReadonlyMap<string, DomainDemographicSummary>;
-  domainBaseMorale?: ReadonlyMap<string, DomainBaseMoraleBreakdown>;
+  domainDemographics?: ReadonlyMap<string, Pick<DomainDemographicSummary, 'totalFamilies'>>;
+  domainBaseMorale?: ReadonlyMap<string, Pick<DomainBaseMoraleBreakdown, 'totalBaseMorale'>>;
+  tradeRoutes?: readonly TradeRouteRecord[];
+  hexRoads?: readonly HexRoadRecord[];
   options?: TerritoryAuditOptions;
 }): TerritoryClassificationAuditReport {
   const {
@@ -335,6 +340,7 @@ export function auditTerritoryClassifications(params: {
   } = params;
   const includeAdvancement = options?.includePopulationAdvancement === true;
   const territories = effectiveTerritories(storedTerritories, hexGridConfig, calibration, params.pieceAreas);
+  const roadAccess = includeAdvancement ? findDomainRoadAccess({ ...params, territories }) : undefined;
   const ppm = calibration.pixelsPerMile;
   const validDomainIds = new Set(domains.map((d) => d.id));
   const resolvedSummaries = includeAdvancement
@@ -528,6 +534,7 @@ export function auditTerritoryClassifications(params: {
       const demo = domainDemographics?.get(domain.id);
       const effHexes = resolvedSummaries?.get(domain.id)?.effectiveSixMileHexes ?? 0;
       const totalFamilies = demo?.totalFamilies ?? 0;
+      const road = roadAccess?.get(domain.id);
       const effectiveMorale =
         domain.currentMoraleScore ??
         domainBaseMorale?.get(domain.id)?.totalBaseMorale ??
@@ -546,6 +553,15 @@ export function auditTerritoryClassifications(params: {
         ) {
           advancementClass = 'borderlands';
           advancementReason = `RR p. 340 advancement: ${effHexes.toFixed(1)} hexes, ${Math.round(totalFamilies).toLocaleString()} fam, morale ${effectiveMorale >= 0 ? `+${effectiveMorale}` : effectiveMorale} → Borderlands`;
+        }
+
+        if (road && totalFamilies >= ADVANCEMENT_ROAD_BORDERLANDS_MIN_FAMILIES) {
+          const roadClass = totalFamilies >= ADVANCEMENT_ROAD_CIVILIZED_MIN_FAMILIES
+            ? 'civilized' : 'borderlands';
+          if (higherDomainClassification(advancementClass, roadClass) !== advancementClass) {
+            advancementClass = roadClass;
+            advancementReason = `RR p. 340 · ${road.miles.toFixed(1)} mi by road to ${road.town.name} (${road.town.urbanFamilies.toLocaleString()} urban families), ${Math.round(totalFamilies).toLocaleString()} domain families, morale +${effectiveMorale} → ${TERRITORY_CLASSIFICATION_BY_ID[roadClass].label}`;
+          }
         }
       }
 
@@ -579,6 +595,17 @@ export function auditTerritoryClassifications(params: {
       if (combined !== distanceClass && advancementReason) {
         expected = combined;
         reason = advancementReason;
+      } else if (road) {
+        const required = distanceClass === 'borderlands'
+          ? ADVANCEMENT_ROAD_CIVILIZED_MIN_FAMILIES : ADVANCEMENT_ROAD_BORDERLANDS_MIN_FAMILIES;
+        const missing = [];
+        if (totalFamilies < required) missing.push(`${required} families`);
+        if (effectiveMorale === null || effectiveMorale < 1) missing.push('morale +1');
+        if (missing.length) {
+          reason += ` · ${road.miles.toFixed(1)} mi by road to ${road.town.name}. Advancement needs ${missing.join(' and ')}.`;
+        }
+      } else if (effectiveMorale !== null && effectiveMorale >= 1 && totalFamilies >= ADVANCEMENT_ROAD_BORDERLANDS_MIN_FAMILIES) {
+        reason += ` · No open road or trail to a town of 500+ families within ${ADVANCEMENT_ROAD_MAX_MILES} mi.`;
       }
     }
 
