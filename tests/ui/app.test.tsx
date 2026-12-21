@@ -1439,5 +1439,40 @@ describe('campaign sessions', () => {
       afterUndo.settlements.find((s) => s.id === 'stl-citadel')?.market?.shockState?.blockadeMonths,
     ).toBe(1);
   });
+
+  it('enforces Outlands classification and 125 fam/6-mi hex cap when switching a domain to Barbarian Clanhold', async () => {
+    const doc = campaign('Barbarian UI');
+    start(doc);
+
+    // Open Domains panel and switch domain 'a' (originally Civilized) to Barbarian Clanhold
+    await openDrawer('open-domains-panel-btn');
+    const classSelect = document.getElementById('edit-domain-class-select') as HTMLSelectElement;
+    expect(classSelect.value).toBe('civilized');
+    expect(classSelect.disabled).toBe(false);
+
+    fireEvent.change(input('edit-domain-type-select'), { target: { value: 'barbarian' } });
+
+    const afterBarb = flush();
+    const barbDom = afterBarb.domains.find((d) => d.id === 'a');
+    expect(barbDom?.domainType).toBe('barbarian');
+    expect(barbDom?.classification).toBe('outlands');
+
+    // Classification select is now locked to Outlands with RR p. 353 hint
+    expect(classSelect.value).toBe('outlands');
+    expect(classSelect.disabled).toBe(true);
+    expect(document.getElementById('edit-domain-class-barbarian-hint')?.textContent).toContain(
+      'always Outlands',
+    );
+
+    // Select hex (0,0) owned by 'a' -> Hex Inspector shows 125 fam (barbarian · outlands)
+    await act(async () => {
+      fireEvent.click(await waitForControl('select-domain-hexes-btn'));
+      await vi.dynamicImportSettled();
+    });
+    expect((await waitForControl('hex-max-cap-readout')).textContent).toContain('125 fam');
+    expect(document.getElementById('hex-inspector-panel')?.textContent).toContain(
+      'barbarian · outlands',
+    );
+  });
 });
 

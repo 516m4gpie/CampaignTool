@@ -170,6 +170,7 @@ import {
   computeDomainSummaries,
   computeEffectivePieceAreas,
   findDirectDomainAtPoint,
+  getEffectiveDomainType,
   removeDomainCascade,
   unassignTerritoryPieces,
   type DomainBrushShape,
@@ -3439,12 +3440,18 @@ export function App() {
               prev.present.politicsRules.tributeRoundingMode,
             )
           : 0;
-        const effectivePatch = resolveDomainTributePatch({
+        const resolvedPatch = resolveDomainTributePatch({
           existing,
           patch,
           currentRrBenchmarkGp,
           politicsRules: prev.present.politicsRules,
         });
+        const mergedForType = { ...existing, ...resolvedPatch };
+        const effectivePatch: Partial<DomainRecord> =
+          getEffectiveDomainType(mergedForType) === 'barbarian' &&
+          mergedForType.classification !== 'outlands'
+            ? { ...resolvedPatch, classification: 'outlands' }
+            : resolvedPatch;
         const isFiscalOnly = Object.keys(effectivePatch).length === 1 && 'fiscal' in effectivePatch;
         const bits: string[] = [];
         if (

@@ -17,6 +17,7 @@ import {
   HEX_SPLIT_AXES,
   getDomainMapCached,
   getDomainKindDisplayLabel,
+  getEffectiveDomainClassification,
   getEffectiveDomainType,
   pickNextDomainColor,
   type DomainBrushShape,
@@ -247,7 +248,9 @@ export const DomainsPanel = memo(function DomainsPanel({
       (d) =>
         d.name.toLowerCase().includes(q) ||
         getDomainKindDisplayLabel(d).toLowerCase().includes(q) ||
+        getEffectiveDomainClassification(d).toLowerCase().includes(q) ||
         d.classification.toLowerCase().includes(q) ||
+        DOMAIN_TYPE_BY_ID[getEffectiveDomainType(d)].label.toLowerCase().includes(q) ||
         d.tags.some((t) => t.toLowerCase().includes(q)),
     );
   }, [domains, searchQuery]);
@@ -1006,25 +1009,45 @@ export const DomainsPanel = memo(function DomainsPanel({
                   </select>
                 </label>
 
-                <label className="field-stack">
-                  <span className="field-label">Classification</span>
-                  <select
-                    id="edit-domain-class-select"
-                    className="select-input"
-                    value={activeDomain.classification}
-                    onChange={(e) =>
-                      onUpdateDomain(activeDomain.id, {
-                        classification: e.target.value as DomainClassification,
-                      })
-                    }
-                  >
-                    {DOMAIN_CLASSIFICATION_CATALOG.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {(() => {
+                  const isBarbarian = getEffectiveDomainType(activeDomain) === 'barbarian';
+                  const effectiveClass = getEffectiveDomainClassification(activeDomain);
+                  return (
+                    <label className="field-stack">
+                      <span className="field-label">Classification</span>
+                      <select
+                        id="edit-domain-class-select"
+                        className="select-input"
+                        value={effectiveClass}
+                        disabled={isBarbarian}
+                        onChange={(e) => {
+                          if (isBarbarian) return;
+                          onUpdateDomain(activeDomain.id, {
+                            classification: e.target.value as DomainClassification,
+                          });
+                        }}
+                      >
+                        {DOMAIN_CLASSIFICATION_CATALOG.map((item) => (
+                          <option
+                            key={item.id}
+                            value={item.id}
+                            disabled={isBarbarian && item.id !== 'outlands'}
+                          >
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                      {isBarbarian && (
+                        <span className="field-hint" id="edit-domain-class-barbarian-hint">
+                          Barbarian Clanholds are always Outlands (RR p. 353).
+                          {activeDomain.classification !== 'outlands'
+                            ? ` Stored tag "${activeDomain.classification}" can be cleaned via Territory Class → Fix tags.`
+                            : ''}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })()}
               </div>
 
               <label className="field-stack">

@@ -53,7 +53,11 @@ import {
   type DomainFeudalDirectMetrics,
   type FeudalRealmNetwork,
 } from '../politics/rulers';
-import type { DemographicRulesConfig, SerfdomCounts } from './demographicTypes';
+import {
+  getBarbarianMaxFamiliesPer6Mi,
+  type DemographicRulesConfig,
+  type SerfdomCounts,
+} from './demographicTypes';
 import {
   buildDemographicAtoms,
   buildDisjointCarvingAtResolution,
@@ -1441,6 +1445,7 @@ export function computeDomainFiscalState(params: {
     rulers,
     directMetricsByDomainId,
     politicsRules,
+    barbarianMaxFamiliesPer6Mi: getBarbarianMaxFamiliesPer6Mi(demographicRules),
   });
 
   // 5. Finalize DomainFiscalLedger for every domain

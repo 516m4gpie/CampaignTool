@@ -26,6 +26,7 @@ import {
 } from '../politics/domains';
 import {
   ACKS_II_DEFAULT_GROWTH_LIMITS,
+  BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI,
   C1028_DEFAULT_GROWTH_LIMITS,
   CORE_RACE_CATALOG,
   SERFDOM_CATALOG,
@@ -35,6 +36,7 @@ import {
   computeFreedomMorale,
   createDefaultHexDemographics,
   createDefaultRaceComposition,
+  getBarbarianMaxFamiliesPer6Mi,
   inspectHexDemographics,
   mergeHalfDemographicsIntoWhole,
   normalizeRaceComposition,
@@ -207,6 +209,25 @@ export function DemographicRulesSection({
                   }
                 />
               </div>
+            </div>
+            <div className="field-block" style={{ marginTop: 6 }}>
+              <label htmlFor="rules-cap-barbarian">
+                Barbarian Clanhold cap / 6-mi hex (RR p. 353, always Outlands)
+              </label>
+              <DraftNumberInput
+                id="rules-cap-barbarian"
+                min={0}
+                step={5}
+                integer
+                className="num-input"
+                value={getBarbarianMaxFamiliesPer6Mi(rules)}
+                onCommit={(v) =>
+                  patch({
+                    barbarianMaxFamiliesPer6Mi:
+                      v === BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI ? undefined : v,
+                  })
+                }
+              />
             </div>
           </div>
 
@@ -1913,8 +1934,11 @@ export function HexDemographicsSection({
         </div>
         <div className="revenue-summary-row">
           <span>
-            Max rural cap ({inspection.cap.classification})
-            {inspection.cap.isOverridden ? ' *override' : ''}
+            Max rural cap (
+            {inspection.cap.isBarbarianCap
+              ? 'barbarian · outlands'
+              : inspection.cap.classification}
+            ){inspection.cap.isOverridden ? ' *override' : ''}
           </span>
           <strong id="hex-max-cap-readout" className="mono-value">
             {Number.isInteger(inspection.cap.effectiveMaxRuralFamilies)
@@ -1962,7 +1986,13 @@ export function HexDemographicsSection({
               }));
             }}
           >
-            <option value="auto">Auto ({inspection.cap.classification})</option>
+            <option value="auto">
+              Auto (
+              {inspection.cap.isBarbarianCap
+                ? 'barbarian · outlands'
+                : inspection.cap.classification}
+              )
+            </option>
             {DOMAIN_CLASSIFICATION_CATALOG.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.label}

@@ -20,7 +20,12 @@ import {
   raceCompositionFromCounts,
   scaleSerfdomCounts,
 } from '../src/simulation/demographics';
-import { DEFAULT_DEMOGRAPHIC_RULES, isDefaultHumanRaceComposition } from '../src/simulation/demographicTypes';
+import {
+  BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI,
+  DEFAULT_DEMOGRAPHIC_RULES,
+  isDefaultHumanRaceComposition,
+} from '../src/simulation/demographicTypes';
+import { sanitizeDemographicRules } from '../src/persistence/campaignFile';
 import {
   arratGrid,
   cell,
@@ -218,6 +223,168 @@ describe('spatial accounting', () => {
       rules,
     );
     expect(overlay?.halfSplit?.negative.maxRuralFamilies).toBe(700);
+    expect(overlay?.halfSplit?.positive.maxRuralFamilies).toBe(170);
+  });
+
+  it('caps Barbarian Clanholds at 125 fam/6-mi hex and classifies them as Outlands across resolutions and legacy stale tags', () => {
+    const rules = createDefaultDemographicRules(); // C1028 340 / 700 / 1400
+    // Deliberately carry a stale legacy 'civilized' classification tag to prove effective Outlands + 125 cap
+    const barb = makeDomain('barb', 'Steppe Clanhold', {
+      domainType: 'barbarian',
+      classification: 'civilized',
+    });
+    const territories = assignTerritoryPieces([], barb.id, [cell(6, 0, 0)]);
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi['0,0'] = makeHex(0, 0, {
+      civilized: true,
+      demographics: createDefaultHexDemographics(125),
+    });
+
+    const cap6 = computeHexCarryingCapacity({
+      ...geometry,
+      coord: { q: 0, r: 0 },
+      resolution: 6,
+      hexRecord: layers.hexes6mi['0,0'],
+      hexLayers: layers,
+      domains: [barb],
+      territories,
+      rules,
+    });
+    expect(cap6.classification).toBe('outlands');
+    expect(cap6.isBarbarianCap).toBe(true);
+    expect(cap6.baseCapPer6Mi).toBe(BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI);
+    expect(cap6.effectiveMaxRuralFamilies).toBe(125);
+    expect(cap6.formulaSummary).toContain('125 (barbarian · outlands)');
+
+    // 3-mi and 1-mi hexes inside the 6-mi barbarian territory scale 125 proportionally
+    const cap3 = computeHexCarryingCapacity({
+      ...geometry,
+      coord: { q: 0, r: 0 },
+      resolution: 3,
+      hexRecord: makeHex(0, 0, { civilized: true }),
+      hexLayers: layers,
+      domains: [barb],
+      territories,
+      rules,
+    });
+    expect(cap3.classification).toBe('outlands');
+    expect(cap3.isBarbarianCap).toBe(true);
+    expect(cap3.effectiveMaxRuralFamilies).toBeCloseTo(31.25, 2);
+
+    const cap1 = computeHexCarryingCapacity({
+      ...geometry,
+      coord: { q: 0, r: 0 },
+      resolution: 1,
+      hexRecord: makeHex(0, 0, { civilized: true }),
+      hexLayers: layers,
+      domains: [barb],
+      territories,
+      rules,
+    });
+    expect(cap1.classification).toBe('outlands');
+    expect(cap1.effectiveMaxRuralFamilies).toBeCloseTo(125 / 36, 2);
+
+    // Domain summary carrying capacity matches 125 (not 340 or 1400)
+    const summaries = computeDomainDemographics([barb], territories, [], layers, ...arratGrid, rules);
+    expect(summaries.get(barb.id)!.ruralCarryingCapacity).toBeCloseTo(125, 6);
+    expect(summaries.get(barb.id)!.exceedsCap).toBe(false);
+
+    // Explicit GM max override and configurable barbarianMaxFamiliesPer6Mi work cleanly
+    const customRules = sanitizeDemographicRules({ ...rules, barbarianMaxFamiliesPer6Mi: 200 });
+    expect(customRules.barbarianMaxFamiliesPer6Mi).toBe(200);
+    expect(
+      sanitizeDemographicRules({ ...rules, barbarianMaxFamiliesPer6Mi: 125 }).barbarianMaxFamiliesPer6Mi,
+    ).toBeUndefined();
+    const customCap = computeHexCarryingCapacity({
+      ...geometry,
+      coord: { q: 0, r: 0 },
+      resolution: 6,
+      hexRecord: layers.hexes6mi['0,0'],
+      hexLayers: layers,
+      domains: [barb],
+      territories,
+      rules: customRules,
+    });
+    expect(customCap.effectiveMaxRuralFamilies).toBe(200);
+
+    const gmOverrideCap = computeHexCarryingCapacity({
+      ...geometry,
+      coord: { q: 0, r: 0 },
+      resolution: 6,
+      hexRecord: makeHex(0, 0, {
+        demographics: { ...createDefaultHexDemographics(100), maxRuralFamiliesOverride: 90 },
+      }),
+      hexLayers: layers,
+      domains: [barb],
+      territories,
+      rules,
+    });
+    expect(gmOverrideCap.effectiveMaxRuralFamilies).toBe(90);
+    expect(gmOverrideCap.isOverridden).toBe(true);
+  });
+
+  it('splits carrying capacity accurately between a Barbarian Clanhold (125) and Regular Outlands (340) sharing a hex', () => {
+    const rules = createDefaultDemographicRules();
+    const domBarb = makeDomain('dom-barb', 'Wolf Clanhold', {
+      domainType: 'barbarian',
+      classification: 'outlands',
+    });
+    const domOut = makeDomain('dom-out', 'Frontier March', {
+      domainType: 'regular',
+      classification: 'outlands',
+    });
+
+    let territories: DomainTerritoryPiece[] = [];
+    territories = assignTerritoryPieces(territories, domBarb.id, [cell(6, 0, 0, westHalf)]);
+    territories = assignTerritoryPieces(territories, domOut.id, [cell(6, 0, 0, eastHalf)]);
+
+    const layers = createEmptyMultiscaleLayers();
+    layers.hexes6mi['0,0'] = makeHex(0, 0, {
+      demographics: {
+        ...createDefaultHexDemographics(220),
+        halfOverrides: {
+          axis: 'vertical',
+          negative: createDefaultRuralProfile(80), // 80 > 62.5 (OVER barbarian half cap)
+          positive: createDefaultRuralProfile(140), // 140 <= 170 (OK regular outlands half cap)
+        },
+      },
+    });
+
+    const insp = inspectHexDemographics({
+      ...geometry,
+      coord: { q: 0, r: 0 },
+      resolution: 6,
+      hexLayers: layers,
+      domains: [domBarb, domOut],
+      territories,
+      rules,
+    });
+    expect(insp.cap.classification).toBe('outlands');
+    expect(insp.cap.isBarbarianCap).toBe(true);
+    expect(insp.cap.effectiveMaxRuralFamilies).toBe(232.5);
+    expect(insp.halves!.negative.halfMaxRuralFamilies).toBe(62.5);
+    expect(insp.halves!.negative.exceedsHalfCap).toBe(true);
+    expect(insp.halves!.positive.halfMaxRuralFamilies).toBe(170);
+    expect(insp.halves!.positive.exceedsHalfCap).toBe(false);
+
+    // buildCapacityAtoms must emit separate half-atoms even though both sides are 'outlands'
+    const summaries = computeDomainDemographics([domBarb, domOut], territories, [], layers, ...arratGrid, rules);
+    expect(summaries.get(domBarb.id)!.ruralCarryingCapacity).toBeCloseTo(62.5, 6);
+    expect(summaries.get(domBarb.id)!.exceedsCap).toBe(true);
+    expect(summaries.get(domOut.id)!.ruralCarryingCapacity).toBeCloseTo(170, 6);
+    expect(summaries.get(domOut.id)!.exceedsCap).toBe(false);
+
+    const overlay = evaluateHexOverlayDemographicsFast(
+      { q: 0, r: 0 },
+      6,
+      layers,
+      [domBarb, domOut],
+      territories,
+      BASE_GRID,
+      CALIBRATION,
+      rules,
+    );
+    expect(overlay?.halfSplit?.negative.maxRuralFamilies).toBe(62.5);
     expect(overlay?.halfSplit?.positive.maxRuralFamilies).toBe(170);
   });
 });

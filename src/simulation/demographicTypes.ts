@@ -25,11 +25,19 @@ export const ACKS_II_DEFAULT_GROWTH_LIMITS: Readonly<GrowthLimitsPer6MiHex> = {
   civilized: 780,
 };
 
+/** ACKS II RR p. 353 Barbarian Clanhold rural population cap per 6-mile hex. */
+export const BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI = 125;
+
 export interface DemographicRulesConfig {
   /** Persons per family for estimated headcount (RULES.md §3.3, default 5). */
   personsPerFamily: number;
   /** Base rural peasant family cap per 6-mile hex by classification (RULES.md §3.4). */
   growthLimitsPer6Mi: GrowthLimitsPer6MiHex;
+  /**
+   * Optional ACKS II RR p. 353 Barbarian Clanhold rural cap per 6-mile hex (default 125).
+   * Omitted when equal to the default 125 for backwards-compatible save parity.
+   */
+  barbarianMaxFamiliesPer6Mi?: number;
   /** Optional RR p. 340 littoral hex bonus: +1 hex-limit per adjacent fishable water hex. */
   enableLittoralWaterBonus: boolean;
   /** Major river (hasRiver) growth-limit multiplier (default 1.0 until changed by GM, RULES.md §4 #2). */
@@ -45,6 +53,16 @@ export interface DemographicRulesConfig {
   racialTradeBonusGp: number;
   /** Optional JJ p. 404 cultural diversity morale penalty toggle (default false, RULES.md §3.6). */
   enableCulturalDiversityMoralePenalty: boolean;
+}
+
+export function getBarbarianMaxFamiliesPer6Mi(
+  rules?: Pick<DemographicRulesConfig, 'barbarianMaxFamiliesPer6Mi'> | null,
+): number {
+  const raw = rules?.barbarianMaxFamiliesPer6Mi;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(0, Math.round(raw));
+  }
+  return BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI;
 }
 
 export function createDefaultDemographicRules(): DemographicRulesConfig {
@@ -351,6 +369,8 @@ export interface ChurchSplitResult {
 export interface HexCapBreakdown {
   classification: DomainClassification;
   classificationSource: 'hex_override' | 'domain' | 'civilized_default';
+  /** True when the effective base cap reflects a Barbarian Clanhold (RR p. 353, 125 fam/6-mi hex). */
+  isBarbarianCap?: boolean;
   baseCapPer6Mi: number;
   areaScaleFactor: number;
   isWaterHex: boolean;

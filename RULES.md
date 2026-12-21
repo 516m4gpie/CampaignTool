@@ -100,10 +100,12 @@ Default **`5`** (`RR` p. 339). The `5.86` realm figure (`JJ` p. 440) includes tr
 | Outlands | 185 fam / 6-mi hex | **340** |
 | Borderlands | 375 | **700** |
 | Civilized | 780 | **1,400** |
+| **Barbarian Clanhold (`RR` p. 353)** | **125** (always Outlands) | **125** (configurable `barbarianMaxFamiliesPer6Mi`, omitted when `125`) |
 
 Advancement keeps the **ACKS II family counts and conditions** (`RR` p. 340), any one of:
 - Outlands → Borderlands: ≥185 families + road to a small town within 24 mi + morale ≥ +1; **or** ≥5 hexes with ≥925 families + morale ≥ +1; **or** an urban settlement within 72 mi of a friendly city/large town.
 - Borderlands → Civilized: ≥375 families + road to a small town within 24 mi + morale ≥ +1; **or** ≥7 hexes with ≥1,200 families + morale ≥ +1; **or** an urban settlement within 48 mi of a friendly city/large town.
+- Barbarian Clanholds are always classified as Outlands (`RR` p. 353), cannot advance out of Outlands without converting to Transitional (`RR` p. 354), and scale their `125` fam/6-mi hex cap proportionally across `3-mi` (`31.25`) and `1-mi` (`3.47`) hexes and split half-hexes (while preserving explicit GM hex overrides).
 
 **Maritime / river scaling (proportional):** `RR` p. 340 *Littoral Hexes* (optional): adjacent fishable 6-mile water hexes count as territory for limits of growth (i.e. +1 hex-limit each, scaling automatically with 340/700/1,400). A major river (`hasRiver`) scales growth limits via a configurable **multiplier** (exact default value TBD, §4).
 

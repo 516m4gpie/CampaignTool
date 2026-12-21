@@ -1256,13 +1256,19 @@ export function computeFeudalRealmNetwork(params: {
   rulers: readonly RulerCharacterRecord[];
   directMetricsByDomainId: ReadonlyMap<string, DomainFeudalDirectMetrics>;
   politicsRules?: PoliticsRulesConfig;
+  barbarianMaxFamiliesPer6Mi?: number;
 }): FeudalRealmNetwork {
   const {
     domains,
     rulers,
     directMetricsByDomainId,
     politicsRules = DEFAULT_POLITICS_RULES,
+    barbarianMaxFamiliesPer6Mi = 125,
   } = params;
+  const effectiveBarbarianCap =
+    Number.isFinite(barbarianMaxFamiliesPer6Mi) && barbarianMaxFamiliesPer6Mi >= 0
+      ? Math.round(barbarianMaxFamiliesPer6Mi)
+      : 125;
 
   const cleanDomains = sanitizeDomainVassalLinks(domains);
   const domainById = new Map(cleanDomains.map((d) => [d.id, d]));
@@ -1478,9 +1484,9 @@ export function computeFeudalRealmNetwork(params: {
       }
       const ruralFam = direct.directRuralFamilies ?? 0;
       const urbanFam = direct.directUrbanFamilies ?? 0;
-      if (directSixMileHexes > EPS && ruralFam / directSixMileHexes > 125 + EPS) {
+      if (directSixMileHexes > EPS && ruralFam / directSixMileHexes > effectiveBarbarianCap + EPS) {
         warnings.push(
-          `Barbarian Clanhold density (${(ruralFam / directSixMileHexes).toFixed(1)} rural fam/6-mi hex) exceeds RR p. 353 cap of 125 fam/hex.`,
+          `Barbarian Clanhold density (${(ruralFam / directSixMileHexes).toFixed(1)} rural fam/6-mi hex) exceeds ${effectiveBarbarianCap === 125 ? 'RR p. 353 ' : ''}cap of ${effectiveBarbarianCap} fam/hex.`,
         );
       }
       if ((direct.maxUrbanSettlementFamilies ?? 0) >= 250) {

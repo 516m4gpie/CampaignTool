@@ -16,6 +16,7 @@ import { computeDomainDemographics } from '../src/simulation/demographics';
 import {
   applyDomainBigBrush,
   applySettlementUrbanRedistribution,
+  planDomainBigBrush,
   planSettlementUrbanRedistribution,
 } from '../src/simulation/domainBigBrush';
 import {
@@ -24,6 +25,7 @@ import {
   cell,
   eastHalf,
   geometry,
+  makeDomain,
   makeSettlement,
   serfdom,
   simulationWorld,
@@ -336,5 +338,40 @@ describe('ownership boundaries', () => {
     // Domain A hits its target 900 rural & ~50% church on its uncarved area
     expect(after2.get('dom-a')!.ruralFamilies).toBeCloseTo(900, 0);
     expect(after2.get('dom-a')!.churchSharePct).toBeCloseTo(50, 0);
+  });
+
+  it('uses the 125 fam/6-mi hex Barbarian Clanhold carrying capacity in Big Brush planning (full and split hexes)', () => {
+    const rules = createDefaultDemographicRules();
+    const domBarb = makeDomain('dom-barb', 'Steppe Clanhold', {
+      domainType: 'barbarian',
+      classification: 'borderlands', // stale legacy tag -> still Outlands + 125 cap
+    });
+    const domOut = makeDomain('dom-out', 'Frontier March', {
+      domainType: 'regular',
+      classification: 'outlands',
+    });
+    const layers = createEmptyMultiscaleLayers();
+    let terr = assignTerritoryPieces([], domBarb.id, [cell(6, 0, 0), cell(6, 1, 0, westHalf)]);
+    terr = assignTerritoryPieces(terr, domOut.id, [cell(6, 1, 0, eastHalf)]);
+
+    const plan = planDomainBigBrush({
+      ...simulationWorld(layers, [domBarb, domOut], terr, rules),
+      request: brushRequest(domBarb.id, {
+        applyRural: true,
+        targetRuralFamilies: 150,
+        ruralMode: 'carrying_capacity',
+      }),
+    });
+
+    // 1 full 6-mi hex (125) + 1 half 6-mi hex (62.5) = 187.5 total carrying capacity
+    expect(plan.ruralCarryingCapacityTotal).toBeCloseTo(187.5, 4);
+    expect(plan.ruralSlots).toHaveLength(2);
+    const fullSlot = plan.ruralSlots.find((s) => s.halfSide === 'whole');
+    const halfSlot = plan.ruralSlots.find((s) => s.halfSide === 'negative');
+    expect(fullSlot?.carryingCapacity).toBeCloseTo(125, 4);
+    expect(halfSlot?.carryingCapacity).toBeCloseTo(62.5, 4);
+    // Proportional 2:1 distribution across 125 and 62.5 gives 100 and 50 families
+    expect(fullSlot?.plannedRawRural).toBe(100);
+    expect(halfSlot?.plannedRawRural).toBe(50);
   });
 });

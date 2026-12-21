@@ -56,6 +56,7 @@ import {
 import { normalizeRaceComposition } from '../simulation/demographics';
 import { hashFnv1a32 } from '../simulation/prng';
 import {
+  BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI,
   DEFAULT_DEMOGRAPHIC_RULES,
   createDefaultDemographicRules,
   createDefaultRaceComposition,
@@ -379,6 +380,12 @@ export function sanitizeDemographicRules(raw: unknown): DemographicRulesConfig {
       ? (obj.growthLimitsPer6Mi as Record<string, unknown>)
       : {};
 
+  const rawBarbCap = obj.barbarianMaxFamiliesPer6Mi;
+  const customBarbarianCap =
+    typeof rawBarbCap === 'number' && Number.isFinite(rawBarbCap) && rawBarbCap >= 0
+      ? Math.round(rawBarbCap)
+      : BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI;
+
   return {
     personsPerFamily: sanitizePositiveNumber(
       obj.personsPerFamily,
@@ -408,6 +415,9 @@ export function sanitizeDemographicRules(raw: unknown): DemographicRulesConfig {
         ),
       ),
     },
+    ...(customBarbarianCap !== BARBARIAN_CLANHOLD_MAX_FAMILIES_PER_6MI
+      ? { barbarianMaxFamiliesPer6Mi: customBarbarianCap }
+      : {}),
     enableLittoralWaterBonus:
       typeof obj.enableLittoralWaterBonus === 'boolean'
         ? obj.enableLittoralWaterBonus

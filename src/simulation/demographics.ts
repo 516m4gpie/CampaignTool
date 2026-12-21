@@ -45,6 +45,8 @@ import {
   formatHexPartLabel,
   getDirectTerritoriesInHex,
   getDomainMapCached,
+  getEffectiveDomainClassification,
+  getEffectiveDomainType,
   getSettlementDirectDomain,
   getTerritoryPiecePolygon,
   resolveHalfSideForPoint,
@@ -59,6 +61,7 @@ import {
   createDefaultRaceComposition,
   createDefaultSerfdomCounts,
   createZeroSerfdomCounts,
+  getBarbarianMaxFamiliesPer6Mi,
   isDefaultHumanRaceComposition,
   type ChurchSplitResult,
   type CustomRaceShare,
@@ -1064,6 +1067,31 @@ export function countAdjacentFishableWaterHexes(
   return count;
 }
 
+interface DomainCapSpec {
+  classification: DomainClassification;
+  isBarbarian: boolean;
+  baseCapPer6Mi: number;
+  label: string;
+}
+
+/**
+ * Resolves a domain's effective territory classification and 6-mile base carrying capacity.
+ * Barbarian Clanholds are always Outlands and capped at 125 peasant families per 6-mile hex
+ * (RR p. 353, configurable via `rules.barbarianMaxFamiliesPer6Mi`).
+ */
+function getDomainCapSpec(
+  domain: DomainRecord,
+  rules: DemographicRulesConfig,
+): DomainCapSpec {
+  const classification = getEffectiveDomainClassification(domain);
+  const isBarbarian = getEffectiveDomainType(domain) === 'barbarian';
+  const baseCapPer6Mi = isBarbarian
+    ? safeNonNeg(getBarbarianMaxFamiliesPer6Mi(rules))
+    : safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+  const label = isBarbarian ? 'barbarian · outlands' : classification;
+  return { classification, isBarbarian, baseCapPer6Mi, label };
+}
+
 /**
  * Computes inspectable agricultural carrying capacity (maximum rural families)
  * for a single hex at 6-mi, 3-mi, or 1-mi resolution.
@@ -1102,6 +1130,7 @@ export function computeHexCarryingCapacity(params: {
   let classification: DomainClassification;
   let classificationLabel: string;
   let classificationSource: 'hex_override' | 'domain' | 'civilized_default';
+  let isBarbarianCap = false;
   let baseCapPer6Mi: number;
 
   if (hexRecord.demographics?.classificationOverride != null) {
@@ -1122,26 +1151,31 @@ export function computeHexCarryingCapacity(params: {
         if (aSide !== bSide) return aSide - bSide;
         return a.id.localeCompare(b.id);
       });
-      const domA = domainById.get(sorted[0]!.domainId)!;
-      const domB = domainById.get(sorted[1]!.domainId)!;
-      const capA = safeNonNeg(rules.growthLimitsPer6Mi[domA.classification]);
-      const capB = safeNonNeg(rules.growthLimitsPer6Mi[domB.classification]);
-      classification = domA.classification;
+      const specA = getDomainCapSpec(domainById.get(sorted[0]!.domainId)!, rules);
+      const specB = getDomainCapSpec(domainById.get(sorted[1]!.domainId)!, rules);
+      classification = specA.classification;
       classificationLabel =
-        domA.classification === domB.classification
-          ? domA.classification
-          : `${domA.classification}/${domB.classification} split`;
+        specA.label === specB.label
+          ? specA.label
+          : `${specA.label}/${specB.label} split`;
       classificationSource = 'domain';
-      baseCapPer6Mi = (capA + capB) / 2;
+      isBarbarianCap = specA.isBarbarian || specB.isBarbarian;
+      baseCapPer6Mi = (specA.baseCapPer6Mi + specB.baseCapPer6Mi) / 2;
     } else if (directPieces.length === 1) {
       const onlyPiece = directPieces[0]!;
       const dom = domainById.get(onlyPiece.domainId)!;
-      classification = dom.classification;
-      classificationLabel = classification;
+      const spec = getDomainCapSpec(dom, rules);
+      classification = spec.classification;
+      classificationLabel = spec.label;
       classificationSource = 'domain';
+      isBarbarianCap = spec.isBarbarian;
       if (onlyPiece.part.kind === 'half') {
-        const capClaimed = safeNonNeg(rules.growthLimitsPer6Mi[dom.classification]);
-        let compClass: DomainClassification = hexRecord.civilized ? 'civilized' : 'outlands';
+        const capClaimed = spec.baseCapPer6Mi;
+        const defaultCompClass: DomainClassification = hexRecord.civilized
+          ? 'civilized'
+          : 'outlands';
+        let compLabel: string = defaultCompClass;
+        let capComp = safeNonNeg(rules.growthLimitsPer6Mi[defaultCompClass]);
         if (resolution < 6 && territories.length > 0) {
           const coarserTerritories = territories.filter((p) => p.resolution > resolution);
           if (coarserTerritories.length > 0) {
@@ -1170,18 +1204,20 @@ export function computeHexCarryingCapacity(params: {
               );
               const compDom = hit ? domainById.get(hit.domainId) : undefined;
               if (compDom) {
-                compClass = compDom.classification;
+                const compSpec = getDomainCapSpec(compDom, rules);
+                compLabel = compSpec.label;
+                capComp = compSpec.baseCapPer6Mi;
+                if (compSpec.isBarbarian) isBarbarianCap = true;
               }
             }
           }
         }
-        const capComp = safeNonNeg(rules.growthLimitsPer6Mi[compClass]);
-        if (compClass !== dom.classification) {
-          classificationLabel = `${dom.classification}/${compClass} split`;
+        if (compLabel !== spec.label) {
+          classificationLabel = `${spec.label}/${compLabel} split`;
         }
         baseCapPer6Mi = (capClaimed + capComp) / 2;
       } else {
-        baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+        baseCapPer6Mi = spec.baseCapPer6Mi;
       }
     } else {
       // For finer resolutions without a direct piece, check coarser enclosing domain
@@ -1199,10 +1235,12 @@ export function computeHexCarryingCapacity(params: {
       }
 
       if (enclosingDomain) {
-        classification = enclosingDomain.classification;
-        classificationLabel = classification;
+        const spec = getDomainCapSpec(enclosingDomain, rules);
+        classification = spec.classification;
+        classificationLabel = spec.label;
         classificationSource = 'domain';
-        baseCapPer6Mi = safeNonNeg(rules.growthLimitsPer6Mi[classification]);
+        isBarbarianCap = spec.isBarbarian;
+        baseCapPer6Mi = spec.baseCapPer6Mi;
       } else {
         classification = hexRecord.civilized ? 'civilized' : 'outlands';
         classificationLabel = classification;
@@ -1287,6 +1325,7 @@ export function computeHexCarryingCapacity(params: {
   return {
     classification,
     classificationSource,
+    ...(isBarbarianCap ? { isBarbarianCap: true } : {}),
     baseCapPer6Mi,
     areaScaleFactor,
     isWaterHex,
@@ -1973,8 +2012,9 @@ function buildCapacityAtoms(
         continue;
       }
 
-      // Case C: Two half-owners with different classifications (or containing a mine so per-half
-      // mine ag-cap deductions stay isolated to the owning half) and no hex-level override
+      // Case C: Two half-owners with different effective base caps / classifications (e.g.,
+      // Barbarian Clanhold 125 vs Regular Outlands 340, or Outlands vs Borderlands), or containing
+      // a mine so per-half mine ag-cap deductions stay isolated to the owning half, with no hex-level override.
       const isTwoHalfSplit =
         directPieces.length === 2 &&
         p0 !== undefined &&
@@ -1982,15 +2022,23 @@ function buildCapacityAtoms(
         p0.part.kind === 'half' &&
         p1.part.kind === 'half' &&
         p0.part.axis === p1.part.axis;
+      const capSpecsDiffer = (() => {
+        if (!isTwoHalfSplit || !p0 || !p1) return false;
+        const spec0 = getDomainCapSpec(domainById.get(p0.domainId)!, rules);
+        const spec1 = getDomainCapSpec(domainById.get(p1.domainId)!, rules);
+        return (
+          spec0.classification !== spec1.classification ||
+          spec0.isBarbarian !== spec1.isBarbarian ||
+          Math.abs(spec0.baseCapPer6Mi - spec1.baseCapPer6Mi) > EPS
+        );
+      })();
       const shouldEmitHalfAtoms =
         isTwoHalfSplit &&
         p0 !== undefined &&
         p1 !== undefined &&
         hexRecord.demographics?.classificationOverride == null &&
         hexRecord.demographics?.maxRuralFamiliesOverride == null &&
-        (domainById.get(p0.domainId)!.classification !==
-          domainById.get(p1.domainId)!.classification ||
-          mineCellKeysByRes[res].has(key));
+        (capSpecsDiffer || mineCellKeysByRes[res].has(key));
 
       if (shouldEmitHalfAtoms) {
         const center = hexToImagePoint(coord, cfg, calibration);
@@ -2381,12 +2429,9 @@ export function inspectHexDemographics(params: {
           return cap.effectiveMaxRuralFamilies / 2;
         }
         const dom = domainId ? domainById.get(domainId) : undefined;
-        const sideClass: DomainClassification = dom
-          ? dom.classification
-          : capHexRecord.civilized
-            ? 'civilized'
-            : 'outlands';
-        const sideBaseCap = safeNonNeg(rules.growthLimitsPer6Mi[sideClass]);
+        const sideBaseCap = dom
+          ? getDomainCapSpec(dom, rules).baseCapPer6Mi
+          : safeNonNeg(rules.growthLimitsPer6Mi[capHexRecord.civilized ? 'civilized' : 'outlands']);
         const littoralFactor = 1 + cap.littoralBonusHexUnits;
         const halfGross =
           sideBaseCap * cap.areaScaleFactor * littoralFactor * cap.riverMultiplier * 0.5;
@@ -3558,12 +3603,9 @@ export function evaluateHexOverlayDemographicsFast(
             if (hit) dom = domainById.get(hit.domainId);
           }
         }
-        const sideClass: DomainClassification = dom
-          ? dom.classification
-          : capHexRecord.civilized
-            ? 'civilized'
-            : 'outlands';
-        const sideBaseCap = safeNonNeg(rules.growthLimitsPer6Mi[sideClass]);
+        const sideBaseCap = dom
+          ? getDomainCapSpec(dom, rules).baseCapPer6Mi
+          : safeNonNeg(rules.growthLimitsPer6Mi[capHexRecord.civilized ? 'civilized' : 'outlands']);
         const littoralFactor = 1 + cap.littoralBonusHexUnits;
         const halfGross =
           sideBaseCap * cap.areaScaleFactor * littoralFactor * cap.riverMultiplier * 0.5;
