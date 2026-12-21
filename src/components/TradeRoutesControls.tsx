@@ -86,6 +86,8 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
   onFocusRoute,
 }: TradeRoutesOverlayBarProps) {
   const [managerOpen, setManagerOpen] = useState(false);
+  const [showAutomatic, setShowAutomatic] = useState(false);
+  const [marketFilter, setMarketFilter] = useState('');
   const [quickFromId, setQuickFromId] = useState<string>('');
   const [quickToId, setQuickToId] = useState<string>('');
   const [quickMode, setQuickMode] = useState<TradeRouteMode>('road');
@@ -114,6 +116,19 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
     [tradeRoutes, evaluationsById],
   );
 
+  const automaticRoutes = useMemo(
+    () => Array.from(evaluationsById.values()).filter(ev => ev.isAutomatic).map(ev => ev.route),
+    [evaluationsById],
+  );
+  const linkedMarkets = useMemo(() => {
+    const ids = new Set(automaticRoutes.flatMap(r => [r.fromSettlementId, r.toSettlementId]));
+    return sortedSettlements.filter(s => ids.has(s.id));
+  }, [automaticRoutes, sortedSettlements]);
+  const filterId = linkedMarkets.some(s => s.id === marketFilter) ? marketFilter : '';
+  const visibleRoutes = showAutomatic
+    ? automaticRoutes.filter(r => !filterId || r.fromSettlementId === filterId || r.toSettlementId === filterId)
+    : tradeRoutes;
+
   const flowsActive = Boolean(
     marketRules.dynamicMarketsEnabled && marketRules.enableDynamicTradeFlows,
   );
@@ -130,7 +145,7 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
           <div className="territory-audit-header">
             <div>
               <strong>
-                Trade routes ({validCount} of {tradeRoutes.length} active in range) · Hex roads ({hexRoads.length})
+                Mapped routes ({validCount} of {tradeRoutes.length} in range) · Hex roads ({hexRoads.length})
               </strong>
               <div className="territory-audit-sub">
                 {flowsActive
@@ -149,8 +164,28 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
             </button>
           </div>
 
-          {/* Quick-Add Straight Route */}
-          {sortedSettlements.length >= 2 ? (
+          <div className="trade-route-quick-add">
+            <button type="button" className={`btn btn-xs${showAutomatic ? '' : ' btn-toggled'}`}
+              aria-pressed={!showAutomatic} onClick={() => { setShowAutomatic(false); onSelectRoute(null); }}>
+              Mapped
+            </button>
+            <button type="button" className={`btn btn-xs${showAutomatic ? ' btn-toggled' : ''}`}
+              aria-pressed={showAutomatic} onClick={() => { setShowAutomatic(true); onSelectRoute(null); }}>
+              Automatic links ({automaticRoutes.length})
+            </button>
+            {showAutomatic && (
+              <select aria-label="Filter automatic links by market" className="select-input"
+                value={filterId} onChange={e => { setMarketFilter(e.target.value); onSelectRoute(null); }}>
+                <option value="">All markets</option>
+                {linkedMarkets.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            )}
+          </div>
+          {showAutomatic ? (
+            <p className="field-hint">
+              Shortest paths within both markets’ ranges. Edit roads and trails under Mapped to change these links.
+            </p>
+          ) : sortedSettlements.length >= 2 ? (
             <div className="trade-route-quick-add">
               <select
                 id="quick-route-from-select"
@@ -211,12 +246,12 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
               </button>
             </div>
           ) : (
-            <p className="field-hint">Trade routes need two settlements. Draw by hex works without settlements.</p>
+            <p className="field-hint">Draw by hex works without settlements. Trade starts when a road connects two markets.</p>
           )}
 
           {/* Route List */}
           <div className="territory-audit-list trade-routes-list">
-            {hexRoads.map(road => {
+            {!showAutomatic && hexRoads.map(road => {
               const label = `${TRADE_ROUTE_MODE_BY_ID[road.mode].shortLabel} (${hexKey(road.hexes[0]!)}) → (${hexKey(road.hexes.at(-1)!)})`;
               return (
                 <div
@@ -242,18 +277,20 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
                     </div>
                   </div>
                   <div className="trade-route-meta">
-                    {(road.hexes.length - 1) * road.resolution} mi · {road.resolution}-mi grid · Territory access only
+                    {(road.hexes.length - 1) * road.resolution} mi · {road.resolution}-mi grid · Territory access &amp; market links
                   </div>
                 </div>
               );
             })}
-            {tradeRoutes.length === 0 && hexRoads.length === 0 ? (
+            {showAutomatic && visibleRoutes.length === 0 ? (
+              <div className="field-hint">No additional paths in range. Direct routes stay under Mapped.</div>
+            ) : !showAutomatic && tradeRoutes.length === 0 && hexRoads.length === 0 ? (
               <div className="field-hint">
                 No trade routes yet. Use <strong>Draw Route</strong> to trace roads/rivers with
                 waypoints on the map, or use <strong>+ Add</strong> above.
               </div>
             ) : (
-              tradeRoutes.map((route) => {
+              visibleRoutes.map((route) => {
                 const ev = evaluationsById.get(route.id);
                 const modeMeta = TRADE_ROUTE_MODE_BY_ID[route.mode];
                 const isSelected = selectedRouteId === route.id;
@@ -298,14 +335,16 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
                         >
                           Focus
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-subtle-danger"
-                          aria-label={`Delete route ${ev?.fromSettlementName ?? ''} to ${ev?.toSettlementName ?? ''}`}
-                          onClick={() => onDeleteRoute(route.id)}
-                        >
-                          ×
-                        </button>
+                        {!ev?.isAutomatic && (
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-subtle-danger"
+                            aria-label={`Delete route ${ev?.fromSettlementName ?? ''} to ${ev?.toSettlementName ?? ''}`}
+                            onClick={() => onDeleteRoute(route.id)}
+                          >
+                            ×
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -314,7 +353,7 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
                         <span>
                           {modeMeta.shortLabel} · {ev.validation.distanceMiles.toFixed(1)} mi /{' '}
                           {ev.validation.bindingRangeMiles} mi max
-                          {route.waypoints.length > 0 ? ` · ${route.waypoints.length} bends` : ''}
+                          {ev.isAutomatic ? ' · automatic' : route.waypoints.length > 0 ? ` · ${route.waypoints.length} bends` : ''}
                           {ev.validation.isCustomsUnion ? ' · 0% customs union' : ' · tariff applies'}
                           {route.riskPct > 0 ? ` · ${Math.round(route.riskPct * 100)}% risk` : ''}
                         </span>
@@ -333,7 +372,7 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
                       </div>
                     )}
 
-                    {isSelected && (
+                    {isSelected && !ev?.isAutomatic && (
                       <div
                         className="trade-route-editor"
                         onClick={(e) => e.stopPropagation()}
@@ -450,32 +489,31 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
                             Straighten (clear {route.waypoints.length} waypoints)
                           </button>
                         )}
-
-                        {flowsActive && filteredFlows.length > 0 && (
-                          <div className="trade-route-flows-box">
-                            <strong>Sub-Module B Active Flows:</strong>
-                            <div className="trade-route-flows-list">
-                              {filteredFlows
-                                .slice()
-                                .sort((a, b) => b.flowStPerMonth - a.flowStPerMonth)
-                                .slice(0, 6)
-                                .map((flow) => (
-                                  <div key={flow.commodityId} className="trade-flow-row">
-                                    <span>
-                                      {COMMODITY_BY_ID[flow.commodityId].shortName}{' '}
-                                      {flow.direction === 'from_to' ? '→' : '←'}
-                                    </span>
-                                    <span className="mono-value">
-                                      {formatVolume(flow.flowStPerMonth)} · margin{' '}
-                                      {flow.netMarginGpPerSt >= 0 ? '+' : ''}
-                                      {flow.netMarginGpPerSt.toFixed(2)} gp/st (frt{' '}
-                                      {flow.freightGpPerSt.toFixed(2)})
-                                    </span>
-                                  </div>
-                                ))}
-                            </div>
-                          </div>
-                        )}
+                      </div>
+                    )}
+                    {isSelected && flowsActive && filteredFlows.length > 0 && (
+                      <div className="trade-route-flows-box">
+                        <strong>Sub-Module B Active Flows:</strong>
+                        <div className="trade-route-flows-list">
+                          {filteredFlows
+                            .slice()
+                            .sort((a, b) => b.flowStPerMonth - a.flowStPerMonth)
+                            .slice(0, 6)
+                            .map((flow) => (
+                              <div key={flow.commodityId} className="trade-flow-row">
+                                <span>
+                                  {COMMODITY_BY_ID[flow.commodityId].shortName}{' '}
+                                  {flow.direction === 'from_to' ? '→' : '←'}
+                                </span>
+                                <span className="mono-value">
+                                  {formatVolume(flow.flowStPerMonth)} · margin{' '}
+                                  {flow.netMarginGpPerSt >= 0 ? '+' : ''}
+                                  {flow.netMarginGpPerSt.toFixed(2)} gp/st (frt{' '}
+                                  {flow.freightGpPerSt.toFixed(2)})
+                                </span>
+                              </div>
+                            ))}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -547,14 +585,14 @@ export const TradeRoutesOverlayBar = memo(function TradeRoutesOverlayBar({
               type="button"
               className="btn btn-xs btn-primary"
               title="Draw a trade road, trail, river, or sea lane between settlements (with optional waypoints)"
-              onClick={() => { setManagerOpen(false); onStartDrawing(draft.mode); }}
+              onClick={() => { setManagerOpen(false); setShowAutomatic(false); onStartDrawing(draft.mode); }}
             >
               + Draw Route
             </button>
 
             <button id="start-hex-road-btn" type="button" className="btn btn-xs"
-              title="Draw a road or trail through hex centers without adding a market trade route"
-              onClick={() => { setManagerOpen(false); onStartDrawing(draft.mode === 'trail' ? 'trail' : 'road', true); }}>
+              title="Draw through hexes to connect territory and markets along a road or trail"
+              onClick={() => { setManagerOpen(false); setShowAutomatic(false); onStartDrawing(draft.mode === 'trail' ? 'trail' : 'road', true); }}>
               + Draw by hex
             </button>
 

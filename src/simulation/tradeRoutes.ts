@@ -59,7 +59,7 @@ export function computeTradeRouteDistanceMiles(
     Number.isFinite(route.distanceMilesOverride) &&
     route.distanceMilesOverride > 0
   ) {
-    return Math.round(route.distanceMilesOverride * 10) / 10;
+    return route.distanceMilesOverride;
   }
   const pts = computeTradeRoutePolyline(route, settlementById);
   if (pts.length < 2) return 0;
@@ -70,7 +70,12 @@ export function computeTradeRouteDistanceMiles(
     pxLen += Math.hypot(b.x - a.x, b.y - a.y);
   }
   const ppm = Math.max(0.001, pixelsPerMile);
-  return Math.round((pxLen / ppm) * 10) / 10;
+  // Round only for display. A route just outside mutual range must stay outside.
+  return pxLen / ppm;
+}
+
+export function marketPairKey(a: string, b: string): string {
+  return JSON.stringify(a < b ? [a, b] : [b, a]);
 }
 
 export type TradeRouteStatus = 'valid' | 'closed' | 'out_of_range' | 'inactive_market';
@@ -248,15 +253,13 @@ export function applyRawTradeRouteEqualization(params: {
   for (const route of validRoutes) {
     const a = route.fromSettlementId;
     const b = route.toSettlementId;
-    const pairKey = a < b ? `${a}|${b}` : `${b}|${a}`;
+    const pairKey = marketPairKey(a, b);
     const dist = validationsByRouteId.get(route.id)?.distanceMiles ?? Infinity;
     const prev = pairBestRoute.get(pairKey);
     if (!prev || dist < prev.dist || (dist === prev.dist && route.id < prev.route.id)) {
       pairBestRoute.set(pairKey, { route, dist });
     }
   }
-
-  const uniqueEdges = Array.from(pairBestRoute.values());
 
   // Sort markets largest-first per JJ p. 203
   const orderedMarkets = Array.from(endpointsById.values()).sort((a, b) => {
@@ -266,29 +269,21 @@ export function applyRawTradeRouteEqualization(params: {
     return a.settlementId.localeCompare(b.settlementId);
   });
 
-  const processedPairs = new Set<string>();
-  const appliedByRouteId = new Map<string, RawEqualizationRouteSummary>();
+  // Assign each pair to the first market in the processing order. This avoids
+  // scanning the entire network again for every hub in a connected region.
+  const order = new Map(orderedMarkets.map((market, i) => [market.settlementId, i]));
+  const byHub = new Map<string, { route: TradeRouteRecord; dist: number; partner: TradeRouteEndpointInfo }[]>();
+  for (const { route, dist } of pairBestRoute.values()) {
+    const { fromSettlementId: a, toSettlementId: b } = route;
+    const [hub, partner] = order.get(a)! < order.get(b)! ? [a, b] : [b, a];
+    const incident = byHub.get(hub) ?? [];
+    incident.push({ route, dist, partner: endpointsById.get(partner)! });
+    byHub.set(hub, incident);
+  }
 
+  const appliedByRouteId = new Map<string, RawEqualizationRouteSummary>();
   for (const hub of orderedMarkets) {
-    const incident = uniqueEdges
-      .filter(
-        ({ route }) =>
-          route.fromSettlementId === hub.settlementId ||
-          route.toSettlementId === hub.settlementId,
-      )
-      .map(({ route, dist }) => {
-        const partnerId =
-          route.fromSettlementId === hub.settlementId
-            ? route.toSettlementId
-            : route.fromSettlementId;
-        const partner = endpointsById.get(partnerId)!;
-        const pairKey =
-          hub.settlementId < partnerId
-            ? `${hub.settlementId}|${partnerId}`
-            : `${partnerId}|${hub.settlementId}`;
-        return { route, dist, partner, pairKey };
-      })
-      .filter((item) => !processedPairs.has(item.pairKey))
+    const incident = (byHub.get(hub.settlementId) ?? [])
       .sort((a, b) => {
         const rankDiff =
           getMarketClassRank(a.partner.marketClass) -
@@ -301,8 +296,7 @@ export function applyRawTradeRouteEqualization(params: {
         return a.route.id.localeCompare(b.route.id);
       });
 
-    for (const { route, partner, pairKey } of incident) {
-      processedPairs.add(pairKey);
+    for (const { route, partner } of incident) {
       const dmHub = currentDms.get(hub.settlementId);
       const dmPartner = currentDms.get(partner.settlementId);
       if (!dmHub || !dmPartner) continue;
@@ -611,15 +605,11 @@ export function computeDynamicTradeFlows(params: {
   for (const r of validRoutes) {
     const a = r.fromSettlementId;
     const b = r.toSettlementId;
-    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+    const key = marketPairKey(a, b);
     const list = routesByPair.get(key) ?? [];
     list.push(r);
     routesByPair.set(key, list);
   }
-
-  // Signed flow per route & commodity: positive = fromSettlementId -> toSettlementId, negative = reverse
-  const signedFlow = new Map<string, number>();
-  const edgeKey = (routeId: string, cId: CommodityId) => `${routeId}:${cId}`;
 
   const getPhysicalWeightFactor = (
     src: DynamicTradeFlowSettlementInput,
@@ -638,18 +628,22 @@ export function computeDynamicTradeFlows(params: {
     const getSupplyFloor = (s: DynamicTradeFlowSettlementInput): number =>
       Math.min(s.supplySt[cId], 0.05 * s.demandSt[cId]);
 
-    // Recompute current effective supplies from signed flows (exact: base + net)
+    // One network can connect many market pairs. Track net imports incrementally
+    // instead of scanning every route for each price and supply query.
+    const signedFlow = new Map<string, number>();
+    const net = new Map<string, number>();
+    const setFlow = (route: TradeRouteRecord, value: number) => {
+      const delta = value - (signedFlow.get(route.id) ?? 0);
+      if (!delta) return;
+      signedFlow.set(route.id, value);
+      const { fromSettlementId: from, toSettlementId: to } = route;
+      net.set(from, (net.get(from) ?? 0) - delta);
+      net.set(to, (net.get(to) ?? 0) + delta);
+    };
     const getEffSupply = (settlementId: string): number => {
       const s = params.settlements.get(settlementId);
       if (!s) return 0;
-      let net = 0;
-      for (const r of validRoutes) {
-        const f = signedFlow.get(edgeKey(r.id, cId)) ?? 0;
-        if (f === 0) continue;
-        if (r.fromSettlementId === settlementId) net -= f;
-        else if (r.toSettlementId === settlementId) net += f;
-      }
-      return Math.max(getSupplyFloor(s), s.supplySt[cId] + net);
+      return Math.max(getSupplyFloor(s), s.supplySt[cId] + (net.get(settlementId) ?? 0));
     };
 
     for (let iter = 0; iter < iterations; iter++) {
@@ -712,16 +706,14 @@ export function computeDynamicTradeFlows(params: {
         // Decay non-selected parallel routes toward zero so diverted cargo shifts cleanly
         for (const r of pairRoutes) {
           if (r === bestRoute) continue;
-          const k = edgeKey(r.id, cId);
-          const cur = signedFlow.get(k) ?? 0;
+          const cur = signedFlow.get(r.id) ?? 0;
           if (Math.abs(cur) > 1e-6) {
-            signedFlow.set(k, cur * (1 - 0.5 * kappa));
+            setFlow(r, cur * (1 - 0.5 * kappa));
           }
         }
 
         if (!bestRoute) continue;
-        const k = edgeKey(bestRoute.id, cId);
-        const curSigned = signedFlow.get(k) ?? 0;
+        const curSigned = signedFlow.get(bestRoute.id) ?? 0;
         const a = params.settlements.get(bestRoute.fromSettlementId)!;
         const b = params.settlements.get(bestRoute.toSettlementId)!;
         const cap = getRouteCommodityMonthlyCap(bestRoute, cId, a.marketClass, b.marketClass);
@@ -747,10 +739,10 @@ export function computeDynamicTradeFlows(params: {
           const targetDelta = desiredTotal - Math.max(0, curInDir);
           const nextInDir = clamp(Math.max(0, curInDir) + kappa * targetDelta, 0, maxExportable);
           const nextSigned = nextInDir * bestDirection;
-          signedFlow.set(k, nextSigned === 0 ? 0 : nextSigned);
+          setFlow(bestRoute, nextSigned);
         } else if (bestMargin < -0.5 * meta.priceStepGp && Math.abs(curSigned) > 1e-6) {
           const decayed = curSigned * (1 - 0.5 * kappa);
-          signedFlow.set(k, decayed === 0 ? 0 : decayed);
+          setFlow(bestRoute, decayed);
         }
       }
     }
@@ -766,7 +758,7 @@ export function computeDynamicTradeFlows(params: {
     const totalOutBySettlement = new Map<string, number>();
 
     for (const r of validRoutes) {
-      const f = signedFlow.get(edgeKey(r.id, cId)) ?? 0;
+      const f = signedFlow.get(r.id) ?? 0;
       if (Math.abs(f) < 0.01) continue;
       const a = params.settlements.get(r.fromSettlementId)!;
       const b = params.settlements.get(r.toSettlementId)!;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { traceHexRoad, type HexRoadRecord } from '../src/campaign/hexRoads';
 import { hexToImagePoint } from '../src/geometry/hexGrid';
 import {
   createEmptyMultiscaleLayers,
@@ -362,6 +363,73 @@ describe('Trade routes and Sub-Module B flows', () => {
     return out;
   };
 
+  it('trades over the shortest open road or trail within mutual range and never duplicates a direct link', () => {
+    const a = hexToImagePoint({ q: 0, r: 0 }, ...arratGrid);
+    const b = hexToImagePoint({ q: 3, r: 0 }, ...arratGrid);
+    const city = makeSettlement('City', a.x + 1, a.y, 3500, { marketClassOverride: 'III' });
+    const ford = makeSettlement('Ford', b.x, b.y, 90, { marketClassOverride: 'VI' });
+    const base = { ...geometry, settlements: [ford, city], hexLayers: createEmptyMultiscaleLayers(), features: [], mines: [] };
+    const road = (id: string, cells: [number, number][], mode: 'trail' | 'road' = 'road'): HexRoadRecord => ({
+      id, mode, resolution: 6, isActive: true, hexes: traceHexRoad(cells.map(([q, r]) => ({ q, r }))),
+    });
+    const west = road('west', [[0, 0], [1, 0]]);
+    const trail = road('trail', [[3, 0], [1, 0]], 'trail');
+    const detour = road('detour', [[1, 0], [1, 1], [2, 1], [3, 0]]);
+    const long = road('long', [[1, 0], [1, 2], [3, 0]]);
+    const result = evaluateCampaignMarkets({ ...base, hexRoads: [detour, west, trail] });
+    expect(result.tradeRoutesById.size).toBe(1);
+    const auto = [...result.tradeRoutesById.values()][0]!;
+    expect(auto).toMatchObject({ isAutomatic: true, route: { mode: 'trail' }, validation: { bindingRangeMiles: 24 } });
+    expect(auto.validation.distanceMiles).toBeCloseTo(18);
+    expect(auto.rawEqualization).not.toBeNull();
+    expect(result.bySettlementId.get(city.id)!.connectedRouteIds).toEqual([auto.route.id]);
+
+    const closed = { ...trail, isActive: false };
+    const fallback = evaluateCampaignMarkets({ ...base, hexRoads: [west, closed, detour] }).tradeRoutesById.get(auto.route.id)!;
+    expect(fallback.validation.distanceMiles).toBeCloseTo(24);
+    expect(fallback.route.mode).toBe('road');
+    expect(fallback.polyline).toContainEqual(hexToImagePoint({ q: 1, r: 1 }, ...arratGrid));
+    expect(evaluateCampaignMarkets({ ...base, hexRoads: [west, long] }).tradeRoutesById.size).toBe(0);
+
+    const direct = { ...createDefaultTradeRouteRecord({ id: 'direct', fromSettlementId: ford.id, toSettlementId: city.id }),
+      riskPct: 0.1, distanceMilesOverride: 18 };
+    const hexRoads = [trail, west];
+    const mapped = evaluateCampaignMarkets({ ...base, hexRoads, tradeRoutes: [direct] });
+    expect([...mapped.tradeRoutesById.keys()]).toEqual(['direct']);
+    const parallel = evaluateCampaignMarkets({ ...base, hexRoads, tradeRoutes: [{ ...direct, distanceMilesOverride: 21 }] });
+    expect(parallel.tradeRoutesById.get('direct')!.rawEqualization).toBeNull();
+    expect(parallel.tradeRoutesById.get(auto.route.id)!.rawEqualization).not.toBeNull();
+    const river = evaluateCampaignMarkets({ ...base, hexRoads, tradeRoutes: [{ ...direct, mode: 'river' }] });
+    expect(river.tradeRoutesById.size).toBe(2);
+    expect([...river.tradeRoutesById.values()].filter(e => e.rawEqualization)).toHaveLength(1);
+  });
+
+  it('joins mapped roads at crossings, measures partial overrides and never infers overland hops from water or proximity', () => {
+    const base = {
+      ...geometry, calibration: { ...geometry.calibration, pixelsPerMile: 10 },
+      settlements: [makeSettlement('A', 0, 0, 100), makeSettlement('B', 100, 100, 100),
+        makeSettlement('C', 200, 0, 0), makeSettlement('D', 100, -100, 0)],
+      hexLayers: createEmptyMultiscaleLayers(), features: [], mines: [],
+      marketRules: { ...createDefaultMarketRules(), dynamicMarketsEnabled: true },
+    };
+    const ac = { ...createDefaultTradeRouteRecord({ id: 'ac', fromSettlementId: 'A', toSettlementId: 'C' }),
+      riskPct: 0.2, distanceMilesOverride: 28, capacityStPerMonthOverride: 80 };
+    const bd = { ...createDefaultTradeRouteRecord({ id: 'bd', fromSettlementId: 'B', toSettlementId: 'D', mode: 'trail' }),
+      riskPct: 0.1, capacityStPerMonthOverride: 40 };
+    const connected = evaluateCampaignMarkets({ ...base, tradeRoutes: [ac, bd] });
+    const link = [...connected.tradeRoutesById.values()].find(e => e.isAutomatic)!;
+    expect(link.validation.distanceMiles).toBeCloseTo(24);
+    expect(link.route.riskPct).toBeCloseTo(0.28);
+    expect(link.route.capacityStPerMonthOverride).toBe(40);
+    expect(link.route.waypoints).toEqual([{ x: 100, y: 0 }]);
+    expect(connected.bySettlementId.get('C')!.connectedRouteIds).toEqual([]);
+    for (const tradeRoutes of [[], [ac, { ...bd, mode: 'sea' as const }], [{ ...ac, distanceMilesOverride: 28.02 }, bd]]) {
+      const isolated = evaluateCampaignMarkets({ ...base, tradeRoutes }).bySettlementId.get('A')!;
+      expect(isolated.connectedRouteIds).toHaveLength(0);
+      expect(isolated.commodities.spices.monthlySupplySt).toBeLessThan(connected.bySettlementId.get('A')!.commodities.spices.monthlySupplySt!);
+    }
+  });
+
   it('validates JJ p. 203 Range of Trade and applies Cyfaraun/Samos + equal-class RAW equalization', () => {
     const ppm = 10;
     const castle = makeSettlement('Border Castle', 0, 0, 100, { id: 'stl-castle' });
@@ -528,6 +596,21 @@ describe('Trade routes and Sub-Module B flows', () => {
     expect(flowEval.bySettlementId.get('stl-berg')!.commodities.grain_vegetables.netTradeFlowSt).toBeGreaterThan(0);
     expect(flowEval.bySettlementId.get('stl-berg')!.commodities.grain_vegetables.effectiveDm).toBeLessThanOrEqual(baseEval.bySettlementId.get('stl-berg')!.commodities.grain_vegetables.effectiveDm);
     expect(flowEval.bySettlementId.get('stl-plain')!.commodities.common_metal.netTradeFlowSt).toBeGreaterThan(0);
+
+    const byLand = evaluateCampaignMarkets({
+      ...geometry, settlements: [sGrain, sMine], hexLayers, features: [], mines: [ironMine],
+      sovereignBySettlementId: new Map([[sGrain.id, 'realm'], [sMine.id, 'realm']]),
+      hexRoads: [{ id: 'road', mode: 'road', resolution: 6, isActive: true, hexes: traceHexRoad([{ q: 0, r: 0 }, { q: 4, r: 0 }]) }],
+      marketRules: { ...createDefaultMarketRules(), dynamicMarketsEnabled: true, enableDynamicTradeFlows: true },
+    });
+    const [auto] = byLand.tradeRoutesById.values();
+    expect(auto!.isAutomatic).toBe(true);
+    expect(auto!.totalVolumeStPerMonth).toBeGreaterThan(0);
+    for (const flow of auto!.activeFlows) {
+      const { commodityId } = flow;
+      expect(byLand.bySettlementId.get(sMine.id)!.commodities[commodityId].netTradeFlowSt)
+        .toBeCloseTo(-byLand.bySettlementId.get(sGrain.id)!.commodities[commodityId].netTradeFlowSt);
+    }
   });
 
   it('persists tradeRoutes in schema v11, omits when empty, and prunes orphaned endpoints on load', () => {

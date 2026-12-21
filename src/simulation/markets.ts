@@ -23,6 +23,8 @@ import {
   type ScaleCalibration,
 } from '../geometry/hexGrid';
 import { gridConfigForResolution } from '../geometry/multiscale';
+import type { HexRoadRecord } from '../campaign/hexRoads';
+import { discoverMarketRoads } from './marketRoads';
 import { ruralFamiliesBy6MiHex } from './demographics';
 import { evaluateHexLandValue } from './economy';
 import { getEffectiveMineCharterTier } from './mining';
@@ -1238,6 +1240,7 @@ export interface CommodityMarketEvaluation {
 }
 
 export interface TradeRouteEvaluation {
+  isAutomatic: boolean;
   route: TradeRouteRecord;
   fromSettlementName: string;
   toSettlementName: string;
@@ -1315,11 +1318,12 @@ export function evaluateCampaignMarkets(params: {
   marketRules?: MarketRulesConfig;
   miningRules?: MiningRulesConfig;
   tradeRoutes?: readonly TradeRouteRecord[];
+  hexRoads?: readonly HexRoadRecord[];
   sovereignBySettlementId?: ReadonlyMap<string, string | null>;
 }): CampaignMarketsEvaluation {
   const rules = sanitizeMarketRules(params.marketRules);
   const miningRules = params.miningRules ?? DEFAULT_MINING_RULES;
-  const tradeRoutes = params.tradeRoutes ?? [];
+  const tradeRoutes = [...(params.tradeRoutes ?? [])];
   const useDynamic = usesDynamicProduction(rules);
   const useDynamicTradeFlows = Boolean(useDynamic && rules.enableDynamicTradeFlows);
   const grid = gridConfigForResolution(params.baseConfig, 6);
@@ -1403,26 +1407,40 @@ export function evaluateCampaignMarkets(params: {
     ]),
   );
 
-  // Validate all Stage 13b mapped trade routes against JJ p. 203 Range of Trade
+  // Keep the derived links local to this evaluation. Both economic modes
+  // consume the same validated network, including explicit river and sea legs.
   const validationsByRouteId = new Map<string, TradeRouteValidation>();
-  const polylinesByRouteId = new Map<string, TradeRouteWaypoint[]>();
   const connectedRoutesBySettlementId = new Map<string, string[]>();
   for (const p of prepared) connectedRoutesBySettlementId.set(p.settlement.id, []);
 
-  for (const route of tradeRoutes) {
+  function validate(route: TradeRouteRecord, distanceMiles: number) {
     const from = endpointsById.get(route.fromSettlementId);
     const to = endpointsById.get(route.toSettlementId);
-    if (!from || !to) continue;
-    const polyline = computeTradeRoutePolyline(route, settlementById);
-    const distanceMiles = computeTradeRouteDistanceMiles(route, settlementById, pxPerMile);
+    if (!from || !to) return;
     const validation = evaluateTradeRouteValidation({ route, from, to, distanceMiles });
     validationsByRouteId.set(route.id, validation);
-    polylinesByRouteId.set(route.id, polyline);
+    if (validation.status !== 'valid') return;
     connectedRoutesBySettlementId.get(route.fromSettlementId)!.push(route.id);
     connectedRoutesBySettlementId.get(route.toSettlementId)!.push(route.id);
   }
 
-  const activeMarkets = prepared.filter((p) => p.hasActiveMarket);
+  for (const route of tradeRoutes) {
+    validate(route, computeTradeRouteDistanceMiles(route, settlementById, pxPerMile));
+  }
+  const automaticIds = new Set<string>();
+  const discovered = discoverMarketRoads({
+    settlements: params.settlements,
+    hexGridConfig: params.baseConfig,
+    calibration: params.calibration,
+    tradeRoutes,
+    hexRoads: params.hexRoads,
+  }, endpointsById, validationsByRouteId);
+  for (const { route, distanceMiles } of discovered) {
+    tradeRoutes.push(route);
+    automaticIds.add(route.id);
+    validate(route, distanceMiles);
+  }
+
   // docs/MARKETS_AND_DYNAMIC_TRADE.md §4.2 A2: regional hinterlands & unlinked mines route to
   // populated market settlements (>= 75 urban families) so 0-family fortified keeps never swallow production.
   const catchmentMarkets = prepared.filter((p) => p.settlement.urbanFamilies >= 75);
@@ -1570,21 +1588,7 @@ export function evaluateCampaignMarkets(params: {
 
     const assignedHexes = hexesBySettlementId.get(settlement.id) ?? [];
     const assignedMines = minesBySettlementId.get(settlement.id) ?? [];
-    const hasValidMappedRoute = (connectedRoutesBySettlementId.get(settlement.id) ?? []).some(
-      (rId) => validationsByRouteId.get(rId)?.status === 'valid',
-    );
-    const isIsolated =
-      useDynamic &&
-      !hasValidMappedRoute &&
-      !activeMarkets.some((other) => {
-        if (other.settlement.id === settlement.id) return false;
-        const distMi =
-          Math.hypot(settlement.x - other.settlement.x, settlement.y - other.settlement.y) / pxPerMile;
-        const mutualRoad = Math.min(p.roadRangeMi, other.roadRangeMi);
-        const canWater = (p.hasCoast && other.hasCoast) || (p.hasRiver && other.hasRiver);
-        const mutualWater = canWater ? Math.min(p.waterRangeMi, other.waterRangeMi) : 0;
-        return distMi <= Math.max(mutualRoad, mutualWater) + 1e-6;
-      });
+    const isIsolated = useDynamic && !connectedRoutesBySettlementId.get(settlement.id)?.length;
 
     const dynamicResult = useDynamic
       ? computeDynamicSettlementProduction({
@@ -1644,7 +1648,8 @@ export function evaluateCampaignMarkets(params: {
       route,
       fromSettlementName: from.settlementName,
       toSettlementName: to.settlementName,
-      polyline: polylinesByRouteId.get(route.id) ?? [],
+      isAutomatic: automaticIds.has(route.id),
+      polyline: computeTradeRoutePolyline(route, settlementById),
       validation,
       rawEqualization: rawEqualization.appliedByRouteId.get(route.id) ?? null,
       activeFlows: dynamicTradeFlows?.flowsByRouteId.get(route.id) ?? [],

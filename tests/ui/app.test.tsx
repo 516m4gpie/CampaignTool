@@ -1139,6 +1139,8 @@ describe('campaign sessions', () => {
     // Both endpoints are empty. The small town lies off-center in an intermediate hex.
     const town = hexToImagePoint({ q: 1, r: 1 }, doc.grid, doc.calibration);
     doc.settlements.push(makeSettlement('Hilltop', town.x + 5, town.y, 500, { settlementType: 'small_town' }));
+    const mill = hexToImagePoint({ q: 0, r: 1 }, doc.grid, doc.calibration);
+    doc.settlements.push(makeSettlement('Mill', mill.x, mill.y, 90));
     const session = start(doc);
     const clickCell = (q: number, r: number) => {
       const { x, y } = hexToImagePoint({ q, r }, doc.grid, doc.calibration);
@@ -1160,7 +1162,7 @@ describe('campaign sessions', () => {
     fireEvent.click(input('finish-hex-road-btn'));
     const saved = flush();
     expect(saved.tradeRoutes).toHaveLength(0);
-    expect(saved.settlements).toHaveLength(1);
+    expect(saved.settlements).toHaveLength(2);
     expect(saved.hexRoads).toMatchObject([{
       resolution: 6, mode: 'trail', isActive: true,
       hexes: [{ q: 0, r: 0 }, { q: 0, r: 1 }, { q: 1, r: 1 }, { q: 2, r: 1 }],
@@ -1170,9 +1172,19 @@ describe('campaign sessions', () => {
     fireEvent.click(input('res-1-btn'));
     fireEvent.change(input('overlay-mode-select'), { target: { value: 'trade_routes' } });
     fireEvent.click(input('open-trade-routes-manager-btn'));
+    fireEvent.click(screen.getByText('Automatic links (1)'));
+    expect(input('trade-routes-manager').textContent).toContain('Hilltop ↔ Mill');
+    expect(input('trade-routes-manager').textContent).toContain('6.0 mi / 24 mi max');
+    fireEvent.click(screen.getByText('Focus'));
+    expect(screen.queryByLabelText(/Delete route/)).toBeNull();
+    expect(screen.queryByLabelText(/Open \/ Active/)).toBeNull();
+    expect(flush().tradeRoutes).toHaveLength(0);
+    fireEvent.click(screen.getByText('Mapped'));
     fireEvent.click(screen.getByText('Close road'));
     expect(flush().hexRoads[0]?.isActive).toBe(false);
+    expect(screen.getByText('Automatic links (0)')).toBeTruthy();
     fireEvent.click(screen.getByText('Reopen road'));
+    expect(screen.getByText('Automatic links (1)')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Delete Trail/ }));
     expect(flush().hexRoads).toHaveLength(0);
     fireEvent.click(input('topbar-undo-btn'));

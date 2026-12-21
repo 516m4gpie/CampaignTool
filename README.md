@@ -151,8 +151,9 @@ Use **Verify tags** to preview suggested changes. The default check uses distanc
 To map a road, select **Trade Roads** in the bottom bar.
 
 - **Draw by hex** works even on an empty map. Pick Road or Trail, click the start, bends and end, then **Finish**. The preview fills in adjacent hexes. **Undo point** removes your last click. The path stays on its original 6-, 3- or 1-mile grid when you change the view.
-- **Draw Route** connects two settlement markers for trade. Click the origin, any bends, then the destination. Both drawing tools contribute to territory checks. Only settlement trade routes affect markets.
-- In **Routes**, focus, close, reopen or delete a path. Open roads and trails join at crossings. A settlement in a hex on a hex road connects at its center.
+- **Draw Route** connects two settlement markers for trade. Click the origin, any bends, then the destination. Both drawing tools contribute to territory checks and market trade. Draw river and sea routes explicitly.
+- In **Routes → Mapped**, focus, close, reopen or delete a path. Open roads and trails join at crossings. A settlement anywhere in a road hex connects at its center.
+- In **Routes → Automatic links**, filter by market and use **Focus** to trace the shortest open path. Both markets must be in range along that path. An equally short direct route stays under **Mapped**. Closing a road can reroute trade or disconnect markets immediately. The campaign saves only the roads and routes you drew.
 
 The advancement check follows the shortest open path from a Small Town or larger (500+ urban families) to the first point inside the domain. A road can pass through the domain without a settlement there. Within 24 miles, morale of at least +1 and 185 domain families qualify for Borderlands, or 375 for Civilized. The other advancement rules still apply. Road edits refresh the preview and leave saved classes alone until you apply fixes.
 

@@ -927,6 +927,7 @@ export function App() {
       marketRules,
       miningRules,
       tradeRoutes,
+      hexRoads,
       sovereignBySettlementId,
     });
   }, [
@@ -941,6 +942,7 @@ export function App() {
     marketRules,
     miningRules,
     tradeRoutes,
+    hexRoads,
     sovereignBySettlementId,
   ]);
 
@@ -952,9 +954,14 @@ export function App() {
       marketRules.dynamicMarketsEnabled && marketRules.enableDynamicTradeFlows,
     );
     const routes: TradeRouteRenderItem[] = [];
-    for (const route of tradeRoutes) {
-      const ev = campaignMarkets.tradeRoutesById.get(route.id);
-      if (!ev || ev.polyline.length < 2) continue;
+    const automatic: TradeRouteRenderItem[] = [];
+    for (const ev of campaignMarkets.tradeRoutesById.values()) {
+      const { route } = ev;
+      if (ev.polyline.length < 2) continue;
+      // The physical roads already show the network. Trace individual market
+      // paths on demand to avoid drawing every reachable pair over the map.
+      const selected = selectedTradeRouteId === route.id;
+      if (ev.isAutomatic && !selected && !(flowsActive && tradeRouteCommodityFilter !== 'all')) continue;
       let dimmed = false;
       let flowDirection: 'from_to' | 'to_from' | null = null;
       let label = `${ev.validation.distanceMiles.toFixed(0)} mi`;
@@ -989,12 +996,13 @@ export function App() {
         label = `${ev.validation.distanceMiles.toFixed(0)} mi · ${ev.rawEqualization!.shiftedCommodities} DM`;
       }
 
-      routes.push({
+      if (ev.isAutomatic && !selected && !flowDirection) continue;
+      (ev.isAutomatic ? automatic : routes).push({
         id: route.id,
         mode: route.mode,
         polyline: ev.polyline,
         status: ev.validation.status,
-        selected: selectedTradeRouteId === route.id,
+        selected,
         dimmed,
         flowDirection,
         label,
@@ -1010,6 +1018,15 @@ export function App() {
         selected: selectedTradeRouteId === road.id,
         label: road.isActive ? `${(road.hexes.length - 1) * road.resolution} mi` : 'Closed',
       });
+    }
+
+    const focused = automatic.find(route => route.selected);
+    for (const route of automatic) {
+      if (route !== focused) routes.push(route);
+    }
+    if (focused) {
+      for (const route of routes) route.dimmed = true;
+      routes.push({ ...focused, dimmed: false });
     }
 
     let draft: TradeRoutesRenderState['draft'] = null;
@@ -1033,7 +1050,6 @@ export function App() {
   }, [
     overlayMode,
     settlements,
-    tradeRoutes,
     hexRoads,
     hexGridConfig,
     calibration,
@@ -2184,7 +2200,8 @@ export function App() {
 
   const handleFocusTradeRoute = useCallback(
     (routeId: string) => {
-      const points = tradeRoutesRender?.routes.find(route => route.id === routeId)?.polyline;
+      const points = campaignMarkets?.tradeRoutesById.get(routeId)?.polyline
+        ?? tradeRoutesRender?.routes.find(route => route.id === routeId)?.polyline;
       if (!points || points.length < 2) return;
       const midIdx = Math.floor(points.length / 2);
       const a = points[midIdx - 1]!;
@@ -2192,7 +2209,7 @@ export function App() {
       viewportRef.current?.focusImagePoint({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 0.72);
       setSelectedTradeRouteId(routeId);
     },
-    [tradeRoutesRender],
+    [campaignMarkets, tradeRoutesRender],
   );
 
   const handleStartDrawTradeRoute = useCallback((mode: TradeRouteMode, byHex = false) => {
