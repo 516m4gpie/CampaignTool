@@ -9,7 +9,14 @@ import {
   sanitizeDomainRecord,
 } from '../src/politics/domains';
 import {
+  computeDomainLevySummary,
+  computeEldermootSeatBenchmark,
+  evaluateDwarvenVaultSummary,
+  getRecommendedCashGarrisonGp,
+} from '../src/politics/dwarvenVault';
+import {
   createDefaultDomainSenateConfig,
+  createDefaultDwarvenVaultConfig,
   createDefaultPoliticsRules,
 } from '../src/politics/politicsTypes';
 import {
@@ -20,6 +27,7 @@ import {
   evaluateDomainBaseMorale,
   evaluateSenateSummary,
   evaluateVassalLoyalty,
+  getNobleTitleLabel,
   getRecommendedSenateBounds,
   getSenateCharacteristics,
   projectPoliticalMapGeometries,
@@ -28,13 +36,20 @@ import {
   wouldCreateVassalCycle,
 } from '../src/politics/rulers';
 import {
+  buildDomainMonthlyMoraleModifiers,
+  createDefaultDomainMonthlyTurnInputs,
+  createDefaultSimulationRules,
+  proposeCityMonthlyTurn,
+  proposeDomainMonthlyTurn,
+} from '../src/simulation/moraleSimulation';
+import {
   createDefaultDemographicRules,
   createDefaultHexDemographics,
   createDefaultRuralProfile,
 } from '../src/simulation/demographicTypes';
 import { computeDomainEconomies } from '../src/simulation/economy';
 import { createDefaultHexLandValueData } from '../src/simulation/economyTypes';
-import { cell, fiscalDomain, serfdom, simulationWorld } from './fixtures';
+import { cell, fiscalDomain, makeSettlement, serfdom, simulationWorld } from './fixtures';
 
 const BASE_GRID = ARRAT_DEFAULT_HEX_GRID;
 const CALIBRATION = ARRAT_DEFAULT_CALIBRATION;
@@ -428,5 +443,311 @@ describe('government', () => {
       tributeNotes: undefined,
       tributeNeedsRenegotiation: undefined,
     });
+  });
+
+  it('enforces RR pp. 341/353–355, JJ p. 121, and BtA Ch. 7–9 morale, militia credit, titles, Eldermoot, levies, and compliance across all domain types', () => {
+    const dwarfRuler = {
+      ...createDefaultRulerRecord('r-dwarf', 'Thrain'),
+      race: 'dwarf' as const,
+      level: 9,
+      charisma: 10,
+      alignment: 'lawful' as const,
+    };
+    const humanRuler = {
+      ...createDefaultRulerRecord('r-human', 'Aldric'),
+      race: 'human' as const,
+      level: 9,
+      charisma: 10,
+      alignment: 'lawful' as const,
+    };
+    const elfRuler = {
+      ...createDefaultRulerRecord('r-elf', 'Calen'),
+      race: 'elf' as const,
+      level: 9,
+      charisma: 10,
+      alignment: 'lawful' as const,
+    };
+
+    const vaultOut = sanitizeDomainRecord(
+      {
+        id: 'dom-vault',
+        name: 'Khazad Vault',
+        domainType: 'dwarven',
+        classification: 'outlands',
+        rulerId: dwarfRuler.id,
+        dwarvenVault: {
+          ...createDefaultDwarvenVaultConfig(),
+          piltgarinFamilies: 100,
+          experimentalMycoculture: true,
+        },
+      },
+      '#9b6b3c',
+    );
+
+    // RR p. 341 / p. 355: Outlands Dwarven Vault paying 2 gp/fam cash + 2 gp/fam auto militia = 4 gp effective (+2 garrison offsets -2 outlands)
+    expect(getRecommendedCashGarrisonGp('civilized', vaultOut)).toBe(0);
+    expect(getRecommendedCashGarrisonGp('borderlands', vaultOut)).toBe(1);
+    expect(getRecommendedCashGarrisonGp('outlands', vaultOut)).toBe(2);
+
+    const vaultMorale = evaluateDomainBaseMorale({
+      domain: vaultOut,
+      ruler: dwarfRuler,
+      liegeDomain: null,
+      monthlyDomainIncomeGp: 1000,
+      totalStrongholdValueGp: 30000,
+      minimumStrongholdValueGp: 30000,
+      garrisonRateGp: 2,
+      freedomMoraleMod: 0,
+    });
+    expect(vaultMorale.autoMilitiaGarrisonCreditGp).toBe(2);
+    expect(vaultMorale.classificationMod).toBe(-2);
+    expect(vaultMorale.additionalGarrisonMod).toBe(2);
+    expect(vaultMorale.nonNativeRulerMod).toBe(0);
+    expect(vaultMorale.experimentalMycocultureMod).toBe(-1); // BtA p. 230
+
+    // Monthly morale roll: 0 gp cash in Civilized Dwarven Vault has effective 2 gp/fam -> no low-garrison penalty!
+    const civVaultMods = buildDomainMonthlyMoraleModifiers({
+      garrisonRateGp: 0,
+      autoMilitiaGarrisonCreditGp: 2,
+      hasNonDwarvenGarrison: false,
+      liturgyRateGp: 1,
+      taxRateGp: 2,
+      titheRateGp: 1,
+      inputs: createDefaultDomainMonthlyTurnInputs(),
+    });
+    expect(civVaultMods).toEqual([]);
+
+    // Non-dwarven garrison -> 0 gp morale credit (RR p. 355) and non-dwarf ruler -> -2 base morale (JJ p. 121)
+    const nonDwarfVault = sanitizeDomainRecord(
+      {
+        ...vaultOut,
+        rulerId: humanRuler.id,
+        dwarvenVault: {
+          ...createDefaultDwarvenVaultConfig(),
+          hasNonDwarvenGarrison: true,
+        },
+      },
+      '#9b6b3c',
+    );
+    const badVaultMorale = evaluateDomainBaseMorale({
+      domain: nonDwarfVault,
+      ruler: humanRuler,
+      liegeDomain: null,
+      monthlyDomainIncomeGp: 1000,
+      totalStrongholdValueGp: 30000,
+      minimumStrongholdValueGp: 30000,
+      garrisonRateGp: 4,
+      freedomMoraleMod: 0,
+    });
+    expect(badVaultMorale.autoMilitiaGarrisonCreditGp).toBe(0);
+    expect(badVaultMorale.additionalGarrisonMod).toBe(0);
+    expect(badVaultMorale.nonNativeRulerMod).toBe(-2);
+
+    const badVaultMonthlyMods = buildDomainMonthlyMoraleModifiers({
+      garrisonRateGp: 4,
+      autoMilitiaGarrisonCreditGp: 0,
+      hasNonDwarvenGarrison: true,
+      liturgyRateGp: 1,
+      taxRateGp: 2,
+      titheRateGp: 1,
+      inputs: createDefaultDomainMonthlyTurnInputs(),
+    });
+    expect(badVaultMonthlyMods).toContainEqual({
+      label: 'Non-dwarven garrison (0 gp morale credit)',
+      value: -2,
+    });
+
+    // Elven Fastness: auto +2 militia credit & JJ p. 121 non-elf ruler -2 penalty
+    const elvenFastness = sanitizeDomainRecord(
+      {
+        id: 'dom-elf',
+        name: 'Silverwood',
+        domainType: 'elven',
+        classification: 'borderlands',
+        rulerId: elfRuler.id,
+      },
+      '#4e9a63',
+    );
+    const elfMorale = evaluateDomainBaseMorale({
+      domain: elvenFastness,
+      ruler: elfRuler,
+      liegeDomain: null,
+      monthlyDomainIncomeGp: 1000,
+      totalStrongholdValueGp: 22500,
+      minimumStrongholdValueGp: 22500,
+      garrisonRateGp: 1, // 1 gp cash + 2 gp militia = 3 gp effective -> +1 offsets -1 borderlands
+      freedomMoraleMod: 0,
+    });
+    expect(elfMorale.autoMilitiaGarrisonCreditGp).toBe(2);
+    expect(elfMorale.additionalGarrisonMod).toBe(1);
+    expect(elfMorale.nonNativeRulerMod).toBe(0);
+
+    const humanInElfMorale = evaluateDomainBaseMorale({
+      domain: elvenFastness,
+      ruler: humanRuler,
+      liegeDomain: null,
+      monthlyDomainIncomeGp: 1000,
+      totalStrongholdValueGp: 22500,
+      minimumStrongholdValueGp: 22500,
+      garrisonRateGp: 1,
+      freedomMoraleMod: 0,
+    });
+    expect(humanInElfMorale.nonNativeRulerMod).toBe(-2);
+
+    // BtA p. 185 Dwarven Vault title culture & BtA p. 195 Eldermoot benchmark
+    expect(getNobleTitleLabel('baron', 'dwarven')).toBe('Steward');
+    expect(getNobleTitleLabel('viscount', 'dwarven')).toBe('Chief');
+    expect(getNobleTitleLabel('count', 'dwarven')).toBe('Lord');
+    expect(getNobleTitleLabel('duke', 'dwarven')).toBe('High Lord');
+    expect(getNobleTitleLabel('emperor', 'dwarven')).toBe('High King');
+    expect(computeEldermootSeatBenchmark(160).diceFormula).toBe('4d10');
+    expect(computeEldermootSeatBenchmark(600).diceFormula).toBe('5d10 + 2d4');
+
+    // Domain levy summaries across domain types
+    const barbDom = sanitizeDomainRecord(
+      { id: 'dom-barb', name: 'Iron Clanhold', domainType: 'barbarian', classification: 'outlands' },
+      '#b85d3b',
+    );
+    const transDom = sanitizeDomainRecord(
+      { id: 'dom-trans', name: 'Raknar March', domainType: 'transitional', classification: 'borderlands' },
+      '#c98c42',
+    );
+    const barbLevy = computeDomainLevySummary({ domain: barbDom, ruralFamilies: 300, fiscalFamilies: 300 });
+    expect(barbLevy).toMatchObject({ levyLabel: 'Clanhold Warriors', maxTroops: 300, veteranTroops: 100 });
+    const dwarfLevy = computeDomainLevySummary({ domain: vaultOut, ruralFamilies: 200, fiscalFamilies: 900 });
+    expect(dwarfLevy).toMatchObject({
+      levyLabel: 'Dwarven Trained Militia',
+      maxTroops: 200, // floor(900 * 2 / 9)
+      autoGarrisonCreditGpPerFam: 2,
+    });
+    const elfLevy = computeDomainLevySummary({ domain: elvenFastness, ruralFamilies: 200, fiscalFamilies: 450 });
+    expect(elfLevy).toMatchObject({
+      levyLabel: 'Elven Trained Militia',
+      maxTroops: 100,
+      autoGarrisonCreditGpPerFam: 2,
+    });
+
+    // Complete compliance warnings across barbarian, transitional, dwarven, and elven
+    const badVaultSummary = evaluateDwarvenVaultSummary({
+      config: {
+        ...createDefaultDwarvenVaultConfig(),
+        piltgarinFamilies: 50,
+        experimentalMycoculture: true,
+        aboveGroundStrongholdValueGp: 10000,
+        hasNonDwarvenGarrison: true,
+      },
+      ruralFamilies: 100,
+      urbanFamilies: 200,
+      minerFamilies: 200,
+      ruralTaxRateGp: 2,
+      totalStrongholdValueGp: 30000, // 33.3% > 25%
+      autoDetectedForestHexes: 0, // cap 0 < 50
+      workGangMineCount: 1,
+    });
+    expect(badVaultSummary.aboveGroundExceedsCap).toBe(true);
+    expect(badVaultSummary.needToFeedShortfall).toBe(100); // 400 demand vs 100 + 200 supply
+    expect(badVaultSummary.piltgarinExceedsCap).toBe(true);
+
+    const net = computeFeudalRealmNetwork({
+      domains: [
+        barbDom,
+        transDom,
+        { ...nonDwarfVault, id: 'dom-bad-vault', dwarvenVault: { ...createDefaultDwarvenVaultConfig(), piltgarinFamilies: 50, experimentalMycoculture: true, aboveGroundStrongholdValueGp: 10000, hasNonDwarvenGarrison: true } },
+        { ...elvenFastness, id: 'dom-bad-elf', rulerId: humanRuler.id, hasNonElvenGarrison: true },
+      ],
+      rulers: [humanRuler],
+      directMetricsByDomainId: new Map([
+        [barbDom.id, { directFamilies: 380, directSixMileHexes: 3, directGrossRevenueGp: 0, directNetIncomeBeforeTributeGp: 0, directRuralFamilies: 300, directUrbanFamilies: 80, maxUrbanSettlementFamilies: 80, hasMonopolyCharters: true }],
+        [transDom.id, { directFamilies: 500, directSixMileHexes: 2, directGrossRevenueGp: 0, directNetIncomeBeforeTributeGp: 0, directRuralFamilies: 400, directUrbanFamilies: 100, maxUrbanSettlementFamilies: 100 }],
+        ['dom-bad-vault', { directFamilies: 550, directSixMileHexes: 2, directGrossRevenueGp: 0, directNetIncomeBeforeTributeGp: 0, directRuralFamilies: 100, directUrbanFamilies: 200, maxUrbanSettlementFamilies: 200, dwarvenVaultSummary: badVaultSummary }],
+        ['dom-bad-elf', { directFamilies: 200, directSixMileHexes: 1, directGrossRevenueGp: 0, directNetIncomeBeforeTributeGp: 0, directRuralFamilies: 200, directUrbanFamilies: 0, maxUrbanSettlementFamilies: 0 }],
+      ]),
+    });
+
+    expect(net.byDomainId.get(barbDom.id)!.warnings.join(' | ')).toContain('Monopoly Charters');
+    expect(net.byDomainId.get(transDom.id)!.warnings.join(' | ')).toContain('≥ 150 families');
+    const vaultWarnings = net.byDomainId.get('dom-bad-vault')!.warnings.join(' | ');
+    expect(vaultWarnings).toContain('Non-dwarven garrison');
+    expect(vaultWarnings).toContain('Non-dwarf ruler');
+    expect(vaultWarnings).toContain('25% Dwarven Vault limit');
+    expect(vaultWarnings).toContain('Need to Feed shortfall');
+    expect(vaultWarnings).toContain('sustainable timber cap');
+    expect(vaultWarnings).toContain('≥ 100 piltgarin');
+    expect(vaultWarnings).toContain('forbid slave/conscripted work gangs');
+    expect(vaultWarnings).toContain('≥ 250 peasant families');
+    const elfWarnings = net.byDomainId.get('dom-bad-elf')!.warnings.join(' | ');
+    expect(elfWarnings).toContain('Non-elven garrison');
+    expect(elfWarnings).toContain('Non-elf ruler');
+
+    // Boundary checks: NaN guard on Eldermoot, 0-stronghold above-ground cap, city militia credit, and 0-peasant vault growth summary
+    expect(computeEldermootSeatBenchmark(Number.NaN).suggestedSeats).toBeGreaterThanOrEqual(4);
+    const zeroStrongholdVault = evaluateDwarvenVaultSummary({
+      config: { ...createDefaultDwarvenVaultConfig(), aboveGroundStrongholdValueGp: 5000 },
+      ruralFamilies: 0,
+      urbanFamilies: 0,
+      minerFamilies: 0,
+      ruralTaxRateGp: 2,
+      totalStrongholdValueGp: 0,
+      autoDetectedForestHexes: 0,
+      workGangMineCount: 0,
+    });
+    expect(zeroStrongholdVault.aboveGroundSharePct).toBe(100);
+    expect(zeroStrongholdVault.aboveGroundExceedsCap).toBe(true);
+
+    const civVault = sanitizeDomainRecord(
+      {
+        id: 'dom-civ-vault',
+        name: 'Deephold',
+        domainType: 'dwarven',
+        classification: 'civilized',
+        fiscal: { ...vaultOut.fiscal!, garrisonRateGp: 0 },
+        dwarvenVault: { ...createDefaultDwarvenVaultConfig(), piltgarinFamilies: 300 },
+      },
+      '#9b6b3c',
+    );
+    const vaultCity: SettlementRecord = makeSettlement('stl-deep', 0, 0, 3000, {
+      name: 'Deep City',
+      settlementType: 'small_city',
+      isFortified: true,
+    });
+    const cityProp = proposeCityMonthlyTurn({
+      settlement: vaultCity,
+      owningDomain: civVault,
+      owningDomainLedger: null,
+      owningDomainBaseMorale: 0,
+      domainInputs: createDefaultDomainMonthlyTurnInputs(),
+      seed: 'vault-city-1',
+    });
+    expect(cityProp.moraleRoll.modifierBreakdown).toEqual([]);
+
+    const badCityProp = proposeCityMonthlyTurn({
+      settlement: vaultCity,
+      owningDomain: nonDwarfVault,
+      owningDomainLedger: null,
+      owningDomainBaseMorale: 0,
+      domainInputs: createDefaultDomainMonthlyTurnInputs(),
+      seed: 'vault-city-2',
+    });
+    expect(badCityProp.moraleRoll.modifierBreakdown).toContainEqual({
+      label: 'Non-dwarven garrison (0 gp morale credit)',
+      value: -2,
+    });
+
+    // Zero surface rural families + 300 piltgarin -> natural rolls run & formulaSummary does NOT say '0 rural fam'
+    const subVaultTurn = proposeDomainMonthlyTurn({
+      domain: civVault,
+      ruler: dwarfRuler,
+      liegeDomain: null,
+      realmNode: null,
+      ledger: null,
+      demo: null,
+      politicsRules: createDefaultPoliticsRules(),
+      simulationRules: createDefaultSimulationRules(),
+      inputs: { ...createDefaultDomainMonthlyTurnInputs(), rulerAdventuredThisMonth: true },
+      seed: 'sub-vault-1',
+    });
+    expect(subVaultTurn.populationGrowth.thousandsBlocks).toBe(1);
+    expect(subVaultTurn.populationGrowth.formulaSummary).not.toContain('0 rural fam');
+    expect(subVaultTurn.populationGrowth.prestigeIncrease.total).toBeGreaterThan(0);
   });
 });

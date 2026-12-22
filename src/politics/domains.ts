@@ -47,9 +47,11 @@ import {
   isNobleTitleTier,
   isTributeMode,
   isVassalageRelationship,
+  sanitizeDwarvenVaultConfig,
   type CharacterAlignment,
   type DomainSenateConfig,
   type DomainType,
+  type DwarvenVaultConfig,
   type NobleTitleTier,
   type SenateFactionRecord,
   type SenateSenatorRecord,
@@ -196,6 +198,10 @@ export interface DomainRecord {
   senate?: DomainSenateConfig | null;
   /** Stage 9: When true, domain follows By This Axe dwarven vault mining rules by default (synced with domainType === 'dwarven'). */
   isDwarvenDomain?: boolean;
+  /** Pure ACKS II / BtA Ch. 7–9 Dwarven Vault settings (omitted when default or non-dwarven). */
+  dwarvenVault?: DwarvenVaultConfig;
+  /** RR p. 355: True when non-elven troops garrison an Elven Fastness (loses Animal Friendship & auto militia credit). */
+  hasNonElvenGarrison?: boolean;
   /** Stage 7: Character ruler ID (RulerCharacterRecord.id). Multiple domains may share one ruler (personal union). */
   rulerId?: string | null;
   /** Stage 7: Domain-level feudal liege (DomainRecord.id). Changing allegiance never transfers land or estates. */
@@ -1663,6 +1669,8 @@ export function sanitizeDomainRecord(
       ? 'dwarven'
       : 'regular';
   const isDwarvenDomain = domainType === 'dwarven';
+  const dwarvenVault = isDwarvenDomain ? sanitizeDwarvenVaultConfig(raw.dwarvenVault) : undefined;
+  const hasNonElvenGarrison = domainType === 'elven' && raw.hasNonElvenGarrison === true;
   const transitionalStartedYear =
     typeof raw.transitionalStartedYear === 'number' &&
     Number.isFinite(raw.transitionalStartedYear)
@@ -1718,6 +1726,8 @@ export function sanitizeDomainRecord(
     ...(transitionalStartedYear !== null ? { transitionalStartedYear } : {}),
     ...(senate ? { senate } : {}),
     ...(isDwarvenDomain ? { isDwarvenDomain: true } : {}),
+    ...(dwarvenVault ? { dwarvenVault } : {}),
+    ...(hasNonElvenGarrison ? { hasNonElvenGarrison: true } : {}),
     ...(rulerId ? { rulerId } : {}),
     ...(liegeDomainId ? { liegeDomainId } : {}),
     ...(vassalageRelationship !== 'henchman' ? { vassalageRelationship } : {}),

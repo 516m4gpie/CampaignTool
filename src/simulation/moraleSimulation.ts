@@ -44,6 +44,7 @@ import {
   type DomainRecord,
   type DomainTerritoryPiece,
 } from '../politics/domains';
+import { getAutoMilitiaGarrisonCreditGp } from '../politics/dwarvenVault';
 import {
   evaluateDomainBaseMorale,
   type DomainBaseMoraleBreakdown,
@@ -515,15 +516,25 @@ export function resolveMoraleRoll(params: {
 /** Builds the ACKS II RR p. 349 Monthly Morale Roll modifier breakdown for a domain. */
 export function buildDomainMonthlyMoraleModifiers(params: {
   garrisonRateGp: number;
+  /** RR pp. 341, 355: Automatic trained militia credit (+2 gp/fam for native-garrisoned Dwarven Vaults & Elven Fastnesses). */
+  autoMilitiaGarrisonCreditGp?: number;
+  /** RR p. 355: True when non-dwarven troops garrison a Dwarven Vault (0 gp morale credit). */
+  hasNonDwarvenGarrison?: boolean;
   liturgyRateGp: number;
   taxRateGp: number;
   titheRateGp: number;
   inputs: DomainMonthlyTurnInputs;
 }): Array<{ label: string; value: number }> {
   const { inputs } = params;
-  const garrisonRateGp = Number.isFinite(params.garrisonRateGp)
+  const rawCashGarrisonGp = Number.isFinite(params.garrisonRateGp)
     ? Math.max(0, params.garrisonRateGp)
     : 2;
+  const autoMilitiaCreditGp = Number.isFinite(params.autoMilitiaGarrisonCreditGp)
+    ? Math.max(0, params.autoMilitiaGarrisonCreditGp!)
+    : 0;
+  const effectiveGarrisonGp = params.hasNonDwarvenGarrison
+    ? 0
+    : rawCashGarrisonGp + autoMilitiaCreditGp;
   const liturgyRateGp = Number.isFinite(params.liturgyRateGp)
     ? Math.max(0, params.liturgyRateGp)
     : 1;
@@ -531,10 +542,17 @@ export function buildDomainMonthlyMoraleModifiers(params: {
   const titheRateGp = Number.isFinite(params.titheRateGp) ? Math.max(0, params.titheRateGp) : 1;
   const mods: Array<{ label: string; value: number }> = [];
 
-  if (garrisonRateGp < 2) {
-    const shortfall = Math.round((2 - garrisonRateGp) * 1000) / 1000;
+  if (effectiveGarrisonGp < 2) {
+    const shortfall = Math.round((2 - effectiveGarrisonGp) * 1000) / 1000;
     const pen = -Math.ceil(shortfall);
-    if (pen !== 0) mods.push({ label: `Low garrison (${garrisonRateGp} gp/fam)`, value: pen });
+    if (pen !== 0) {
+      mods.push({
+        label: params.hasNonDwarvenGarrison
+          ? 'Non-dwarven garrison (0 gp morale credit)'
+          : `Low garrison (${effectiveGarrisonGp} gp/fam)`,
+        value: pen,
+      });
+    }
   }
   const litDiff = Math.round(liturgyRateGp - 1);
   if (litDiff !== 0) {
@@ -705,9 +723,14 @@ export function proposeDomainMonthlyTurn(params: {
       ? clampMoraleScore(domain.currentMoraleScore)
       : baseMorale;
 
-  // 2. Monthly 2d6 Domain Morale Roll (RR pp. 348–349)
+  // 2. Monthly 2d6 Domain Morale Roll (RR pp. 348–349, 355)
+  const autoMilitiaGarrisonCreditGp = getAutoMilitiaGarrisonCreditGp(domain);
+  const hasNonDwarvenGarrison =
+    domainType === 'dwarven' && domain.dwarvenVault?.hasNonDwarvenGarrison === true;
   const modBreakdown = buildDomainMonthlyMoraleModifiers({
     garrisonRateGp: effectiveFiscal.garrisonRateGp,
+    autoMilitiaGarrisonCreditGp,
+    hasNonDwarvenGarrison,
     liturgyRateGp: effectiveFiscal.liturgyRateGp,
     taxRateGp: effectiveFiscal.ruralTaxRateGp,
     titheRateGp: effectiveFiscal.titheRateGp,
@@ -724,13 +747,26 @@ export function proposeDomainMonthlyTurn(params: {
     isRepressed: inputs.repressingTroopsGpPerFam >= 1,
   });
 
-  // 3. Monthly Peasant Population Growth & Shrinkage (RR pp. 339–340, 350–353)
+  // 3. Monthly Peasant Population Growth & Shrinkage (RR pp. 339–340, 350–354; BtA p. 181)
   const startingRuralFamilies = Math.max(0, Math.round(demo?.ruralFamilies ?? ledger?.ruralFamilies ?? 0));
   const carryingCapacity: number | null =
     demo != null && Number.isFinite(demo.ruralCarryingCapacity)
       ? Math.max(0, Math.round(demo.ruralCarryingCapacity))
       : null;
-  const thousandsBlocks = startingRuralFamilies > 0 ? Math.ceil(startingRuralFamilies / 1000) : 0;
+  // BtA p. 181: Dwarven Vault natural growth rolls include peasant + piltgarin + mining families.
+  const vaultPiltgarinFamilies =
+    domainType === 'dwarven'
+      ? Math.max(0, Math.round(domain.dwarvenVault?.piltgarinFamilies ?? 0))
+      : 0;
+  const vaultMinerFamilies =
+    domainType === 'dwarven'
+      ? Math.max(0, Math.round(demo?.minerFamilies ?? ledger?.minerFamilies ?? 0))
+      : 0;
+  const growthBaseFamilies =
+    domainType === 'dwarven'
+      ? startingRuralFamilies + vaultPiltgarinFamilies + vaultMinerFamilies
+      : startingRuralFamilies;
+  const thousandsBlocks = growthBaseFamilies > 0 ? Math.ceil(growthBaseFamilies / 1000) : 0;
   const effectiveMorale =
     typeof moraleOverride === 'number' && Number.isFinite(moraleOverride)
       ? clampMoraleScore(moraleOverride)
@@ -765,11 +801,11 @@ export function proposeDomainMonthlyTurn(params: {
 
   let prestigeIncrease: DiceRollResult = { dice: [], total: 0, formula: '0' };
   if (
-    startingRuralFamilies > 0 &&
+    growthBaseFamilies > 0 &&
     inputs.rulerAdventuredThisMonth &&
     !rebelliousBlockedGrowth
   ) {
-    const spec = getPrestigeGrowthDice(startingRuralFamilies, domainType);
+    const spec = getPrestigeGrowthDice(growthBaseFamilies, domainType);
     prestigeIncrease = rollNdS(spec.count, spec.sides, growthRng);
   }
 
@@ -807,7 +843,7 @@ export function proposeDomainMonthlyTurn(params: {
   const proposedRuralFamilies = Math.max(0, startingRuralFamilies + proposedDelta);
 
   const parts: string[] = [];
-  if (startingRuralFamilies === 0) {
+  if (growthBaseFamilies === 0) {
     parts.push('0 rural fam');
   } else if (stagnantSkipped) {
     parts.push('Natural 0 (Stagnant rule, morale 0)');
@@ -910,9 +946,19 @@ export function proposeCityMonthlyTurn(params: {
     : (owningDomainLedger?.fiscal.liturgyRateGp ?? fallbackFiscal.liturgyRateGp);
   const garrisonRateGp = owningDomainLedger?.fiscal.garrisonRateGp ?? fallbackFiscal.garrisonRateGp;
   const titheRateGp = owningDomainLedger?.fiscal.titheRateGp ?? fallbackFiscal.titheRateGp;
+  const autoMilitiaGarrisonCreditGp = owningDomain
+    ? getAutoMilitiaGarrisonCreditGp(owningDomain)
+    : 0;
+  const hasNonDwarvenGarrison = Boolean(
+    owningDomain &&
+      getEffectiveDomainType(owningDomain) === 'dwarven' &&
+      owningDomain.dwarvenVault?.hasNonDwarvenGarrison,
+  );
 
   const modBreakdown = buildDomainMonthlyMoraleModifiers({
     garrisonRateGp,
+    autoMilitiaGarrisonCreditGp,
+    hasNonDwarvenGarrison,
     liturgyRateGp,
     taxRateGp,
     titheRateGp,

@@ -10,6 +10,10 @@ import {
   type DomainRenderGeometry,
 } from './domains';
 import {
+  getAutoMilitiaGarrisonCreditGp,
+  type DwarvenVaultSummary,
+} from './dwarvenVault';
+import {
   DEFAULT_POLITICS_RULES,
   DOMAIN_TYPE_BY_ID,
   NOBLE_TITLE_TIER_BY_ID,
@@ -784,8 +788,14 @@ export interface DomainBaseMoraleBreakdown {
   leadershipMod: number;
   strongholdMod: number;
   classificationMod: number;
+  /** ACKS II RR pp. 341, 355: Automatic trained militia garrison credit (+2 gp/fam for native-garrisoned Dwarven Vaults & Elven Fastnesses). */
+  autoMilitiaGarrisonCreditGp: number;
   additionalGarrisonMod: number;
   alignmentMod: number;
+  /** ACKS II JJ p. 121: -2 base morale for a non-dwarf ruling a Dwarven Vault or a non-elf ruling an Elven Fastness. */
+  nonNativeRulerMod: number;
+  /** BtA p. 230: -1 base morale for active Experimental Mushroom Farming in a Dwarven Vault. */
+  experimentalMycocultureMod: number;
   clanholdOverlordMod: number;
   /** ACKS II RR p. 355: Permanent +1 Base Domain Morale in an active Senatorial Republic (0 if in dispute). */
   senateMoraleMod: number;
@@ -876,10 +886,16 @@ export function evaluateDomainBaseMorale(params: {
     else strongholdMod = -3;
   }
 
-  // RR p. 348 Classification & Additional Troops
+  // RR pp. 341, 348, 355 Classification, Auto Militia Credit & Additional Troops
   const classificationMod =
     effectiveClass === 'outlands' ? -2 : effectiveClass === 'borderlands' ? -1 : 0;
-  const extraGarrisonGp = Math.max(0, garrisonRateGp - 2);
+  const autoMilitiaGarrisonCreditGp = getAutoMilitiaGarrisonCreditGp(domain);
+  // RR p. 355: Non-dwarven garrison troops count as 0 gp toward Dwarven Vault domain morale.
+  const effectiveGarrisonGp =
+    domainType === 'dwarven' && domain.dwarvenVault?.hasNonDwarvenGarrison
+      ? 0
+      : Math.max(0, garrisonRateGp) + autoMilitiaGarrisonCreditGp;
+  const extraGarrisonGp = Math.max(0, effectiveGarrisonGp - 2);
   let additionalGarrisonMod = 0;
   if (effectiveClass === 'borderlands' && extraGarrisonGp >= 1) {
     additionalGarrisonMod = 1;
@@ -891,6 +907,18 @@ export function evaluateDomainBaseMorale(params: {
   // RR pp. 347–348 Alignment mismatch
   const domainAlignment = domain.domainAlignment ?? 'lawful';
   const alignmentMod = ruler ? alignmentMismatchPenalty(ruler.alignment, domainAlignment) : 0;
+
+  // JJ p. 121: Non-dwarf ruling a Dwarven Vault or non-elf ruling an Elven Fastness -> -2 base morale.
+  const nonNativeRulerMod =
+    ruler &&
+    ((domainType === 'dwarven' && ruler.race !== 'dwarf') ||
+      (domainType === 'elven' && ruler.race !== 'elf'))
+      ? -2
+      : 0;
+
+  // BtA p. 230: Experimental mushroom farming in a Dwarven Vault -> -1 base morale.
+  const experimentalMycocultureMod =
+    domainType === 'dwarven' && domain.dwarvenVault?.experimentalMycoculture === true ? -1 : 0;
 
   // RR p. 354 Ordinary human/demi-human domain subject to Barbarian Clanhold rule: -2 base morale.
   // Transitional domains do NOT impose this penalty on ordinary vassals (RR p. 354).
@@ -924,6 +952,8 @@ export function evaluateDomainBaseMorale(params: {
     classificationMod +
     additionalGarrisonMod +
     alignmentMod +
+    nonNativeRulerMod +
+    experimentalMycocultureMod +
     clanholdOverlordMod +
     senateMoraleMod +
     rulerCustomMod;
@@ -938,8 +968,18 @@ export function evaluateDomainBaseMorale(params: {
   }
   if (strongholdMod !== 0) parts.push(fmt('Stronghold', strongholdMod));
   if (classificationMod !== 0) parts.push(fmt(effectiveClass, classificationMod));
-  if (additionalGarrisonMod !== 0) parts.push(fmt('Garrison', additionalGarrisonMod));
+  if (additionalGarrisonMod !== 0) {
+    parts.push(
+      autoMilitiaGarrisonCreditGp > 0
+        ? fmt(`Garrison (+${autoMilitiaGarrisonCreditGp} militia)`, additionalGarrisonMod)
+        : fmt('Garrison', additionalGarrisonMod),
+    );
+  }
   if (alignmentMod !== 0) parts.push(fmt('Alignment', alignmentMod));
+  if (nonNativeRulerMod !== 0) {
+    parts.push(domainType === 'dwarven' ? 'Non-Dwarf Ruler -2' : 'Non-Elf Ruler -2');
+  }
+  if (experimentalMycocultureMod !== 0) parts.push('Experimental Mycoculture -1');
   if (clanholdOverlordMod !== 0) parts.push('Clanhold Overlord -2');
   if (senateMoraleMod !== 0) parts.push('Senate +1');
   if (rulerCustomMod !== 0) parts.push(fmt('Ruler Custom', rulerCustomMod));
@@ -955,8 +995,11 @@ export function evaluateDomainBaseMorale(params: {
     leadershipMod,
     strongholdMod,
     classificationMod,
+    autoMilitiaGarrisonCreditGp,
     additionalGarrisonMod,
     alignmentMod,
+    nonNativeRulerMod,
+    experimentalMycocultureMod,
     clanholdOverlordMod,
     senateMoraleMod,
     rulerCustomMod,
@@ -1169,10 +1212,12 @@ export interface DomainFeudalDirectMetrics {
   directSixMileHexes: number;
   directGrossRevenueGp: number;
   directNetIncomeBeforeTributeGp: number;
-  /** Optional Barbarian Clanhold / Transitional compliance check inputs. */
+  /** Optional Barbarian Clanhold / Transitional / Dwarven Vault compliance check inputs. */
   directRuralFamilies?: number;
   directUrbanFamilies?: number;
   maxUrbanSettlementFamilies?: number;
+  hasMonopolyCharters?: boolean;
+  dwarvenVaultSummary?: DwarvenVaultSummary | null;
 }
 
 export interface DomainRealmNode {
@@ -1474,7 +1519,7 @@ export function computeFeudalRealmNetwork(params: {
         ? evaluateSenateSummary(dom.senate, realmTotalFamilies, vassalRuler?.level ?? null)
         : null;
 
-    // Domain-type, Senate & negotiated tribute advisories (RR pp. 344, 353–358)
+    // Domain-type, Senate & negotiated tribute advisories (RR pp. 344, 353–358; JJ p. 121; BtA Ch. 7–9)
     const warnings: string[] = [];
     if (domainType === 'barbarian') {
       if (dom.classification !== 'outlands') {
@@ -1498,6 +1543,15 @@ export function computeFeudalRealmNetwork(params: {
         warnings.push(
           'Barbarian Clanhold urban population exceeds 12.5% of peasant population (RR p. 353).',
         );
+      } else if (urbanFam >= 75 && ruralFam < 600) {
+        warnings.push(
+          `Barbarian Clanhold requires ≥ 600 peasant families to sustain a ≥ 75-family Class VI urban settlement at 12.5% (currently ${Math.round(ruralFam)} rural fam, RR p. 353).`,
+        );
+      }
+      if (direct.hasMonopolyCharters || (dom.fiscal?.monopolies?.length ?? 0) > 0) {
+        warnings.push(
+          'Barbarian Clanholds cannot offer Monopoly Charters (RR p. 354).',
+        );
       }
     } else if (domainType === 'transitional') {
       const ruralFam = direct.directRuralFamilies ?? 0;
@@ -1506,9 +1560,76 @@ export function computeFeudalRealmNetwork(params: {
           `Transitional density (${(ruralFam / directSixMileHexes).toFixed(1)} rural fam/6-mi hex): families above 125/hex generate half land revenue (RR p. 354).`,
         );
       }
+      if ((direct.maxUrbanSettlementFamilies ?? 0) < 150) {
+        warnings.push(
+          'Transitional decree requires an urban settlement of ≥ 150 families (RR p. 354).',
+        );
+      }
       if ((direct.maxUrbanSettlementFamilies ?? 0) >= 250) {
         warnings.push(
           'Transitional urban trade revenue is capped at 1 gp/family regardless of market class (RR p. 354).',
+        );
+      }
+    } else if (domainType === 'dwarven') {
+      const vault = direct.dwarvenVaultSummary;
+      if (dom.dwarvenVault?.hasNonDwarvenGarrison) {
+        warnings.push(
+          'Non-dwarven garrison troops count as 0 gp toward Dwarven Vault morale and disable automatic 2 gp/fam militia credit (RR p. 355).',
+        );
+      }
+      if (vassalRuler && vassalRuler.race !== 'dwarf') {
+        warnings.push(
+          `Non-dwarf ruler (${vassalRuler.name}) suffers −2 domain morale in a Dwarven Vault and triggers hostility from other vaults (JJ p. 121).`,
+        );
+      }
+      if (vault) {
+        if (vault.aboveGroundExceedsCap) {
+          warnings.push(
+            `Above-ground stronghold value (${vault.aboveGroundSharePct.toFixed(1)}%) exceeds the 25% Dwarven Vault limit (RR p. 354; BtA p. 177).`,
+          );
+        }
+        if (vault.needToFeedShortfall > EPS) {
+          warnings.push(
+            `Need to Feed shortfall (${Math.round(vault.needToFeedDemand).toLocaleString()} urban+mining > ${Math.round(vault.needToFeedSupply).toLocaleString()} peasant + 4×piltgarin; BtA pp. 194, 212, 227).`,
+          );
+        }
+        if (vault.piltgarinExceedsCap) {
+          warnings.push(
+            `Piltgarin mushroom farms (${vault.piltgarinFamilies.toLocaleString()}) exceed sustainable timber cap (${vault.piltgarinCap.toLocaleString()} across ${vault.qualifyingForestHexes} forest hexes, 300/hex; causes despoiling, BtA p. 227).`,
+          );
+        }
+        if (vault.experimentalMycoculture && vault.piltgarinFamilies < 100) {
+          warnings.push(
+            'Experimental mushroom farming requires ≥ 100 piltgarin families and morale ≥ +1 (BtA p. 229).',
+          );
+        }
+        if (vault.piltgarinFamilies > 0 && vassalRuler && vassalRuler.race !== 'dwarf') {
+          warnings.push(
+            'Piltgarin mushroom farming requires a dwarven ruler (BtA p. 226).',
+          );
+        }
+        if (vault.workGangMineCount > 0) {
+          warnings.push(
+            `Dwarven Vaults forbid slave/conscripted work gangs (${vault.workGangMineCount} work-gang mine${vault.workGangMineCount === 1 ? '' : 's'} active, BtA pp. 219–220).`,
+          );
+        }
+      }
+      const ruralFam = direct.directRuralFamilies ?? 0;
+      const urbanFam = direct.directUrbanFamilies ?? 0;
+      if (urbanFam >= 75 && ruralFam < 250) {
+        warnings.push(
+          `By This Axe p. 194 dwarven urban founding benchmark is ≥ 250 peasant families (currently ${Math.round(ruralFam)}).`,
+        );
+      }
+    } else if (domainType === 'elven') {
+      if (dom.hasNonElvenGarrison) {
+        warnings.push(
+          'Non-elven garrison troops immediately end Elven Fastness Animal Friendship (−2 enemy spies/thieves) and disable automatic 2 gp/fam militia credit (RR p. 355).',
+        );
+      }
+      if (vassalRuler && vassalRuler.race !== 'elf') {
+        warnings.push(
+          `Non-elf ruler (${vassalRuler.name}) suffers −2 domain morale and loses Animal Friendship in an Elven Fastness (JJ p. 121).`,
         );
       }
     }

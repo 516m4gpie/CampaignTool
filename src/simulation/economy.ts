@@ -43,6 +43,13 @@ import {
   type DomainTerritoryPiece,
 } from '../politics/domains';
 import {
+  computeDomainLevySummary,
+  countQualifyingVaultForestHexes,
+  evaluateDwarvenVaultSummary,
+  getAutoMilitiaGarrisonCreditGp,
+  type DwarvenVaultSummary,
+} from '../politics/dwarvenVault';
+import {
   DEFAULT_POLITICS_RULES,
   type PoliticsRulesConfig,
   type RulerCharacterRecord,
@@ -1373,9 +1380,11 @@ export function computeDomainFiscalState(params: {
     string,
     ReturnType<typeof computeTransitionalRuralLandAdjustment>
   >();
+  const dwarvenVaultByDomainId = new Map<string, DwarvenVaultSummary>();
   for (const domain of domains) {
     const acc = accByDomain.get(domain.id)!;
     const fiscal = acc.fiscal;
+    const domainType = getEffectiveDomainType(domain);
     const rFam = acc.ruralFamilies <= EPS ? 0 : normalizeZero(acc.ruralFamilies);
     const sEq = acc.serfEquivalent <= EPS ? 0 : normalizeZero(acc.serfEquivalent);
     const uFam = acc.urbanFamilies;
@@ -1383,6 +1392,38 @@ export function computeDomainFiscalState(params: {
     const hexMFam = acc.hexMinerFamilies <= EPS ? 0 : normalizeZero(acc.hexMinerFamilies);
     const mineRecFam = acc.mineRecordFamilies <= EPS ? 0 : normalizeZero(acc.mineRecordFamilies);
     const mFam = normalizeZero(hexMFam + mineRecFam);
+    const totalStronghold = normalizeZero(acc.settlementStrongholdValueGp + fiscal.strongholdValueGp);
+
+    let vaultSummary: DwarvenVaultSummary | null = null;
+    if (domainType === 'dwarven') {
+      const autoDetectedForestHexes = countQualifyingVaultForestHexes({
+        domainId: domain.id,
+        territories,
+        hexLayers,
+        baseConfig,
+        calibration,
+      });
+      const workGangMineCount = acc.mineContributions.filter(
+        (m) => m.role === 'territorial' && m.laborRegime === 'work_gang',
+      ).length;
+      vaultSummary = evaluateDwarvenVaultSummary({
+        config: domain.dwarvenVault,
+        ruralFamilies: rFam,
+        urbanFamilies: uFam,
+        minerFamilies: mFam,
+        ruralTaxRateGp: fiscal.ruralTaxRateGp,
+        totalStrongholdValueGp: totalStronghold,
+        autoDetectedForestHexes,
+        workGangMineCount,
+      });
+      dwarvenVaultByDomainId.set(domain.id, vaultSummary);
+    }
+
+    const piltFam = vaultSummary?.piltgarinFamilies ?? 0;
+    const piltLandRev = vaultSummary?.piltgarinLandRevenueGp ?? 0;
+    const piltServiceRev = vaultSummary?.piltgarinServiceRevenueGp ?? 0;
+    const piltTaxRev = vaultSummary?.piltgarinTaxRevenueGp ?? 0;
+
     const rawRuralLandRev =
       acc.ruralLandRevenueGp <= EPS ? 0 : normalizeZero(acc.ruralLandRevenueGp);
     const transAdj = computeTransitionalRuralLandAdjustment(
@@ -1394,25 +1435,27 @@ export function computeDomainFiscalState(params: {
     transitionalAdjByDomainId.set(domain.id, transAdj);
     const directGross = normalizeZero(
       transAdj.adjustedRuralLandRevGp +
+        piltLandRev +
         fiscal.manualMiningRevenueGp +
         (Math.abs(acc.miningRevenueGp) <= EPS ? 0 : acc.miningRevenueGp) +
         sEq * 4 +
+        piltServiceRev +
         acc.urbanServiceRevenueGp +
         rFam * fiscal.ruralTaxRateGp +
+        piltTaxRev +
         acc.urbanTaxRevenueGp +
         acc.tradeRevenueGp +
         acc.settlementMonopolyRevenueGp +
         acc.domainMonopolyRevenueGp,
     );
-    const garrisonBase = rFam + fiscalUFam + hexMFam;
-    const titheBase = sEq + fiscalUFam + hexMFam;
-    const totalStronghold = normalizeZero(acc.settlementStrongholdValueGp + fiscal.strongholdValueGp);
+    const garrisonBase = rFam + piltFam + fiscalUFam + hexMFam;
+    const titheBase = sEq + piltFam + fiscalUFam + hexMFam;
     const strongholdMaint =
       totalStronghold > 0 ? normalizeZero(totalStronghold * STRONGHOLD_MAINTENANCE_RATE_MONTHLY) : 0;
     const directExpensesBeforeTribute = normalizeZero(
       garrisonBase * fiscal.garrisonRateGp +
         acc.miningGarrisonExpenseGp +
-        sEq * fiscal.liturgyRateGp +
+        (sEq + piltFam) * fiscal.liturgyRateGp +
         acc.domainPaidLiturgyUrbanFamilies * fiscal.liturgyRateGp +
         hexMFam * fiscal.liturgyRateGp +
         acc.miningLiturgyExpenseGp +
@@ -1430,14 +1473,16 @@ export function computeDomainFiscalState(params: {
       }
     }
     directMetricsByDomainId.set(domain.id, {
-      directFamilies: normalizeZero(rFam + uFam + mFam),
-      directFiscalFamilies: normalizeZero(rFam + fiscalUFam + mFam),
+      directFamilies: normalizeZero(rFam + piltFam + uFam + mFam),
+      directFiscalFamilies: normalizeZero(rFam + piltFam + fiscalUFam + mFam),
       directSixMileHexes: normalizeZero(acc.effectiveSixMileHexes),
       directGrossRevenueGp: directGross,
       directNetIncomeBeforeTributeGp: directNetBeforeTribute,
       directRuralFamilies: rFam,
       directUrbanFamilies: uFam,
       maxUrbanSettlementFamilies,
+      hasMonopolyCharters: (fiscal.monopolies?.length ?? 0) > 0,
+      dwarvenVaultSummary: vaultSummary,
     });
   }
   const feudalNetwork = computeFeudalRealmNetwork({
@@ -1453,8 +1498,13 @@ export function computeDomainFiscalState(params: {
     const acc = accByDomain.get(domain.id)!;
     const fiscal = acc.fiscal;
     const realmNode = feudalNetwork.byDomainId.get(domain.id);
+    const vaultSummary = dwarvenVaultByDomainId.get(domain.id) ?? null;
 
     const ruralFamilies = acc.ruralFamilies <= EPS ? 0 : normalizeZero(acc.ruralFamilies);
+    const piltgarinFamilies = vaultSummary?.piltgarinFamilies ?? 0;
+    const piltgarinLandRevenueGp = vaultSummary?.piltgarinLandRevenueGp ?? 0;
+    const piltgarinServiceRevenueGp = vaultSummary?.piltgarinServiceRevenueGp ?? 0;
+    const piltgarinTaxRevenueGp = vaultSummary?.piltgarinTaxRevenueGp ?? 0;
     const secularRuralFamilies =
       acc.secularRuralFamilies <= EPS ? 0 : normalizeZero(acc.secularRuralFamilies);
     const churchRuralFamilies =
@@ -1469,7 +1519,9 @@ export function computeDomainFiscalState(params: {
     const mineRecordFamilies =
       acc.mineRecordFamilies <= EPS ? 0 : normalizeZero(acc.mineRecordFamilies);
     const minerFamilies = normalizeZero(hexMinerFamilies + mineRecordFamilies);
-    const totalFamilies = normalizeZero(ruralFamilies + urbanFamilies + minerFamilies);
+    const totalFamilies = normalizeZero(
+      ruralFamilies + piltgarinFamilies + urbanFamilies + minerFamilies,
+    );
 
     const rawRuralLandRevenueGp =
       acc.ruralLandRevenueGp <= EPS ? 0 : normalizeZero(acc.ruralLandRevenueGp);
@@ -1487,17 +1539,21 @@ export function computeDomainFiscalState(params: {
 
     // Secular Revenue
     const manualMiningRevenueGp = normalizeZero(fiscal.manualMiningRevenueGp);
-    const landRevenueGp = normalizeZero(ruralLandRevenueGp + manualMiningRevenueGp);
+    const landRevenueGp = normalizeZero(
+      ruralLandRevenueGp + piltgarinLandRevenueGp + manualMiningRevenueGp,
+    );
     const miningRevenueGp =
       Math.abs(acc.miningRevenueGp) <= EPS ? 0 : normalizeZero(acc.miningRevenueGp);
     const miningRegalianRevenueGp =
       Math.abs(acc.miningRegalianRevenueGp) <= EPS ? 0 : normalizeZero(acc.miningRegalianRevenueGp);
     const miningErbkuxRevenueGp =
       Math.abs(acc.miningErbkuxRevenueGp) <= EPS ? 0 : normalizeZero(acc.miningErbkuxRevenueGp);
-    const ruralServiceRevenueGp = normalizeZero(serfEquivalent * 4);
+    const ruralServiceRevenueGp = normalizeZero(serfEquivalent * 4 + piltgarinServiceRevenueGp);
     const urbanServiceRevenueGp = normalizeZero(acc.urbanServiceRevenueGp);
     const serviceRevenueGp = normalizeZero(ruralServiceRevenueGp + urbanServiceRevenueGp);
-    const ruralTaxRevenueGp = normalizeZero(ruralFamilies * fiscal.ruralTaxRateGp);
+    const ruralTaxRevenueGp = normalizeZero(
+      ruralFamilies * fiscal.ruralTaxRateGp + piltgarinTaxRevenueGp,
+    );
     const urbanTaxRevenueGp = normalizeZero(acc.urbanTaxRevenueGp);
     const taxRevenueGp = normalizeZero(ruralTaxRevenueGp + urbanTaxRevenueGp);
     const tradeRevenueGp = normalizeZero(acc.tradeRevenueGp);
@@ -1522,11 +1578,14 @@ export function computeDomainFiscalState(params: {
 
     // Secular Expenses (< 75 urban family hamlets incur 0 gp urban expenses per RR p. 352;
     // Stage 9 MineRecord families use exact charter-tier expenses without double-counting legacy hexMinerFamilies)
-    const garrisonBaseFamilies = ruralFamilies + fiscalUrbanFamilies + hexMinerFamilies;
+    const garrisonBaseFamilies =
+      ruralFamilies + piltgarinFamilies + fiscalUrbanFamilies + hexMinerFamilies;
     const garrisonExpenseGp = normalizeZero(
       garrisonBaseFamilies * fiscal.garrisonRateGp + acc.miningGarrisonExpenseGp,
     );
-    const ruralLiturgyExpenseGp = normalizeZero(serfEquivalent * fiscal.liturgyRateGp);
+    const ruralLiturgyExpenseGp = normalizeZero(
+      (serfEquivalent + piltgarinFamilies) * fiscal.liturgyRateGp,
+    );
     const urbanLiturgyExpenseGp = normalizeZero(
       domainPaidLiturgyUrbanFamilies * fiscal.liturgyRateGp,
     );
@@ -1536,7 +1595,8 @@ export function computeDomainFiscalState(params: {
     const liturgyExpenseGp = normalizeZero(
       ruralLiturgyExpenseGp + urbanLiturgyExpenseGp + minerLiturgyExpenseGp,
     );
-    const titheBaseFamilies = serfEquivalent + fiscalUrbanFamilies + hexMinerFamilies;
+    const titheBaseFamilies =
+      serfEquivalent + piltgarinFamilies + fiscalUrbanFamilies + hexMinerFamilies;
     const titheExpenseGp = normalizeZero(
       titheBaseFamilies * fiscal.titheRateGp + acc.miningTitheExpenseGp,
     );
@@ -1637,6 +1697,13 @@ export function computeDomainFiscalState(params: {
             ? `Church surface Erbkux / Quarry Gale = ${formatCompact(estimatedMiningErbkuxGp)} gp/mo (separate from secular treasury)`
             : '0 church families';
 
+    const autoMilitiaGarrisonCreditGp = getAutoMilitiaGarrisonCreditGp(domain);
+    const levySummary = computeDomainLevySummary({
+      domain,
+      ruralFamilies,
+      fiscalFamilies: ruralFamilies + piltgarinFamilies + fiscalUrbanFamilies + minerFamilies,
+    });
+
     result.set(domain.id, {
       domainId: domain.id,
       fiscal,
@@ -1647,7 +1714,8 @@ export function computeDomainFiscalState(params: {
       freeholderEquivalent,
       fiscalUrbanFamilies,
       garrisonBaseFamilies,
-      liturgyBaseFamilies: serfEquivalent + domainPaidLiturgyUrbanFamilies + hexMinerFamilies,
+      liturgyBaseFamilies:
+        serfEquivalent + piltgarinFamilies + domainPaidLiturgyUrbanFamilies + hexMinerFamilies,
       titheBaseFamilies,
       miningGarrisonExpenseGp: acc.miningGarrisonExpenseGp,
       miningLiturgyExpenseGp: acc.miningLiturgyExpenseGp,
@@ -1732,6 +1800,10 @@ export function computeDomainFiscalState(params: {
       domainMonopolyContributions: acc.domainMonopolyContributions,
       mineContributions: acc.mineContributions,
       ruralContributions: acc.ruralContributions,
+      ...(piltgarinFamilies > 0 ? { piltgarinFamilies, piltgarinLandRevenueGp } : {}),
+      ...(autoMilitiaGarrisonCreditGp > 0 ? { autoMilitiaGarrisonCreditGp } : {}),
+      ...(vaultSummary ? { dwarvenVaultSummary: vaultSummary } : {}),
+      levySummary,
     });
   }
 

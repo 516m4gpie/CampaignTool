@@ -3511,6 +3511,13 @@ export function App() {
                 next.domainType = 'regular';
               }
             }
+            const nextEffectiveType = getEffectiveDomainType(next);
+            if (nextEffectiveType !== 'dwarven') {
+              delete next.dwarvenVault;
+            }
+            if (nextEffectiveType !== 'elven') {
+              delete next.hasNonElvenGarrison;
+            }
             return {
               ...next,
               tags: normalizeTags(next.tags),

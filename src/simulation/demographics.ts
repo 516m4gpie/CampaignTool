@@ -3200,8 +3200,14 @@ export function computeDomainDemographics(
     const acc = accByDomain.get(dom.id)!;
     const ruralFamilies = acc.ruralFamilies <= EPS ? 0 : normalizeZero(acc.ruralFamilies);
     const minerFamilies = acc.minerFamilies <= EPS ? 0 : normalizeZero(acc.minerFamilies);
+    const piltgarinFamilies =
+      getEffectiveDomainType(dom) === 'dwarven'
+        ? Math.max(0, Math.round(dom.dwarvenVault?.piltgarinFamilies ?? 0))
+        : 0;
     const urbanFamilies = acc.urbanFamilies;
-    const totalFamilies = normalizeZero(ruralFamilies + minerFamilies + urbanFamilies);
+    const totalFamilies = normalizeZero(
+      ruralFamilies + minerFamilies + piltgarinFamilies + urbanFamilies,
+    );
     const churchFamilies = acc.churchFamilies <= EPS ? 0 : normalizeZero(acc.churchFamilies);
     const secularFamilies = acc.secularFamilies <= EPS ? 0 : normalizeZero(acc.secularFamilies);
     const ruralCarryingCapacity =
@@ -3236,6 +3242,7 @@ export function computeDomainDemographics(
       domainId: dom.id,
       ruralFamilies,
       minerFamilies,
+      ...(piltgarinFamilies > 0 ? { piltgarinFamilies } : {}),
       urbanFamilies,
       totalFamilies,
       estimatedRuralPersons: Math.round(ruralFamilies * personsPerFamily),
@@ -3474,15 +3481,28 @@ export function computeRegionalDemographicsSummary(
     }
   }
 
+  let piltgarinFamilies = 0;
+  for (const dom of domains) {
+    if (getEffectiveDomainType(dom) === 'dwarven') {
+      const pf = dom.dwarvenVault?.piltgarinFamilies ?? 0;
+      if (Number.isFinite(pf) && pf > 0) {
+        piltgarinFamilies += Math.round(pf);
+      }
+    }
+  }
+
   ruralFamilies = ruralFamilies <= EPS ? 0 : normalizeZero(ruralFamilies);
   minerFamilies = minerFamilies <= EPS ? 0 : normalizeZero(minerFamilies);
   churchFamilies = churchFamilies <= EPS ? 0 : normalizeZero(churchFamilies);
   ruralCarryingCapacity = ruralCarryingCapacity <= EPS ? 0 : normalizeZero(ruralCarryingCapacity);
-  const totalFamilies = normalizeZero(ruralFamilies + minerFamilies + urbanFamilies);
+  const totalFamilies = normalizeZero(
+    ruralFamilies + minerFamilies + piltgarinFamilies + urbanFamilies,
+  );
 
   return {
     ruralFamilies,
     minerFamilies,
+    ...(piltgarinFamilies > 0 ? { piltgarinFamilies } : {}),
     urbanFamilies,
     totalFamilies,
     estimatedTotalPersons: Math.round(totalFamilies * personsPerFamily),

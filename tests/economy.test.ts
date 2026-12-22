@@ -8,8 +8,15 @@ import {
   type AxialCoord,
 } from '../src/geometry/hexGrid';
 import { gridConfigForResolution } from '../src/geometry/multiscale';
-import { assignTerritoryPieces, type DomainTerritoryPiece } from '../src/politics/domains';
 import {
+  assignTerritoryPieces,
+  sanitizeDomainRecord,
+  type DomainTerritoryPiece,
+} from '../src/politics/domains';
+import { createDefaultDwarvenVaultConfig } from '../src/politics/politicsTypes';
+import {
+  computeDomainDemographics,
+  computeRegionalDemographicsSummary,
   createDefaultDemographicRules,
   createDefaultHexDemographics,
   createDefaultRuralProfile,
@@ -703,5 +710,179 @@ describe('revenue attribution', () => {
     // Vassals do not receive the sovereign's monopoly revenue (zero double-counting)
     expect(countyLedger.monopolyRevenueGp).toBe(0);
     expect(baronyLedger.monopolyRevenueGp).toBe(0);
+  });
+
+  it('computes BtA / RR Dwarven Vault piltgarin revenue, forest timber cap, Need-to-Feed, and RAW auto-militia net income accurately', () => {
+    // Rules Lawyer verified vector: 2 Outlands 6-mi hexes, 200 peasant fam @ LV 4, 100 piltgarin (LV 4),
+    // 200 Iron dwarf_bta miners (10 gp labor rev), 100 urban fam (Cl. VI, RAW 1 gp trade w/o racial bonus).
+    const vaultBase = makeDomain('dom-vault', 'Azen Vault', {
+      domainType: 'dwarven',
+      isDwarvenDomain: true,
+      classification: 'outlands',
+      fiscal: {
+        ...createDefaultDomainFiscalSettings(),
+        garrisonRateGp: 2, // Outlands RAW cash garrison (2 gp cash + 2 gp auto militia = 4 gp effective)
+        ruralTaxRateGp: 2,
+        defaultUrbanTaxRateGp: 2,
+        liturgyRateGp: 1,
+        titheRateGp: 1,
+        upkeepRateGp: 1,
+      },
+      dwarvenVault: {
+        ...createDefaultDwarvenVaultConfig(),
+        piltgarinFamilies: 100,
+        aboveGroundStrongholdValueGp: 5000,
+      },
+    });
+
+    const layers = createEmptyMultiscaleLayers();
+    const lv4: HexLandValueData = {
+      ...createDefaultHexLandValueData(),
+      landValueOverride: 4,
+      oreMode: 'bta_mines',
+    };
+    layers.hexes6mi[hexKey({ q: 0, r: 0 })] = makeHex(0, 0, {
+      terrain: 'mountains',
+      landValue: lv4,
+      demographics: createDefaultHexDemographics(100),
+    });
+    layers.hexes6mi[hexKey({ q: 1, r: 0 })] = makeHex(1, 0, {
+      terrain: 'hills',
+      landValue: lv4,
+      demographics: createDefaultHexDemographics(100),
+    });
+    // Adjacent 6-mi forest hex gives 1 qualifying forest hex -> 300 piltgarin cap
+    layers.hexes6mi[hexKey({ q: 0, r: 1 })] = makeHex(0, 1, { terrain: 'forest' });
+
+    const territories = assignTerritoryPieces([], vaultBase.id, [cell(6, 0, 0), cell(6, 1, 0)]);
+    const vaultPt = hexToImagePoint({ q: 0, r: 0 }, BASE_GRID, CALIBRATION);
+    const settlements: SettlementRecord[] = [
+      makeSettlement('stl-vault', vaultPt.x, vaultPt.y, 100, {
+        name: 'Vault Market',
+        settlementType: 'village',
+        racialTradeBonusOverride: false, // Pure RAW 1 gp trade (no C1028 +0.5 bonus)
+        strongholdValueGp: 60000,
+      }),
+    ];
+    const mines = [
+      {
+        ...createDefaultMineRecord({
+          id: 'mine-iron',
+          name: 'Deep Iron Seam',
+          depositType: 'iron',
+          laborRegime: 'dwarf_bta',
+          x: vaultPt.x,
+          y: vaultPt.y,
+        }),
+        assignedFamilies: 200,
+      },
+    ];
+
+    const state = computeDomainFiscalState({
+      ...simulationWorld(layers, [vaultBase], territories, DEMO_RULES, settlements),
+      mines,
+      miningRules: MINING_RULES,
+    });
+    const ledger = state.domainEconomies.get(vaultBase.id)!;
+
+    // Gross: 800 peasant LV + 400 piltgarin LV + 2,000 mining + 1,200 rural/pilt service + 600 rural/pilt tax + 700 urban = 5,700 gp
+    expect(ledger.piltgarinFamilies).toBe(100);
+    expect(ledger.piltgarinLandRevenueGp).toBe(400);
+    expect(ledger.totalFamilies).toBe(600);
+    expect(ledger.totalRevenueGp).toBeCloseTo(5700, 4);
+    // Outlands RAW cash garrison (2 gp/fam) + liturgies/tithe/upkeep (3 gp/fam) = 3,000 gp + 300 gp stronghold maint (0.5% of 60k) = 3,300 gp
+    expect(ledger.garrisonExpenseGp).toBeCloseTo(1200, 4); // 600 * 2 gp
+    expect(ledger.netMonthlyIncomeGp).toBeCloseTo(2400, 4); // 5700 - 3000 - 300 stronghold maint
+    expect(ledger.autoMilitiaGarrisonCreditGp).toBe(2);
+    expect(ledger.dwarvenVaultSummary).toMatchObject({
+      piltgarinFamilies: 100,
+      autoDetectedForestHexes: 1,
+      qualifyingForestHexes: 1,
+      piltgarinCap: 300,
+      piltgarinExceedsCap: false,
+      needToFeedDemand: 300, // 100 urban + 200 mining
+      needToFeedSupply: 600, // 200 peasant + 4*100 piltgarin
+      needToFeedShortfall: 0,
+      aboveGroundExceedsCap: false, // 5k / 60k = 8.3% <= 25%
+      workGangMineCount: 0,
+    });
+    expect(ledger.levySummary).toMatchObject({
+      levyLabel: 'Dwarven Trained Militia',
+      maxTroops: 133, // floor(600 * 2 / 9)
+      autoGarrisonCreditGpPerFam: 2,
+    });
+    expect(state.feudalRealmNetwork.byDomainId.get(vaultBase.id)!.warnings).toEqual([
+      'By This Axe p. 194 dwarven urban founding benchmark is ≥ 250 peasant families (currently 200).',
+    ]);
+
+    // Experimental Mycoculture adds +1 gp/piltgarin LV (+100 gp/mo)
+    const expVault = {
+      ...vaultBase,
+      dwarvenVault: { ...vaultBase.dwarvenVault!, experimentalMycoculture: true },
+    };
+    const expLedger = computeDomainEconomies({
+      ...simulationWorld(layers, [expVault], territories, DEMO_RULES, settlements),
+      mines,
+      miningRules: MINING_RULES,
+    }).get(vaultBase.id)!;
+    expect(expLedger.piltgarinLandRevenueGp).toBe(500);
+    expect(expLedger.totalRevenueGp).toBeCloseTo(5800, 4);
+
+    // Piltgarin families count in domain totalFamilies without inflating surface ruralFamilies vs carrying capacity
+    const demos = computeDomainDemographics(
+      [vaultBase],
+      territories,
+      settlements,
+      layers,
+      BASE_GRID,
+      CALIBRATION,
+      DEMO_RULES,
+      mines,
+      MINING_RULES,
+    );
+    const demo = demos.get(vaultBase.id)!;
+    expect(demo.ruralFamilies).toBe(200);
+    expect(demo.piltgarinFamilies).toBe(100);
+    expect(demo.minerFamilies).toBe(200);
+    expect(demo.urbanFamilies).toBe(100);
+    expect(demo.totalFamilies).toBe(600);
+    expect(demo.exceedsCap).toBe(false);
+
+    const regional = computeRegionalDemographicsSummary(
+      [vaultBase],
+      territories,
+      settlements,
+      layers,
+      BASE_GRID,
+      CALIBRATION,
+      DEMO_RULES,
+      mines,
+      MINING_RULES,
+    );
+    expect(regional.piltgarinFamilies).toBe(100);
+    expect(regional.totalFamilies).toBe(600);
+
+    // Default dwarvenVault config is omitted during sanitization, while explicit forest override 0 is preserved
+    const cleanDefaultVault = sanitizeDomainRecord(
+      {
+        id: 'dom-clean',
+        name: 'Clean Vault',
+        domainType: 'dwarven',
+        dwarvenVault: createDefaultDwarvenVaultConfig(),
+      },
+      '#9b6b3c',
+    );
+    expect(cleanDefaultVault.dwarvenVault).toBeUndefined();
+
+    const zeroForestVault = sanitizeDomainRecord(
+      {
+        id: 'dom-zero-forest',
+        name: 'Barren Vault',
+        domainType: 'dwarven',
+        dwarvenVault: { ...createDefaultDwarvenVaultConfig(), qualifyingForestHexesOverride: 0 },
+      },
+      '#9b6b3c',
+    );
+    expect(zeroForestVault.dwarvenVault?.qualifyingForestHexesOverride).toBe(0);
   });
 });

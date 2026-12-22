@@ -35,9 +35,13 @@ import {
   DOMAIN_TYPE_CATALOG,
   NOBLE_TITLE_TIER_CATALOG,
   VASSALAGE_RELATIONSHIPS,
+  createDefaultDomainSenateConfig,
+  createDefaultDwarvenVaultConfig,
   getVassalageRelationshipBaseLoyalty,
+  sanitizeDwarvenVaultConfig,
   type CharacterAlignment,
   type DomainType,
+  type DwarvenVaultConfig,
   type NobleTitleTier,
   type PoliticsRulesConfig,
   type RulerCharacterRecord,
@@ -869,6 +873,14 @@ export const DomainsPanel = memo(function DomainsPanel({
                       </dd>
                     </div>
                   )}
+                  {(activeDemo.piltgarinFamilies ?? 0) > 0 && (
+                    <div className="summary-dl-row">
+                      <dt>Piltgarin Families (BtA)</dt>
+                      <dd id="domain-demo-piltgarin">
+                        {Math.round(activeDemo.piltgarinFamilies ?? 0).toLocaleString()}
+                      </dd>
+                    </div>
+                  )}
                   <div className="summary-dl-row">
                     <dt>Urban Families</dt>
                     <dd id="domain-demo-urban">
@@ -1250,6 +1262,263 @@ export const DomainsPanel = memo(function DomainsPanel({
                             />
                           </label>
                         )}
+                      </div>
+                    )}
+
+                    {effDomainType === 'dwarven' &&
+                      (() => {
+                        const vaultCfg: DwarvenVaultConfig = {
+                          ...createDefaultDwarvenVaultConfig(),
+                          ...(activeDomain.dwarvenVault ?? {}),
+                        };
+                        const vault = activeEconomy?.dwarvenVaultSummary ?? null;
+                        const patchVault = (partial: Partial<DwarvenVaultConfig>) => {
+                          const next = sanitizeDwarvenVaultConfig({ ...vaultCfg, ...partial });
+                          onUpdateDomain(activeDomain.id, { dwarvenVault: next });
+                        };
+                        return (
+                          <div className="lv-summary-box" id="domain-dwarven-vault-box">
+                            <div className="revenue-summary-row">
+                              <strong>Dwarven Vault (RR pp. 341, 354–355; BtA Ch. 7–9)</strong>
+                              {vault && (
+                                <span
+                                  className={`domain-pill ${
+                                    vault.needToFeedShortfall > 0
+                                      ? 'domain-pill--danger'
+                                      : vault.needToFeedWaived
+                                        ? 'domain-pill--mixed'
+                                        : 'domain-pill--enabled'
+                                  }`}
+                                >
+                                  {vault.needToFeedShortfall > 0
+                                    ? `Food −${Math.round(vault.needToFeedShortfall)}`
+                                    : vault.needToFeedWaived
+                                      ? 'Food Waived'
+                                      : 'Food Balanced'}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="two-col-inputs" style={{ marginTop: 6 }}>
+                              <label className="field-stack">
+                                <span className="field-label">
+                                  Piltgarin mushroom fam (LV {vaultCfg.experimentalMycoculture ? 5 : 4} gp)
+                                </span>
+                                <input
+                                  id="edit-vault-piltgarin-input"
+                                  type="number"
+                                  min={0}
+                                  step={10}
+                                  className="num-input"
+                                  value={vaultCfg.piltgarinFamilies}
+                                  onChange={(e) => {
+                                    const parsed = Number.parseInt(e.target.value || '0', 10);
+                                    if (Number.isFinite(parsed)) {
+                                      patchVault({ piltgarinFamilies: Math.max(0, parsed) });
+                                    }
+                                  }}
+                                />
+                              </label>
+                              <label className="field-stack">
+                                <span className="field-label">
+                                  Forest hexes override (auto:{' '}
+                                  {vault?.autoDetectedForestHexes ?? 0})
+                                </span>
+                                <input
+                                  id="edit-vault-forest-override"
+                                  type="number"
+                                  min={0}
+                                  step={1}
+                                  placeholder="Auto"
+                                  className="num-input"
+                                  value={vaultCfg.qualifyingForestHexesOverride ?? ''}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.trim();
+                                    if (!raw) {
+                                      patchVault({ qualifyingForestHexesOverride: null });
+                                      return;
+                                    }
+                                    const parsed = Number.parseInt(raw, 10);
+                                    if (Number.isFinite(parsed)) {
+                                      patchVault({
+                                        qualifyingForestHexesOverride: Math.max(0, parsed),
+                                      });
+                                    }
+                                  }}
+                                />
+                              </label>
+                            </div>
+
+                            {vault && (
+                              <span className="field-hint">
+                                Piltgarin timber cap: {vault.piltgarinCap.toLocaleString()} farms (
+                                {vault.qualifyingForestHexes} forest hexes × 300, BtA p. 227) ·
+                                Need to Feed: {Math.round(vault.needToFeedDemand).toLocaleString()}{' '}
+                                urban+mining vs.{' '}
+                                {Math.round(vault.needToFeedSupply).toLocaleString()} peasant +
+                                4×piltgarin.
+                              </span>
+                            )}
+
+                            <label
+                              className="toggle-row"
+                              htmlFor="edit-vault-experimental-toggle"
+                              style={{ marginTop: 4 }}
+                            >
+                              <span>
+                                Experimental Mycoculture (+1 gp LV, −1 Base Morale, BtA p. 230)
+                              </span>
+                              <input
+                                id="edit-vault-experimental-toggle"
+                                type="checkbox"
+                                checked={vaultCfg.experimentalMycoculture}
+                                onChange={(e) =>
+                                  patchVault({ experimentalMycoculture: e.target.checked })
+                                }
+                              />
+                            </label>
+
+                            <label
+                              className="toggle-row"
+                              htmlFor="edit-vault-food-trade-toggle"
+                              style={{ marginTop: 4 }}
+                            >
+                              <span>Non-dwarven food trade route (waives Need to Feed, BtA p. 194)</span>
+                              <input
+                                id="edit-vault-food-trade-toggle"
+                                type="checkbox"
+                                checked={vaultCfg.hasNonDwarvenFoodTradeRoute}
+                                onChange={(e) =>
+                                  patchVault({ hasNonDwarvenFoodTradeRoute: e.target.checked })
+                                }
+                              />
+                            </label>
+
+                            <label className="field-stack" style={{ marginTop: 6 }}>
+                              <span className="field-label">
+                                Above-ground stronghold value gp (≤ 25% of total
+                                {vault && vault.totalStrongholdValueGp > 0
+                                  ? ` · now ${vault.aboveGroundSharePct.toFixed(1)}%`
+                                  : ''}
+                                )
+                              </span>
+                              <input
+                                id="edit-vault-aboveground-input"
+                                type="number"
+                                min={0}
+                                step={1000}
+                                className="num-input"
+                                value={vaultCfg.aboveGroundStrongholdValueGp}
+                                onChange={(e) => {
+                                  const parsed = Number.parseInt(e.target.value || '0', 10);
+                                  if (Number.isFinite(parsed)) {
+                                    patchVault({
+                                      aboveGroundStrongholdValueGp: Math.max(0, parsed),
+                                    });
+                                  }
+                                }}
+                              />
+                            </label>
+
+                            <label
+                              className="toggle-row"
+                              htmlFor="edit-vault-nondwarven-garrison-toggle"
+                              style={{ marginTop: 4 }}
+                            >
+                              <span>Non-dwarven garrison troops (0 gp morale credit, RR p. 355)</span>
+                              <input
+                                id="edit-vault-nondwarven-garrison-toggle"
+                                type="checkbox"
+                                checked={vaultCfg.hasNonDwarvenGarrison}
+                                onChange={(e) =>
+                                  patchVault({ hasNonDwarvenGarrison: e.target.checked })
+                                }
+                              />
+                            </label>
+
+                            {!activeDomain.senate?.enabled && vault && (
+                              <div className="revenue-summary-row" style={{ marginTop: 6 }}>
+                                <button
+                                  id="enable-vault-eldermoot-btn"
+                                  type="button"
+                                  className="btn btn-xs"
+                                  onClick={() =>
+                                    onUpdateDomain(activeDomain.id, {
+                                      senate: {
+                                        ...createDefaultDomainSenateConfig(
+                                          `${activeDomain.name} Eldermoot`,
+                                        ),
+                                        enabled: true,
+                                        totalSeats: vault.eldermootBenchmark.suggestedSeats,
+                                      },
+                                    })
+                                  }
+                                >
+                                  Enable Eldermoot ({vault.eldermootBenchmark.suggestedSeats} seats,
+                                  BtA p. 195)
+                                </button>
+                                <span className="field-hint" style={{ margin: 0 }}>
+                                  {vault.eldermootBenchmark.diceFormula} ({vault.eldermootBenchmark.minSeats}–
+                                  {vault.eldermootBenchmark.maxSeats})
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                    {effDomainType === 'elven' && (
+                      <div className="lv-summary-box" id="domain-elven-fastness-box">
+                        <div className="revenue-summary-row">
+                          <strong>Elven Fastness (RR pp. 341, 355; JJ p. 121)</strong>
+                          <span
+                            className={`domain-pill ${
+                              activeDomain.hasNonElvenGarrison ||
+                              (activeRulerObj != null && activeRulerObj.race !== 'elf')
+                                ? 'domain-pill--danger'
+                                : 'domain-pill--enabled'
+                            }`}
+                          >
+                            {activeDomain.hasNonElvenGarrison ||
+                            (activeRulerObj != null && activeRulerObj.race !== 'elf')
+                              ? 'Animal Friendship Lost'
+                              : 'Animal Friendship Active'}
+                          </span>
+                        </div>
+                        <span className="field-hint">
+                          {activeDomain.hasNonElvenGarrison ||
+                          (activeRulerObj != null && activeRulerObj.race !== 'elf')
+                            ? 'Requires an elf ruler and exclusively elven garrison troops (RR p. 355; JJ p. 121).'
+                            : 'Friendly wildlife within 3 mi (6-mi hex); −2 to enemy spies and thieves.'}
+                        </span>
+                        <label
+                          className="toggle-row"
+                          htmlFor="edit-elven-nonelven-garrison-toggle"
+                          style={{ marginTop: 4 }}
+                        >
+                          <span>
+                            Non-elven garrison troops (loses Animal Friendship &amp; auto militia
+                            credit)
+                          </span>
+                          <input
+                            id="edit-elven-nonelven-garrison-toggle"
+                            type="checkbox"
+                            checked={activeDomain.hasNonElvenGarrison === true}
+                            onChange={(e) =>
+                              onUpdateDomain(activeDomain.id, {
+                                hasNonElvenGarrison: e.target.checked ? true : undefined,
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {activeEconomy?.levySummary && (
+                      <div className="field-hint" id="domain-levy-summary">
+                        <strong>{activeEconomy.levySummary.levyLabel}</strong> (
+                        {activeEconomy.levySummary.sourceRef}):{' '}
+                        {activeEconomy.levySummary.summaryText}
                       </div>
                     )}
 

@@ -427,6 +427,8 @@ export interface DomainDemographicSummary {
   domainId: string;
   ruralFamilies: number;
   minerFamilies: number;
+  /** BtA Ch. 9: Dwarven Vault underground mushroom-farming families (exempt from surface ag caps). */
+  piltgarinFamilies?: number;
   urbanFamilies: number;
   totalFamilies: number;
   estimatedRuralPersons: number;
@@ -457,6 +459,7 @@ export interface DomainDemographicSummary {
 export interface RegionalDemographicsSummary {
   ruralFamilies: number;
   minerFamilies: number;
+  piltgarinFamilies?: number;
   urbanFamilies: number;
   totalFamilies: number;
   estimatedTotalPersons: number;

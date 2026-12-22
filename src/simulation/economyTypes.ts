@@ -1,5 +1,6 @@
 import type { HexResolutionMiles, TerrainType } from '../campaign/hexData';
 import type { HexSplitAxis } from '../geometry/polygonIntersection';
+import type { DomainLevySummary, DwarvenVaultSummary } from '../politics/dwarvenVault';
 import type { TributeMode } from '../politics/politicsTypes';
 
 // ---------------------------------------------------------------------------
@@ -612,6 +613,16 @@ export interface DomainFiscalLedger {
   domainMonopolyContributions: DomainMonopolyLineItem[];
   mineContributions: import('./miningTypes').DomainMineFiscalLineItem[];
   ruralContributions: HexRuralFiscalContribution[];
+  /** BtA Ch. 9: Dwarven Vault underground mushroom-farming families (0 for non-dwarven domains). */
+  piltgarinFamilies?: number;
+  /** BtA Ch. 9: Monthly piltgarin land revenue (4 gp/fam, or 5 gp/fam with experimental mycoculture). */
+  piltgarinLandRevenueGp?: number;
+  /** RR pp. 341, 355: Automatic trained militia garrison credit (+2 gp/fam for native-garrisoned Dwarven Vaults & Elven Fastnesses). */
+  autoMilitiaGarrisonCreditGp?: number;
+  /** Pure ACKS II / BtA Ch. 7–9 Dwarven Vault summary (populated only for domainType === 'dwarven'). */
+  dwarvenVaultSummary?: DwarvenVaultSummary;
+  /** Inspectable RR pp. 341, 353–355, 432–439 domain levy / militia summary across all 5 domain types. */
+  levySummary?: DomainLevySummary;
 }
 
 // ---------------------------------------------------------------------------

@@ -43,7 +43,7 @@ export const DOMAIN_TYPE_CATALOG: readonly DomainTypeMeta[] = [
     shortLabel: 'Barbarian',
     mapColor: '#b85d3b',
     summary:
-      'Always Outlands; capped at 125 peasant fam/6-mi hex; settlements <250 fam (Class VI) and <=12.5% of rural pop; levies clanhold warriors; imposes -2 base morale on ordinary vassal domains.',
+      'Always Outlands; capped at 125 peasant fam/6-mi hex; settlements <250 fam (Class VI) and <=12.5% of rural pop (no urban investment growth, no Monopoly Charters); levies clanhold warriors (1/fam, 1/3 vets); imposes -2 base morale on ordinary vassal domains.',
     sourceRef: 'RR pp. 353–354',
   },
   {
@@ -52,7 +52,7 @@ export const DOMAIN_TYPE_CATALOG: readonly DomainTypeMeta[] = [
     shortLabel: 'Transitional',
     mapColor: '#c98c42',
     summary:
-      'Irrevocable halfway stage from Clanhold to Ordinary (20 yrs to convert): may be Borderlands/Civilized in realm; excess families >125/hex pay half land revenue; urban investment halved (2,000 gp/1d10); trade capped <=1 gp/fam; levies militia/conscripts & no -2 penalty on ordinary vassals.',
+      'Irrevocable halfway stage from Clanhold to Ordinary (req. >=150 urban fam; 20 yrs to convert): may be Borderlands/Civilized in realm; excess families >125/hex pay half land revenue; urban investment halved (2,000 gp/1d10); trade capped <=1 gp/fam; levies militia/conscripts & no -2 penalty on ordinary vassals.',
     sourceRef: 'RR p. 354',
   },
   {
@@ -61,8 +61,8 @@ export const DOMAIN_TYPE_CATALOG: readonly DomainTypeMeta[] = [
     shortLabel: 'Dwarven',
     mapColor: '#9b6b3c',
     summary:
-      'Underground dwarven stronghold (<=25% above-ground value); calls 2 gp/fam heavy-infantry militia; dwarven garrison required for morale; defaults new mines to BtA dwarven rules.',
-    sourceRef: 'RR pp. 354–355; BtA',
+      'Underground dwarven stronghold (<=25% above-ground value); auto 2 gp/fam heavy-infantry militia credit (0/1/2 gp cash garrison); piltgarin mushroom farming (BtA Ch. 9, LV 4, 1:4 Need-to-Feed); dwarven garrison required for morale; defaults new mines to BtA dwarven rules (no work gangs).',
+    sourceRef: 'RR pp. 341, 354–355; BtA Ch. 7–9',
   },
   {
     id: 'elven',
@@ -70,8 +70,8 @@ export const DOMAIN_TYPE_CATALOG: readonly DomainTypeMeta[] = [
     shortLabel: 'Elven',
     mapColor: '#4e9a63',
     summary:
-      'Harmonious stronghold at a site of natural majesty; calls 2 gp/fam light-infantry militia; elven garrison preserves wildlife harmony (-2 to enemy spies/thieves).',
-    sourceRef: 'RR p. 355',
+      'Harmonious stronghold at a site of natural majesty; auto 2 gp/fam light-infantry militia credit (0/1/2 gp cash garrison); elven garrison & ruler preserve Animal Friendship (-2 to enemy spies/thieves within 3 mi).',
+    sourceRef: 'RR pp. 341, 355; JJ p. 121',
   },
 ] as const;
 
@@ -81,6 +81,88 @@ export const DOMAIN_TYPE_BY_ID: Record<DomainType, DomainTypeMeta> = Object.from
 
 export function isDomainType(value: unknown): value is DomainType {
   return typeof value === 'string' && Object.hasOwn(DOMAIN_TYPE_BY_ID, value);
+}
+
+/**
+ * Pure ACKS II / By This Axe (BtA Ch. 7–9, RR pp. 354–355) Dwarven Vault domain configuration.
+ * Stored optionally on `DomainRecord.dwarvenVault` (omitted when all fields are default to preserve save parity).
+ */
+export interface DwarvenVaultConfig {
+  /** BtA Ch. 9 (pp. 226–230): Underground mushroom-farming piltgarin families (exempt from surface ag caps; LV 4 gp fixed, +4 service, +2 tax). */
+  piltgarinFamilies: number;
+  /** BtA pp. 229–230: Experimental mushroom farming (req. >=100 piltgarin & morale >= +1): +1 gp/piltgarin LV (5 gp), -1 Base Morale, monthly mutation check. */
+  experimentalMycoculture: boolean;
+  /** BtA p. 227: Optional manual override for qualifying forest hexes (null = auto-count owned + adjacent 6-mi forest/dense_forest hexes; 300 farms/forest hex). */
+  qualifyingForestHexesOverride: number | null;
+  /** BtA p. 177 / RR p. 354: Value of above-ground earth/stone structures (must be <= 25% of total stronghold value). */
+  aboveGroundStrongholdValueGp: number;
+  /** RR p. 355: True if non-dwarven troops garrison the vault (0 gp morale credit; clears automatic dwarven militia credit). */
+  hasNonDwarvenGarrison: boolean;
+  /** BtA pp. 194, 212, 227: True when connected by trade route to a non-dwarven realm of >= population (waives Need to Feed cap). */
+  hasNonDwarvenFoodTradeRoute: boolean;
+}
+
+export function createDefaultDwarvenVaultConfig(): DwarvenVaultConfig {
+  return {
+    piltgarinFamilies: 0,
+    experimentalMycoculture: false,
+    qualifyingForestHexesOverride: null,
+    aboveGroundStrongholdValueGp: 0,
+    hasNonDwarvenGarrison: false,
+    hasNonDwarvenFoodTradeRoute: false,
+  };
+}
+
+export const DEFAULT_DWARVEN_VAULT_CONFIG: Readonly<DwarvenVaultConfig> = Object.freeze(
+  createDefaultDwarvenVaultConfig(),
+);
+
+export function isDwarvenVaultConfigDefault(
+  cfg: DwarvenVaultConfig | null | undefined,
+): boolean {
+  if (!cfg) return true;
+  return (
+    cfg.piltgarinFamilies === 0 &&
+    !cfg.experimentalMycoculture &&
+    cfg.qualifyingForestHexesOverride === null &&
+    cfg.aboveGroundStrongholdValueGp === 0 &&
+    !cfg.hasNonDwarvenGarrison &&
+    !cfg.hasNonDwarvenFoodTradeRoute
+  );
+}
+
+export function sanitizeDwarvenVaultConfig(raw: unknown): DwarvenVaultConfig | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  const piltgarinFamilies =
+    typeof obj.piltgarinFamilies === 'number' && Number.isFinite(obj.piltgarinFamilies)
+      ? Math.max(0, Math.round(obj.piltgarinFamilies))
+      : 0;
+  const experimentalMycoculture = obj.experimentalMycoculture === true;
+  const qualifyingForestHexesOverride =
+    typeof obj.qualifyingForestHexesOverride === 'number' &&
+    Number.isFinite(obj.qualifyingForestHexesOverride)
+      ? Math.max(0, Math.round(obj.qualifyingForestHexesOverride))
+      : null;
+  const aboveGroundStrongholdValueGp =
+    typeof obj.aboveGroundStrongholdValueGp === 'number' &&
+    Number.isFinite(obj.aboveGroundStrongholdValueGp)
+      ? Math.max(0, Math.round(obj.aboveGroundStrongholdValueGp))
+      : 0;
+  const hasNonDwarvenGarrison = obj.hasNonDwarvenGarrison === true;
+  const hasNonDwarvenFoodTradeRoute = obj.hasNonDwarvenFoodTradeRoute === true;
+
+  const clean: DwarvenVaultConfig = {
+    piltgarinFamilies,
+    experimentalMycoculture,
+    qualifyingForestHexesOverride,
+    aboveGroundStrongholdValueGp,
+    hasNonDwarvenGarrison,
+    hasNonDwarvenFoodTradeRoute,
+  };
+  return isDwarvenVaultConfigDefault(clean) ? undefined : clean;
 }
 
 // ---------------------------------------------------------------------------
@@ -276,7 +358,13 @@ export type NobleTitleTier =
   | 'king'
   | 'emperor';
 
-export type TitleCultureSet = 'common' | 'auran' | 'elven' | 'somirean' | 'jutlandic';
+export type TitleCultureSet =
+  | 'common'
+  | 'auran'
+  | 'elven'
+  | 'somirean'
+  | 'jutlandic'
+  | 'dwarven';
 
 export const TITLE_CULTURE_SETS: readonly { id: TitleCultureSet; label: string }[] = [
   { id: 'common', label: 'Common (Baron → Emperor)' },
@@ -284,6 +372,7 @@ export const TITLE_CULTURE_SETS: readonly { id: TitleCultureSet; label: string }
   { id: 'elven', label: 'Argollëan Elven (Taoiseach → Forlámhaí)' },
   { id: 'somirean', label: 'Somirean (Jagir → Maharaja)' },
   { id: 'jutlandic', label: 'Jutlandic (Thane → High King)' },
+  { id: 'dwarven', label: 'Dwarven Vault (Steward → High King, BtA p. 185)' },
 ] as const;
 
 export function isTitleCultureSet(value: unknown): value is TitleCultureSet {
@@ -292,7 +381,8 @@ export function isTitleCultureSet(value: unknown): value is TitleCultureSet {
     value === 'auran' ||
     value === 'elven' ||
     value === 'somirean' ||
-    value === 'jutlandic'
+    value === 'jutlandic' ||
+    value === 'dwarven'
   );
 }
 
@@ -318,7 +408,7 @@ export interface NobleTitleTierMeta {
   labels: Record<TitleCultureSet, string>;
 }
 
-/** ACKS II RR pp. 343, 346 Titles of Nobility & Muster Time Period table. */
+/** ACKS II RR pp. 343, 346 & BtA p. 185 Titles of Nobility & Muster Time Period table. */
 export const NOBLE_TITLE_TIER_CATALOG: readonly NobleTitleTierMeta[] = [
   {
     id: 'baron',
@@ -333,6 +423,7 @@ export const NOBLE_TITLE_TIER_CATALOG: readonly NobleTitleTierMeta[] = [
       elven: 'Taoiseach',
       somirean: 'Jagir',
       jutlandic: 'Thane',
+      dwarven: 'Steward',
     },
   },
   {
@@ -348,6 +439,7 @@ export const NOBLE_TITLE_TIER_CATALOG: readonly NobleTitleTierMeta[] = [
       elven: 'Tiarna',
       somirean: 'Sardar',
       jutlandic: 'Reeve',
+      dwarven: 'Chief',
     },
   },
   {
@@ -363,6 +455,7 @@ export const NOBLE_TITLE_TIER_CATALOG: readonly NobleTitleTierMeta[] = [
       elven: 'Ard-tiarna',
       somirean: 'Mansab',
       jutlandic: 'Jarl',
+      dwarven: 'Lord',
     },
   },
   {
@@ -378,6 +471,7 @@ export const NOBLE_TITLE_TIER_CATALOG: readonly NobleTitleTierMeta[] = [
       elven: 'Rí',
       somirean: 'Zammin',
       jutlandic: 'Duke',
+      dwarven: 'High Lord',
     },
   },
   {
@@ -393,6 +487,7 @@ export const NOBLE_TITLE_TIER_CATALOG: readonly NobleTitleTierMeta[] = [
       elven: 'Rí-ruirech',
       somirean: 'Deshmukh',
       jutlandic: 'Prince',
+      dwarven: 'Prince',
     },
   },
   {
@@ -408,6 +503,7 @@ export const NOBLE_TITLE_TIER_CATALOG: readonly NobleTitleTierMeta[] = [
       elven: 'Ard-rí',
       somirean: 'Raja',
       jutlandic: 'King',
+      dwarven: 'King',
     },
   },
   {
@@ -423,6 +519,7 @@ export const NOBLE_TITLE_TIER_CATALOG: readonly NobleTitleTierMeta[] = [
       elven: 'Forlámhaí',
       somirean: 'Maharaja',
       jutlandic: 'High King',
+      dwarven: 'High King',
     },
   },
 ] as const;

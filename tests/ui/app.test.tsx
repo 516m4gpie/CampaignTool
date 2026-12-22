@@ -1474,5 +1474,50 @@ describe('campaign sessions', () => {
       'barbarian · outlands',
     );
   });
+
+  it('supports Dwarven Vault (piltgarin, experimental mycoculture, Eldermoot) and Elven Fastness (Animal Friendship) UI controls', async () => {
+    const doc = campaign('Vault & Fastness UI');
+    start(doc);
+
+    await openDrawer('open-domains-panel-btn');
+    fireEvent.change(input('edit-domain-type-select'), { target: { value: 'dwarven' } });
+    expect(document.getElementById('domain-dwarven-vault-box')).toBeTruthy();
+    expect(document.getElementById('domain-levy-summary')?.textContent).toContain(
+      'Dwarven Trained Militia',
+    );
+
+    // Add 100 piltgarin families, enable experimental mycoculture, and enable Eldermoot
+    fireEvent.change(input('edit-vault-piltgarin-input'), { target: { value: '100' } });
+    fireEvent.click(input('edit-vault-experimental-toggle'));
+    fireEvent.click(input('enable-vault-eldermoot-btn'));
+
+    const afterVault = flush();
+    const vaultDom = afterVault.domains.find((d) => d.id === 'a');
+    expect(vaultDom?.domainType).toBe('dwarven');
+    expect(vaultDom?.dwarvenVault?.piltgarinFamilies).toBe(100);
+    expect(vaultDom?.dwarvenVault?.experimentalMycoculture).toBe(true);
+    expect(vaultDom?.senate?.enabled).toBe(true);
+    expect(vaultDom?.senate?.name).toContain('Eldermoot');
+    expect(document.getElementById('domain-demo-piltgarin')?.textContent).toBe('100');
+    expect(document.getElementById('ledger-land-revenue')?.textContent).toBe('1,100 gp');
+    expect(
+      document.getElementById('ledger-land-revenue')?.previousElementSibling?.textContent,
+    ).toContain('500 piltgarin');
+
+    // Switch to Elven Fastness -> strips stale dwarvenVault and verifies Animal Friendship Active -> Lost
+    fireEvent.change(input('edit-domain-type-select'), { target: { value: 'elven' } });
+    expect(flush().domains.find((d) => d.id === 'a')?.dwarvenVault).toBeUndefined();
+    const fastnessBox = document.getElementById('domain-elven-fastness-box');
+    expect(fastnessBox?.textContent).toContain('Animal Friendship Active');
+    fireEvent.click(input('edit-elven-nonelven-garrison-toggle'));
+    expect(document.getElementById('domain-elven-fastness-box')?.textContent).toContain(
+      'Animal Friendship Lost',
+    );
+    expect(flush().domains.find((d) => d.id === 'a')?.hasNonElvenGarrison).toBe(true);
+
+    // Switch back to Regular -> strips stale hasNonElvenGarrison cleanly in live state
+    fireEvent.change(input('edit-domain-type-select'), { target: { value: 'regular' } });
+    expect(flush().domains.find((d) => d.id === 'a')?.hasNonElvenGarrison).toBeUndefined();
+  });
 });
 

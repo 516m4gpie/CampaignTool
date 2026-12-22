@@ -1040,6 +1040,8 @@ function sanitizeDomains(
             : null,
         senate: obj.senate as DomainRecord['senate'],
         isDwarvenDomain: obj.isDwarvenDomain === true ? true : undefined,
+        dwarvenVault: obj.dwarvenVault as DomainRecord['dwarvenVault'],
+        hasNonElvenGarrison: obj.hasNonElvenGarrison === true ? true : undefined,
         rulerId:
           rawRulerId && (!validRulerIds || validRulerIds.has(rawRulerId))
             ? rawRulerId

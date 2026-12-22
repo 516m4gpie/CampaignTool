@@ -6,7 +6,11 @@ import type {
 } from '../campaign/hexData';
 import type { GeoFeatureRecord, HexFeatureIndex } from '../campaign/worldEntities';
 import type { AxialCoord, HexGridConfig, ScaleCalibration } from '../geometry/hexGrid';
-import type { DomainRecord } from '../politics/domains';
+import {
+  getEffectiveDomainClassification,
+  type DomainRecord,
+} from '../politics/domains';
+import { getRecommendedCashGarrisonGp } from '../politics/dwarvenVault';
 import {
   DEFAULT_DOMAIN_FISCAL_SETTINGS,
   DOMAIN_MONOPOLY_TIER_BY_ID,
@@ -821,7 +825,12 @@ export function DomainFiscalLedgerSection({
 
           <div className="two-col-inputs">
             <div className="field-block">
-              <label htmlFor="fiscal-garrison-rate">Garrison (gp/fam)</label>
+              <label htmlFor="fiscal-garrison-rate">
+                Garrison (gp/fam)
+                {(ledger.autoMilitiaGarrisonCreditGp ?? 0) > 0
+                  ? ` +${ledger.autoMilitiaGarrisonCreditGp} militia`
+                  : ''}
+              </label>
               <input
                 id="fiscal-garrison-rate"
                 type="number"
@@ -833,6 +842,23 @@ export function DomainFiscalLedgerSection({
                   patchFiscal({ garrisonRateGp: parseNonNeg(e.target.value) })
                 }
               />
+              {(ledger.autoMilitiaGarrisonCreditGp ?? 0) > 0 && (() => {
+                const rawCash = getRecommendedCashGarrisonGp(
+                  getEffectiveDomainClassification(domain),
+                  domain,
+                );
+                return fiscal.garrisonRateGp !== rawCash ? (
+                  <button
+                    id="apply-raw-militia-garrison-btn"
+                    type="button"
+                    className="btn btn-xs"
+                    style={{ marginTop: 4 }}
+                    onClick={() => patchFiscal({ garrisonRateGp: rawCash })}
+                  >
+                    Set RAW cash ({rawCash} gp/fam)
+                  </button>
+                ) : null;
+              })()}
             </div>
             <div className="field-block">
               <label htmlFor="fiscal-liturgy-rate">Liturgies (gp/fam)</label>
@@ -995,9 +1021,19 @@ export function DomainFiscalLedgerSection({
           <div className="summary-dl-row">
             <dt>
               Land Revenue
-              {ledger.manualMiningRevenueGp > 0
-                ? ` (${formatGp(ledger.ruralLandRevenueGp)} + ${formatGp(ledger.manualMiningRevenueGp)} manual mining)`
-                : ''}
+              {(() => {
+                const subParts: string[] = [];
+                if ((ledger.piltgarinFamilies ?? 0) > 0 || ledger.manualMiningRevenueGp > 0) {
+                  subParts.push(`${formatGp(ledger.ruralLandRevenueGp)} rural`);
+                }
+                if ((ledger.piltgarinFamilies ?? 0) > 0) {
+                  subParts.push(`${formatGp(ledger.piltgarinLandRevenueGp ?? 0)} piltgarin`);
+                }
+                if (ledger.manualMiningRevenueGp > 0) {
+                  subParts.push(`${formatGp(ledger.manualMiningRevenueGp)} manual mining`);
+                }
+                return subParts.length > 0 ? ` (${subParts.join(' + ')})` : '';
+              })()}
               {(ledger.transitionalHalfLandRevDiscountGp ?? 0) > 0
                 ? ` (−${formatGp(ledger.transitionalHalfLandRevDiscountGp ?? 0)} gp transitional half-LV >125/hex)`
                 : ''}
@@ -1021,7 +1057,13 @@ export function DomainFiscalLedgerSection({
           )}
           <div className="summary-dl-row">
             <dt>
-              Service Revenue (4× {formatNum(ledger.serfEquivalent + ledger.fiscalUrbanFamilies)})
+              Service Revenue (4×{' '}
+              {formatNum(
+                ledger.serfEquivalent +
+                  (ledger.piltgarinFamilies ?? 0) +
+                  ledger.fiscalUrbanFamilies,
+              )}
+              )
             </dt>
             <dd id="ledger-service-revenue" className="mono-value">
               {formatGp(ledger.serviceRevenueGp)} gp
@@ -1096,7 +1138,11 @@ export function DomainFiscalLedgerSection({
           <div className="summary-dl-row">
             <dt>
               Garrison ({ledger.fiscal.garrisonRateGp}×{' '}
-              {formatNum(ledger.garrisonBaseFamilies)} fam{mineCharge(ledger.miningGarrisonExpenseGp)})
+              {formatNum(ledger.garrisonBaseFamilies)} fam{mineCharge(ledger.miningGarrisonExpenseGp)}
+              {(ledger.autoMilitiaGarrisonCreditGp ?? 0) > 0
+                ? ` · +${ledger.autoMilitiaGarrisonCreditGp} gp/fam auto militia`
+                : ''}
+              )
             </dt>
             <dd id="ledger-garrison-expense" className="mono-value">
               {formatGp(ledger.garrisonExpenseGp)} gp
